@@ -1,0 +1,118 @@
+# CI：每次推送 main 或提交 Pull Request 时做静态检查和全量测试。
+# 干什么：bash 语法检查、shellcheck 静态分析、工具目录表（catalog/tools.tsv）结构校验、跑 tests/run.sh。
+# 权限为什么只给 contents: read：CI 只需要读代码，不写仓库、不发版，最小权限即可。
+# 第三方 action 只用 actions/checkout，并锁定完整 commit SHA（v5.1.0），防止上游 tag 被篡改后悄悄换代码；
+# 其余全部用 runner 自带工具（bash/awk/apt-get）。
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: 语法 / shellcheck / 目录校验 / 测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码（checkout 锁定完整 SHA）
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: 安装 shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      # 收集全部脚本：bin/vpsdazi、core/*.sh、install.sh、scripts/*.sh、tests/*.sh。
+      # 用 nullglob 让某个目录暂时没有 .sh 时不把字面量 "*.sh" 当文件名传进去。
+      - name: bash -n 语法检查全部脚本
+        run: |
+          shopt -s nullglob
+          files=(bin/vpsdazi core/*.sh install.sh scripts/*.sh tests/*.sh)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::没有收集到任何脚本，仓库结构可能不对"
+            exit 1
+          fi
+          printf '检查 %s 个脚本：\n' "${#files[@]}"
+          printf '  %s\n' "${files[@]}"
+          for f in "${files[@]}"; do
+            bash -n "$f" || { echo "::error file=$f::bash -n 语法检查失败"; exit 1; }
+          done
+          echo "bash -n 全部通过"
+
+      - name: shellcheck -x 静态分析全部脚本
+        run: |
+          shopt -s nullglob
+          files=(bin/vpsdazi core/*.sh install.sh scripts/*.sh tests/*.sh)
+          shellcheck -x "${files[@]}"
+          echo "shellcheck 全部通过"
+
+      # catalog/tools.tsv 结构校验（契约：共 18 列，顺序为原 14 列 + type、execution_status、risk、reviewed）：
+      # - 每一行（含表头注释行）必须正好 18 列且每列非空；
+      # - 工具 ID（第 1 列）不得重复；
+      # - execution_status（第 16 列）只能是 enabled / reviewed / reference / disabled；
+      # - 五个常用工具 xui、ipquality、tcpquality、nodequality、tcpfit 必须都在表里。
+      - name: 校验 catalog/tools.tsv（18 列 / ID 唯一 / 状态合法 / 五工具齐全）
+        run: |
+          awk -F'\t' '
+            BEGIN {
+              errors = 0
+              split("enabled reviewed reference disabled", ok_list, " ")
+              for (i in ok_list) ok_status[ok_list[i]] = 1
+              split("xui ipquality tcpquality nodequality tcpfit", need_list, " ")
+              for (i in need_list) need[need_list[i]] = 1
+            }
+            {
+              if (NF != 18) {
+                printf "::error file=catalog/tools.tsv,line=%d::应为 18 列，实际 %d 列\n", NR, NF
+                errors++
+                next
+              }
+              for (c = 1; c <= 18; c++) {
+                if ($c == "") {
+                  printf "::error file=catalog/tools.tsv,line=%d::第 %d 列为空\n", NR, c
+                  errors++
+                }
+              }
+              # 表头是注释行（以 # 开头），只查列数和非空，不参与 ID / 状态校验
+              if ($1 ~ /^#/) next
+              rows++
+              if ($1 in seen) {
+                printf "::error file=catalog/tools.tsv,line=%d::工具 ID 重复：%s\n", NR, $1
+                errors++
+              }
+              seen[$1] = 1
+              if (!($16 in ok_status)) {
+                printf "::error file=catalog/tools.tsv,line=%d::execution_status 不合法：%s（只能是 enabled/reviewed/reference/disabled）\n", NR, $16
+                errors++
+              }
+            }
+            END {
+              for (id in need) {
+                if (!(id in seen)) {
+                  printf "::error file=catalog/tools.tsv::缺少必需工具：%s\n", id
+                  errors++
+                }
+              }
+              if (rows == 0) {
+                print "::error file=catalog/tools.tsv::没有读到任何工具行"
+                errors++
+              }
+              if (errors > 0) {
+                printf "catalog 校验失败：共 %d 处问题\n", errors
+                exit 1
+              }
+              printf "catalog 校验通过：%d 个工具，18 列齐全，ID 唯一，状态合法，五工具齐全\n", rows
+            }
+          ' catalog/tools.tsv
+
+      - name: 运行全量测试 tests/run.sh
+        run: bash tests/run.sh

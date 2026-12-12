@@ -1,0 +1,164 @@
+# 上游检查：每周看一次五个常用工具的上游仓库有没有新提交，
+# 以及 catalog/tools.tsv 里的链接还能不能打开。
+#
+# 为什么只警告、不自动改代码、不硬失败：
+# vpsdazi 对第三方工具是「锁定 commit + 校验和」策略，上游出新版不等于要立刻跟进——
+# 升级前必须人工重新审核脚本内容、更新锁定 commit 和 sha256。所以这里只输出 ::warning::
+# 提醒维护者去看，绝不自动修改 core/toolbox.sh，也不用失败状态制造噪音（退出码恒为 0）。
+#
+# 权限为什么只给 contents: read：只读本仓库的锁定表 + 读上游公开 API，不写任何东西。
+# 第三方 action 只用 actions/checkout 并锁定完整 commit SHA（v5.1.0）；其余用 runner 自带 curl/grep。
+name: Upstream Check
+
+"on":
+  schedule:
+    # 每周二 04:23 UTC（避开整点）；上游更新不紧急，一周看一次足够
+    - cron: "23 4 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    name: 五工具上游版本与目录链接检查（只警告，不改代码）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码（checkout 锁定完整 SHA）
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # 对比方法：
+      # 1. 用 api.github.com 查上游默认分支 HEAD 的 commit；
+      # 2. 从 core/toolbox.sh 里含工具 ID / 仓库名 的行解析锁定的 40 位 commit 并与 HEAD 对比：
+      #    相同 = 一致；不同 = 上游有新版（警告）；
+      # 3. 按行解析不到时（多行表写法），看 HEAD 是否出现在锁定表任意处，出现视为一致；
+      #    仍找不到 = 锁定表写法变了或文件还没写（警告，不硬失败）。
+      - name: 检查五工具上游 HEAD 与 core/toolbox.sh 锁定 commit 是否一致
+        env:
+          # 用自带 token 调 API，避免匿名限流；只需读公开仓库，contents: read 已足够
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # id|上游仓库（owner/repo）
+          tools=(
+            "xui|MHSanaei/3x-ui"
+            "ipquality|xykt/IPQuality"
+            "tcpquality|ibsgss/TcpQuality"
+            "nodequality|LloydAsp/NodeQuality"
+            "tcpfit|Kylin010/tcpfit"
+          )
+          lock_file="core/toolbox.sh"
+          summary_file="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          {
+            echo "## 五工具上游检查"
+            echo ""
+            echo "| 工具 | 上游仓库 | 锁定 commit | 上游 HEAD | 状态 |"
+            echo "|---|---|---|---|---|"
+          } >> "$summary_file"
+
+          if [ ! -f "$lock_file" ]; then
+            echo "::warning::$lock_file 不存在，无法核对锁定 commit（工具箱锁定表可能尚未写入），本次只查上游不做对比"
+          fi
+
+          for entry in "${tools[@]}"; do
+            id="${entry%%|*}"
+            repo="${entry#*|}"
+
+            # 查上游 HEAD；失败（限流/网络/仓库改名）只警告，不让整条工作流变红
+            api_json="$(curl -fsSL --max-time 20 \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/${repo}/commits/HEAD" 2>/dev/null)" || api_json=""
+            head_sha="$(printf '%s' "$api_json" | grep -oE '"sha":[[:space:]]*"[0-9a-f]{40}"' | head -n 1 | grep -oE '[0-9a-f]{40}' || true)"
+
+            if [ -z "$head_sha" ]; then
+              echo "::warning::${id}（${repo}）：查不到上游 HEAD commit（API 失败或限流），跳过对比"
+              echo "| ${id} | ${repo} | 无法确认 | 无法确认 | ⚠️ 查询失败 |" >> "$summary_file"
+              continue
+            fi
+
+            if [ ! -f "$lock_file" ]; then
+              echo "| ${id} | ${repo} | 无锁定表 | \`${head_sha:0:12}\` | ⚠️ 无锁定表可比 |" >> "$summary_file"
+              continue
+            fi
+
+            # 先按工具解析锁定值：在含工具 ID（或仓库名）的行里，取 ID 出现位置之后的第一个 40 位 commit，
+            # 这样多个工具写在同一行也不会串到别人的 commit；前后字符都不是十六进制才算，
+            # 避免把 64 位 sha256 的前 40 位误认成 commit。
+            locked_sha="$(awk -v id="$id" -v repo="$repo" '
+              {
+                low = tolower($0)
+                pos = index(low, tolower(id))
+                if (!pos) pos = index(low, tolower(repo))
+                if (!pos) next
+                rest = substr($0, pos)
+                while (match(rest, /[0-9a-fA-F]{40}/)) {
+                  before = (RSTART > 1) ? substr(rest, RSTART - 1, 1) : ""
+                  after = substr(rest, RSTART + RLENGTH, 1)
+                  if (before !~ /[0-9a-fA-F]/ && after !~ /[0-9a-fA-F]/) {
+                    print substr(rest, RSTART, RLENGTH)
+                    exit
+                  }
+                  rest = substr(rest, RSTART + RLENGTH)
+                }
+              }
+            ' "$lock_file" || true)"
+            if [ -n "$locked_sha" ]; then
+              if [ "$locked_sha" = "$head_sha" ]; then
+                echo "${id}（${repo}）：锁定 commit 与上游 HEAD 一致（${head_sha:0:12}）"
+                echo "| ${id} | ${repo} | \`${locked_sha:0:12}\` | \`${head_sha:0:12}\` | ✅ 一致 |" >> "$summary_file"
+              else
+                echo "::warning::${id}（${repo}）：上游有新提交。锁定 ${locked_sha}，上游 HEAD ${head_sha}。请人工审核新版脚本后再更新锁定 commit 与 sha256，不要自动跟进"
+                echo "| ${id} | ${repo} | \`${locked_sha:0:12}\` | \`${head_sha:0:12}\` | ⚠️ 上游有新版 |" >> "$summary_file"
+              fi
+              continue
+            fi
+
+            # 按行解析不到（比如多行 case 表，commit 单独一行）：退而看上游 HEAD 是否出现在锁定表任意处，
+            # 出现即视为锁定的就是最新版；仍找不到则警告无法确认，不硬失败。
+            if grep -q "$head_sha" "$lock_file"; then
+              echo "${id}（${repo}）：锁定 commit 与上游 HEAD 一致（${head_sha:0:12}，全文件匹配）"
+              echo "| ${id} | ${repo} | \`${head_sha:0:12}\` | \`${head_sha:0:12}\` | ✅ 一致 |" >> "$summary_file"
+            else
+              echo "::warning::${id}（${repo}）：在 ${lock_file} 里解析不到锁定 commit（写法可能与预期不同），无法确认是否最新；上游 HEAD 为 ${head_sha}"
+              echo "| ${id} | ${repo} | 解析不到 | \`${head_sha:0:12}\` | ⚠️ 无法确认 |" >> "$summary_file"
+            fi
+          done
+
+          echo "上游检查完成（本步骤只警告，退出码恒为 0）"
+          exit 0
+
+      # 检查 catalog/tools.tsv 里出现的所有 http/https 链接是否可达（HEAD 请求）。
+      # 个别站点可能拒绝 HEAD 或需要浏览器 UA，失败只警告、供人工复核，不硬失败。
+      - name: 检查 catalog/tools.tsv 中链接可达性（失败只警告）
+        run: |
+          summary_file="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          urls="$(grep -oE 'https?://[^[:space:]"<>]+' catalog/tools.tsv | sed -E 's/[).,;]+$//' | sort -u || true)"
+          if [ -z "$urls" ]; then
+            echo "::warning::catalog/tools.tsv 里没有提取到任何 http/https 链接，无法检查可达性"
+            exit 0
+          fi
+          total=0
+          failed=0
+          {
+            echo ""
+            echo "## catalog 链接检查"
+            echo ""
+          } >> "$summary_file"
+          while IFS= read -r url; do
+            [ -n "$url" ] || continue
+            total=$((total + 1))
+            if curl -fsI --max-time 10 "$url" >/dev/null 2>&1; then
+              echo "可达：$url"
+            else
+              failed=$((failed + 1))
+              echo "::warning::链接不可达或拒绝 HEAD 请求：$url（请人工复核，可能是站点防爬或链接已失效）"
+              echo "- ⚠️ 不可达：$url" >> "$summary_file"
+            fi
+          done <<EOF
+          $urls
+          EOF
+          echo "链接检查完成：共 ${total} 个，失败 ${failed} 个（只警告，退出码恒为 0）"
+          echo "" >> "$summary_file"
+          echo "共 ${total} 个链接，失败 ${failed} 个。" >> "$summary_file"
+          exit 0

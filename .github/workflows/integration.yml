@@ -1,0 +1,63 @@
+# 集成测试：在 Debian 12 / 13、Ubuntu 22.04 / 24.04 四个官方容器镜像里各跑一遍 tests/run.sh，
+# 确认脚本在不同发行版自带工具版本下都能正常工作（只读检测、方案生成、工具箱列表、安装本地模拟等）。
+#
+# 重要边界（务必看清）：容器里跑通只说明「代码在该发行版环境下行为正常」，
+# 不等于在真实 VPS 上验收通过。容器里没有 systemd、没有真实 SSH 服务、没有真实防火墙，
+# 因此 SSH 改端口/关密码、UFW 启用等真实系统变更不在容器验收范围内，
+# 那些必须在真实 Debian 12/13 VPS 上按验收清单手动验证，不能拿这里的绿灯代替。
+#
+# 权限为什么只给 contents: read：只读代码跑测试，不写仓库。
+# 第三方 action 只用 actions/checkout 并锁定完整 commit SHA（v5.1.0）；其余用容器自带 apt 工具。
+name: Integration
+
+"on":
+  pull_request:
+  schedule:
+    # 每周一 03:17 UTC 跑一次（避开整点，减少排队）；发现上游镜像/工具变化导致的回归
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  container-test:
+    name: ${{ matrix.image }} 容器集成测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # 四个镜像互相独立，一个失败不取消其他三个，方便看清是哪个发行版出问题
+      fail-fast: false
+      matrix:
+        image:
+          - debian:12
+          - debian:13
+          - ubuntu:22.04
+          - ubuntu:24.04
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      # 官方 debian/ubuntu 镜像很精简，没有 git 和 CA 证书，actions/checkout 在容器里需要它们，
+      # 所以先装测试依赖、再检出代码。依赖清单：bash/coreutils/gawk 是脚本与测试的运行基础，
+      # git+ca-certificates 供 checkout 用，curl/grep/sed/findutils/procps 是检测与测试会调用的常用工具。
+      - name: 安装测试依赖（容器镜像自带工具很少，先补齐）
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            bash coreutils gawk git ca-certificates curl grep sed findutils procps
+
+      - name: 检出代码（checkout 锁定完整 SHA）
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: 显示环境版本（出问题时方便定位）
+        run: |
+          cat /etc/os-release
+          bash --version | head -n 1
+          awk --version | head -n 1 || true
+
+      # 只跑测试套件本身；tests/run.sh 内部的只读路径与 install 本地模拟不写真实系统。
+      # 再次提醒：这里绿了不代表 SSH/UFW 真实变更在真机上没问题，见文件头注释。
+      - name: 运行 tests/run.sh
+        run: bash tests/run.sh
