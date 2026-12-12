@@ -386,7 +386,8 @@ out=$("${BIN[@]}" toolbox search 硬盘满)
 case "$out" in *ncdu*) ok "搜索硬盘满命中 ncdu" ;; *) bad "搜索硬盘满命中 ncdu" ;; esac
 
 # 菜单数字路径由 bin 菜单层负责（常用直达运行、无说明卡）；此处只测 tool_run 分发
-out=$("${BIN[@]}" run warp </dev/null 2>&1); rc=$?
+# SYSROOT 隔离模式下能力检查不因 CI 非 root 先拦 warp，才能测到非 tty 拒绝本身
+out=$(VPSDAZI_SYSROOT="$TMP/sysroot" "${BIN[@]}" run warp </dev/null 2>&1); rc=$?
 if [ "$rc" -eq 2 ]; then ok "run warp 非tty拒绝（需交互确认）"; else bad "run warp 非tty拒绝（实际 $rc）"; fi
 case "$out" in *"不是交互终端"*) ok "run warp 非tty说明原因" ;; *) bad "run warp 非tty说明原因" ;; esac
 unset VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR
@@ -728,6 +729,7 @@ export PATH="$TMP/startbin:\$PATH"
 . "$ROOT/core/toolbox.sh"
 confirm_yes() { return 0; }
 confirm_danger() { return 0; }
+tool_cap_uid() { echo 0; }
 D_ARCH="x86_64"; D_MEM_AVAIL_MB="8192"; D_DISK_FREE_GB="50"; D_DISK_USED_PCT="10"
 tool_run $tid
 echo "START_RC=\$?"
