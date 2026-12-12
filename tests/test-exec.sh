@@ -544,11 +544,18 @@ assert_eq "1" "$rc" "preflight 非 root 拒绝"
 assert_contains "$out" "sudo" "preflight 非 root 提示 sudo 重跑"
 assert_contains "$out" "/usr/local" "preflight 非 root 推荐系统级安装到 /usr/local"
 assert_contains "$out" "install.sh | sudo bash" "preflight 非 root 给系统级安装一行命令"
+assert_contains "$out" "sudo -i" "preflight 非 root 提示 sudo -i 切管理员"
 echo 0 > "$FAKE_STATE/uid"
 D_OS_ID=ubuntu; D_OS_VERSION=24.04
 out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
-assert_eq "1" "$rc" "preflight Ubuntu 写入待真机验收只读"
-assert_contains "$out" "Ubuntu 尚未完成真实 VPS 写入验收" "preflight Ubuntu 说明只读原因"
+assert_eq "0" "$rc" "preflight Ubuntu 24.04 supported 通过"
+D_OS_VERSION=22.04
+out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
+assert_eq "0" "$rc" "preflight Ubuntu 22.04 supported 通过"
+D_OS_VERSION=20.04
+out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
+assert_eq "1" "$rc" "preflight Ubuntu 未测版本仍只读"
+assert_contains "$out" "Ubuntu 尚未完成真实 VPS 写入验收" "preflight Ubuntu 未测说明只读原因"
 D_OS_ID=debian; D_OS_VERSION=13
 # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { [ -t 0 ]; }
@@ -966,6 +973,14 @@ assert_eq "2" "$rc" "Fail2ban SSH 端口未知拒绝"
 # ---------- run_oneclick 七模块极简 ----------
 reset_case
 seed_base_except curl
+# 假 curl：一条龙模块5 直接运行 tcpfit 原代码，测试绝不真下载，吐一个标记脚本
+cat > "$IDBIN/curl" <<'FAKECURL'
+#!/bin/sh
+echo "curl $*" >> "$FAKE_LOG"
+echo 'echo TCPFIT-FAKE-RAN'
+FAKECURL
+chmod +x "$IDBIN/curl"
+ln -sf /bin/bash "$IDBIN/bash"
 mkdir -p "$VPSDAZI_SYSROOT/etc"; printf '/dev/sda1 / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
 out=$(
   # shellcheck disable=SC2329
@@ -973,7 +988,7 @@ out=$(
   # shellcheck disable=SC2329
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
-  # 1回车精简 2回车+1验证 3回车 4回车 5回车搭子Swap 6BBR自动 7回车跳tcpfit 8y改2718+1验证 9回车 结果单回车
+  # 1回车精简 2y启用+1验证 3回车 4回车 5回车运行tcpfit(假curl) 8y改2718+1验证 9回车 结果单回车
   printf '\ny\n1\n\n\n\ny\n1\n\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "一条龙七模块全流程成功"
@@ -992,16 +1007,16 @@ assert_contains "$out" "当前：" "逐项提示-当前"
 assert_contains "$out" "建议：" "逐项提示-建议"
 assert_contains "$out" "用途：" "逐项提示-用途"
 assert_contains "$out" "回车=推荐" "逐项三行-回车推荐"
-assert_eq "8" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "执行步一行结果共8行"
-assert_contains "$out" "tcpfit：保持 / 跳过" "tcpfit 未选跳过一行"
+assert_eq "7" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "执行步一行结果共7行"
+assert_contains "$out" "TCPFIT-FAKE-RAN" "模块5 回车运行 tcpfit 原代码（假curl）"
 case "$out" in *"APT-RAW-OUTPUT"*) not_ok "一条龙 apt 不刷屏" ;; *) ok "一条龙 apt 不刷屏" ;; esac
-case "$out" in *"TOOL_RUN_CALLED"*) not_ok "选搭子性能时 tcpfit 跳过" ;; *) ok "选搭子性能时 tcpfit 跳过" ;; esac
+assert_file_contains "$FAKE_LOG" "tcpfit.sh" "tcpfit 原代码地址经 curl 获取（测试假curl）"
 assert_contains "$out" "本次优化结果" "结束结果单"
 assert_contains "$out" "按回车结束" "结果单停住等回车"
 assert_contains "$out" "完整记录：" "结果单说明记录位置"
 assert_exists "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "一条龙执行 journal"
-assert_exists "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "一条龙 BBR 直接开"
-assert_exists "$VPSDAZI_SYSROOT/swapfile" "一条龙 Swap 1G"
+assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "选 tcpfit 跳过搭子 BBR"
+assert_absent "$VPSDAZI_SYSROOT/swapfile" "选 tcpfit 跳过搭子 Swap"
 assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "一条龙启用 UFW"
 if grep -q "80/tcp ALLOW\|443/tcp ALLOW" "$FAKE_STATE/ufw-rules"; then not_ok "一条龙 UFW 不默认开放80/443"; else ok "一条龙 UFW 不默认开放80/443"; fi
 assert_file_contains "$FAKE_STATE/ufw-rules" "2718/tcp ALLOW" "改端口同步 ufw allow 2718"
@@ -1012,7 +1027,7 @@ assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "oneclick" "一条龙 hist
 apt_log=$(find "$VPSDAZI_STATE_DIR/logs" -name 'apt-*.log' | head -n 1)
 assert_file_contains "$apt_log" "APT-RAW-OUTPUT" "一条龙 apt 详情进日志"
 
-# 全部跳过：跳过不算未验收，SSH 回车默认不改，性能选都不做则 BBR 也跳
+# 全部跳过：跳过不算未验收，SSH 回车默认不改，性能 n 跳过 tcpfit 则 BBR 也跳
 reset_case
 out=$(
   # shellcheck disable=SC2329
@@ -1024,10 +1039,10 @@ assert_eq "0" "$rc" "一条龙全部跳过成功"
 assert_contains "$out" "（不算未验收）" "跳过不算未验收说明"
 assert_contains "$out" "本次流程已结束；跳过项未执行" "全部跳过不冒充全部完成"
 case "$out" in *"未验收"*"需要你处理"*|*"不能确认全部完成"*) not_ok "跳过不报未验收/无法判断" ;; *) ok "跳过不报未验收/无法判断" ;; esac
-assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "性能选都不做 BBR 跳过"
+assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "性能跳过 tcpfit 时 BBR 也跳"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "SSH 回车默认不改"
 
-# 性能三选一选 tcpfit：跳过 Swap/BBR，第7步回车运行原代码
+# 模块5 回车运行 tcpfit：跳过搭子 Swap/BBR，tcpfit 原代码经假 curl 运行
 reset_case
 out=$(
   # shellcheck disable=SC2329
@@ -1035,10 +1050,10 @@ out=$(
   # shellcheck disable=SC2329
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
-  printf 'n\nn\nn\nn\nt\n\nn\n\n' | run_oneclick 2>&1
+  printf 'n\nn\nn\nn\n\nn\n\n\n' | run_oneclick 2>&1
 ); rc=$?
-assert_eq "0" "$rc" "性能三选一 tcpfit 流程成功"
-assert_contains "$out" "TOOL_RUN_CALLED tcpfit" "选 tcpfit 运行原代码 tool_run tcpfit"
+assert_eq "0" "$rc" "模块5 tcpfit 流程成功"
+assert_contains "$out" "TCPFIT-FAKE-RAN" "回车运行 tcpfit 原代码（假curl）"
 assert_absent "$VPSDAZI_SYSROOT/swapfile" "选 tcpfit 跳过 Swap"
 assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "选 tcpfit 跳过 BBR"
 
@@ -1191,7 +1206,7 @@ out=$(
 assert_eq "8" "$(printf '%s\n' "$out" | grep -cE '^\[[1-7]/7\] ')" "逐项七模块标题共8行（性能含Swap/BBR两子项）"
 # 方案表在执行提示之前：首个 [1/7] 标题后紧跟当前/建议/用途三行
 assert_eq "[1/7] 系统更新与基础组件" "$(printf '%s\n' "$out" | grep -m1 '^\[1/7\]')" "方案表首模块系统更新"
-assert_contains "$out" "性能三选一" "方案含性能三选一"
+assert_contains "$out" "tcpfit 含 Swap/BBR 调优" "方案含 tcpfit 性能调优"
 assert_contains "$out" "回车=推荐（不改）" "方案 SSH 默认不改"
 assert_contains "$out" "按实际登录方式防护反复尝试登录" "方案 Fail2ban 用途"
 assert_contains "$out" "系统日志：当前" "方案日志分档建议"

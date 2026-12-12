@@ -535,7 +535,11 @@ assert_eq "fixture 旧机 IPv6" "no/no/no" "$D_IPV6/$D_IPV6_GLOBAL/$D_IPV6_ROUTE
 assert_eq "fixture 旧机保护" "yes" "$D_PROTECT_MODE"
 assert_contains "fixture 旧机保护原因" "$D_PROTECT_REASONS" "docker-published"
 assert_eq "fixture 旧机 fail2ban" "active" "$D_FAIL2BAN"
-assert_eq "fixture 旧机支持等级" "ubuntu-untested" "$(detect_support_level)"
+assert_eq "fixture Ubuntu 22.04 支持等级" "supported" "$(detect_support_level)"
+D_OS_ID=ubuntu; D_OS_VERSION=24.04
+assert_eq "Ubuntu 24.04 支持等级" "supported" "$(detect_support_level)"
+D_OS_VERSION=20.04
+assert_eq "Ubuntu 未测版本仍只读等级" "ubuntu-untested" "$(detect_support_level)"
 
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/unknown-business"; detect_collect
 assert_eq "fixture 未知业务 SSH 不猜" "unknown/unknown" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"

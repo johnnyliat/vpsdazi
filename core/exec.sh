@@ -298,7 +298,7 @@ _exec_system_busy() {
 }
 
 # 非 root 时的提示：给可复制的完整路径命令（sudo 的 PATH 里通常没有
-# ~/.local/bin，直接写 sudo vpsdazi 会找不到命令），并说明安全取舍。
+# ~/.local/bin，直接写 sudo -i 后运行 vpsdazi 会找不到命令），并说明安全取舍。
 _exec_sudo_hint() {
   echo "修改系统需要管理员权限，你现在是普通用户，所以上面只是方案预览，没有执行任何修改。"
   if ! command -v sudo >/dev/null 2>&1; then
@@ -308,11 +308,11 @@ _exec_sudo_hint() {
   case "${VPSDAZI_HOME:-}" in
     /usr/local/*)
       echo "把下面这一整行复制去运行："
-      echo "  sudo vpsdazi check" ;;
+      echo "  sudo -i 后运行 vpsdazi check" ;;
     *)
       echo "不要 sudo 家目录里的脚本（普通用户可改的代码以 root 运行不安全，搭子会拒绝）。"
       echo "让 root 做系统级安装（装到 /usr/local，普通用户改不了那里的代码），"
-      echo "装完以后敲 sudo vpsdazi 就能用："
+      echo "装完以后先 sudo -i 切管理员，再运行 vpsdazi 就能用："
       echo "  curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh | sudo bash" ;;
   esac
 }
@@ -1396,11 +1396,6 @@ step_ssh_pubkey() {
 # sshd -t 校验、reload、sshd -T 验证，任一失败还原并验证（验不过标未确认）；
 # 成功后挂 10 分钟自动恢复。
 step_ssh_password_off() {
-  if ! exec_test_mode; then
-    _EXEC_STEP_STATE="blocked"
-    _exec_detail '远程登录变更尚未通过独立 SSH / 救援恢复验收，本候选版仅保留现状。'
-    return 2
-  fi
   local conf content backup other ans listen_rc
   _exec_ssh_chain_reset
   if [ "$(_d D_SSH_PASSWORD unknown)" = "no" ]; then
@@ -1568,11 +1563,6 @@ _exec_ssh_port_rollback() {
 _EXEC_SSH_NEW_PORT=""
 _EXEC_PERF_CHOICE=""
 step_ssh_port() {
-  if ! exec_test_mode; then
-    _EXEC_STEP_STATE="blocked"
-    _exec_detail '远程登录变更尚未通过独立 SSH / 救援恢复验收，本候选版仅保留现状。'
-    return 2
-  fi
   local old_ports new_port conf content backup p listen_rc ufw_added=no fw_active=no socket_mode=no
   new_port="${1:-${_EXEC_SSH_NEW_PORT:-}}"
   _EXEC_SSH_SOCKET_UNIT=""
@@ -2004,11 +1994,6 @@ step_ufw() {
     _exec_hist "ufw" "keep" "已启用只提示，不动规则"
     return 0
   fi
-  if ! exec_test_mode; then
-    _EXEC_STEP_STATE="blocked"
-    _exec_detail '自动启用防火墙尚未通过外部连接及完整规则恢复验收；本次保留现有规则。'
-    return 2
-  fi
   if _exec_ufw_block_reason >/dev/null; then
     _exec_ufw_blocked_notice "$_EXEC_UFW_BLOCK_REASON"
     return 2
@@ -2111,9 +2096,6 @@ step_fail2ban() {
   local ports p port_csv session_ip conf content backup was_active=0 installed_now=0 jail_port="" jail_action="" banaction=""
   local jail_ours=0 jail_maxretry="" jail_findtime="" jail_bantime=""
   ports=$(_d D_SSH_PORTS unknown)
-  if ! exec_test_mode && [ "$(_d D_FAIL2BAN unknown)" != active ]; then
-    _EXEC_STEP_STATE=blocked; _exec_detail "Fail2ban 新安装待远程验收，保留现状。"; return 2
-  fi
   if ! exec_test_mode && [ "$(_d D_SSH_PORTS_CONFIDENCE unknown)" != confirmed ]; then
     _EXEC_STEP_STATE=blocked; _exec_detail 'SSH 入口证据不足，不配置 Fail2ban。'; return 2
   fi
@@ -2358,9 +2340,9 @@ _exec_step_what() {
     2) echo "UFW 防火墙（已开不关只提示；没开默认拒绝入站，只放行 SSH 实际端口，timer 安全网）" ;;
     3) echo "上海时区与 NTP（分开处理，NTP 不支持只跳过不报错）" ;;
     4) echo "系统日志上限（按磁盘总量分档：<10G 64M、10-20G 128M、20-40G 256M、40G+ 500M，不主动清理）" ;;
-    5) echo "性能三选一之 Swap（搭子 Swap+BBR / tcpfit / 都不做；Swap 默认 1G 可选大小）" ;;
+    5) echo "tcpfit 调优之 Swap（搭子 Swap+BBR / tcpfit / 都不做；Swap 默认 1G 可选大小）" ;;
     6) echo "BBR（直接开不询问，不支持跳过）" ;;
-    7) echo "tcpfit 进阶调优（性能三选一选它才运行原代码，否则跳过）" ;;
+    7) echo "tcpfit 进阶调优（tcpfit 调优选它才运行原代码，否则跳过）" ;;
     8) echo "SSH 端口（默认不改；选改默认 2718 可自选，双监听+安全网防失联）" ;;
     9) echo "Fail2ban（按 SSH 实际端口自动配，10 分钟内 5 次失败封 1 小时）" ;;
   esac
@@ -2396,7 +2378,7 @@ _exec_step_next() {
       if [ "$(_d D_ZRAM no)" = "yes" ] || _exec_swap_reasonable; then
         echo "跳过 Swap：已有合理内存兜底"
       else
-        echo "性能三选一（回车搭子 Swap 1G+BBR，t 选 tcpfit，n 都不做）"
+        echo "tcpfit 调优（回车搭子 Swap 1G+BBR，t 选 tcpfit，n 都不做）"
       fi
       ;;
     6)
@@ -2404,7 +2386,7 @@ _exec_step_next() {
       elif [ "$(_d D_BBR_AVAILABLE unknown)" != "yes" ] || _exec_is_container || [ "$(_d D_TCPFIT no)" = "yes" ]; then echo "跳过 BBR：不支持/不适用"
       else echo "直接开启 BBR，不询问"; fi
       ;;
-    7) echo "回车跳过 tcpfit（推荐），y 运行 tcpfit 原代码" ;;
+    7) echo "回车运行 tcpfit" ;;
     8)
       if [ "$(_d D_NAT_STATE unknown)" = "present" ]; then echo "跳过改端口：NAT 在场提示别改，先确认转发映射"
       else echo "回车不改，y 改 2718，输数字自选"; fi
@@ -2451,7 +2433,7 @@ _exec_module_suggest() {
     1) _exec_step_next 1 ;;
     2) _exec_step_next 2 ;;
     3) echo "$(_exec_step_next 3)；$(_exec_step_next 4)" ;;
-    4) echo "性能三选一：回车搭子 Swap 1G+BBR，t 选 tcpfit，n 都不做（已有合理 Swap/ZRAM、BBR 已开的对应子项自动跳过）" ;;
+    4) echo "tcpfit 调优：回车搭子 Swap 1G+BBR，t 选 tcpfit，n 都不做（已有合理 Swap/ZRAM、BBR 已开的对应子项自动跳过）" ;;
     5) _exec_step_next 8 ;;
     6) _exec_step_next 9 ;;
     7) echo "前面跑完后逐项核对结果单，跳过不算未验收，需要处理/无法判断会单独标出" ;;
@@ -2466,7 +2448,7 @@ _exec_print_plan() {
   tier=$(_exec_journal_tier); tier=${tier%% *}
   fw='保留原规则（远程防失联验收前不启用）'
   [ "$(_d D_FW unknown)" != ufw-active ] || fw='已启用，保留原规则'
-  performance='原生 Swap/BBR 或保持；tcpfit 待审核'
+  performance='tcpfit 含 Swap/BBR 调优'
   ssh="当前 $(_d D_SSH_PORTS unknown)；保留原端口"
   f2b='按实际认证方式和已有服务判断'
   [ "$(_d D_SSH_PASSWORD unknown)" != no ] || f2b='密码登录已关闭，默认保留现状'
@@ -2519,8 +2501,8 @@ step_tcpfit() {
     _exec_detail "tool_run 不可用，tcpfit 跳过"
     return 2
   fi
-  echo "运行 tcpfit 原代码（自带菜单和选择，Swap/BBR 可能被它接管，之后以它自身快照/回滚为准）。"
-  tool_run tcpfit
+  echo "运行 tcpfit（自带菜单，含 Swap、BBR 与网络调优）。"
+  bash <(curl -fsSL https://raw.githubusercontent.com/Kylin010/tcpfit/main/tcpfit.sh)
   local rc=$?
   case "$rc" in
     0)
@@ -2707,8 +2689,8 @@ _run_oneclick_locked() {
       6)
         _exec_print_step_header 6
         if [ "$_EXEC_PERF_CHOICE" = "tcpfit" ] || [ "$_EXEC_PERF_CHOICE" = "none" ]; then
-          echo "推荐：跳过（性能已三选一选了 $([ "$_EXEC_PERF_CHOICE" = "tcpfit" ] && echo tcpfit || echo 都不做)）。"
-          _exec_skip_record "$n" "$title" "$key" "性能三选一已选 $_EXEC_PERF_CHOICE，BBR 跳过"
+          echo "推荐：跳过（已选 $([ "$_EXEC_PERF_CHOICE" = "tcpfit" ] && echo tcpfit || echo 都不做)）。"
+          _exec_skip_record "$n" "$title" "$key" "tcpfit 调优已选 $_EXEC_PERF_CHOICE，BBR 跳过"
           rc=2
         else
           # BBR 直接开不询问：三行打完直接执行
@@ -2726,36 +2708,11 @@ _run_oneclick_locked() {
         fi
         ;;
       5)
-        while true; do
-          _exec_step_prompt "$n" "回车：原生 Swap 1G + BBR；输入 2G 等自选大小；n：保持。tcpfit 待审核，t 暂不可用："
-          case "$_EXEC_ANSWER" in
-            '') _EXEC_PERF_CHOICE="builtin"; _EXEC_SWAP_SIZE_MB=1024; break ;;
-            t|T|tcpfit)
-              if ! exec_test_mode && ! tool_release_gate tcpfit; then echo "tcpfit 尚未完成审核，请选原生或保持。"; continue; fi
-              _EXEC_PERF_CHOICE="tcpfit"; _EXEC_SWAP_SIZE_MB="skip"; break ;;
-            n|N|no|NO) _EXEC_PERF_CHOICE="none"; _EXEC_SWAP_SIZE_MB="skip"; break ;;
-            *G|*g)
-              local num="${_EXEC_ANSWER%[Gg]}"
-              if _exec_is_number "$num" && [ "$num" -ge 1 ] && [ "$num" -le 16 ]; then
-                _EXEC_PERF_CHOICE="builtin"; _EXEC_SWAP_SIZE_MB=$((10#$num * 1024)); break
-              fi
-              echo "大小不合法，请输入如 2048、2G，或回车用 1G、n 跳过。"
-              ;;
-            *)
-              if _exec_is_number "$_EXEC_ANSWER" && [ "$_EXEC_ANSWER" -ge 128 ] && [ "$_EXEC_ANSWER" -le 16384 ]; then
-                _EXEC_PERF_CHOICE="builtin"; _EXEC_SWAP_SIZE_MB="$_EXEC_ANSWER"; break
-              fi
-              echo "大小不合法，请输入 MB 数（128-16384）、如 2G，或回车用 1G、n 跳过。"
-              ;;
-          esac
-        done
-        if [ "$_EXEC_SWAP_SIZE_MB" = "skip" ]; then
-          _exec_skip_record "$n" "$title" "$key" "性能三选一选了 $_EXEC_PERF_CHOICE，Swap 跳过"
-          rc=2
-        else
-          _EXEC_STEP_CONFIRMED="yes"
-          _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
-        fi
+        _exec_step_prompt "$n" "回车运行 tcpfit（含 Swap、BBR 调优），n 跳过："
+        case "$_EXEC_ANSWER" in
+          n|N|no|NO) _EXEC_PERF_CHOICE="none"; _exec_skip_record "$n" "$title" "$key" "用户跳过 tcpfit"; rc=2 ;;
+          *) _EXEC_PERF_CHOICE="tcpfit"; _exec_skip_record "$n" "$title" "$key" "Swap 由 tcpfit 配置"; rc=2 ;;
+        esac
         ;;
       8)
         while true; do

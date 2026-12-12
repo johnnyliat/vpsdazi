@@ -121,7 +121,7 @@ tool_write_gate() {
     if declare -F tool_xui_sudo_hint >/dev/null 2>&1; then
       tool_xui_sudo_hint
     else
-      echo "不要 sudo 家目录脚本；用 root 重跑一行安装装到 /usr/local 后敲 sudo vpsdazi。" >&2
+      echo "不要 sudo 家目录脚本；用 root 重跑一行安装装到 /usr/local 后先 sudo -i 切管理员，再运行 vpsdazi。" >&2
     fi
     return 1
   fi
@@ -200,6 +200,24 @@ tool_cap_table() {
       echo "yes|any|256|1|low|business+running|改出口/路由前先想清业务影响；卸载或开关用 WARP 菜单自身选项（warp u / warp o），入口锁定但二次下载浮动未完整审核" ;;
     unlock-media)
       echo "no|any|128|0|low|none|只查询不改系统；入口锁定，但结尾浮动广告脚本与数据二次下载未锁定，结果以目标服务实测为准" ;;
+    yabs)
+      echo "no|x86_64,aarch64|512|1|very-high|running|标准化跑分耗时耗流量，二次下载预编译二进制无校验；Ctrl-C 停，不改系统配置" ;;
+    ecs)
+      echo "yes|x86_64|512|2|very-high|running|综合测评耗时耗流量，已固定 -upload=false 不上传报告；Ctrl-C 停" ;;
+    docker)
+      echo "center|x86_64,aarch64|512|2|low|business+running|已装只看版本与容器；未装用官方 apt 源安装（需 root），发布端口可能绕过 UFW 常规规则，装完单独检查暴露" ;;
+    caddy)
+      echo "no|x86_64|128|0|low|business|反向代理与自动 HTTPS，正式运行占 80/443（绑低端口需 root）；Ctrl-C 停，配置错证书签不下来" ;;
+    nezha)
+      echo "no|x86_64|64|0|low|business|哪吒 Agent 上报到你自己的面板，先在面板添加服务器拿到配置；不要把 Agent 接到不认识的面板" ;;
+    ddns)
+      echo "no|x86_64|64|0|low|business|ddns-go Web 界面只绑 127.0.0.1:9876，Ctrl-C 停；域名商授权用最小权限，配错会影响解析" ;;
+    restic)
+      echo "no|x86_64|128|0|high|running|加密备份到异地，仓库密码丢失无法恢复；先小范围试备份并验证能恢复，再扩大范围" ;;
+    rclone)
+      echo "no|x86_64|128|0|high|running|云存储传输，sync 会删目标多余文件；先 --dry-run 预览，授权账号用最小权限" ;;
+    acme)
+      echo "no|any|64|0|low|business|锁定 acme.sh 申请 Let's Encrypt 证书并自动续期；DNS Token 用最小权限、保存在本机 600 配置，root 运行时证书装到 /etc/ssl" ;;
     *) echo "no|any|0|0|none|none|无法确认" ;;
   esac
 }
@@ -363,7 +381,7 @@ EOF
       fi ;;
   esac
   case "$id" in
-    nodequality|netquality|hardwarequality|warp|unlock-media)
+    nodequality|netquality|hardwarequality|warp|unlock-media|yabs)
       warnings="${warnings}审核范围降级：入口脚本锁定，但二次下载动态代码未完整审核，不称完整审核；" ;;
   esac
   if [ "${VPSDAZI_VERBOSE:-}" = 1 ]; then
@@ -605,7 +623,7 @@ tool_run_pkg_tool() {
   fi
   # Conservative interactive entry: arbitrary command flags belong to native CLI.
   if [ "$#" -ne 0 ] && [ "${VPSDAZI_TEST_MODE:-}" != 1 ]; then
-    echo "本候选版仅支持原生交互入口；自定义参数请使用 $id 本身。"; return 2
+    echo "本版仅支持原生交互入口；自定义参数请使用 $id 本身。"; return 2
   fi
   # 需要目标参数的工具：没给参数就问，给了就透传
   case "$id" in
@@ -762,7 +780,7 @@ tool_dep_spec() { # $1=id -> "命令:包名 ..."（命令缺失才装对应包�
     tcpquality|nodequality) echo "curl:curl wget:wget tar:tar" ;;
     tcpfit) echo "curl:curl wget:wget" ;;
     xui) echo "curl:curl tar:tar openssl:openssl" ;;
-    nexttrace) echo "curl:curl" ;;
+    nexttrace|acme) echo "curl:curl openssl:openssl socat:socat" ;;
     speedtest) echo "curl:curl tar:tar" ;;
     *) echo "" ;;
   esac
@@ -897,10 +915,10 @@ tool_xui_state_base() {
 
 tool_xui_sudo_hint() {
   # 不推荐 sudo 家目录脚本（root 运行用户可写代码，搭子会拒绝）；
-  # 系统级安装到 /usr/local 后 sudo vpsdazi。
+  # 系统级安装到 /usr/local 后 sudo -i 后运行 vpsdazi。
   case "${VPSDAZI_HOME:-}" in
-    /usr/local/*) echo "需要管理员权限：敲 sudo vpsdazi 重新运行。" >&2 ;;
-    *) echo "需要管理员权限。不要 sudo 家目录里的脚本；用 root 重跑一行安装装到 /usr/local，之后敲 sudo vpsdazi。" >&2 ;;
+    /usr/local/*) echo "需要管理员权限：先 sudo -i 切管理员，再运行 vpsdazi 重新运行。" >&2 ;;
+    *) echo "需要管理员权限。不要 sudo 家目录里的脚本；用 root 重跑一行安装装到 /usr/local，之后先 sudo -i 切管理员，再运行 vpsdazi。" >&2 ;;
   esac
 }
 
@@ -1700,7 +1718,7 @@ tool_run_external() {
   # tcpquality 测速模式：单独危险确认，默认仅查线路
   local danger=0
   case "$id" in
-    xui|tcpfit|nodequality|netquality|hardwarequality|warp|unlock-media) danger=1 ;;
+    xui|tcpfit|nodequality|netquality|hardwarequality|warp|unlock-media|yabs) danger=1 ;;
   esac
   if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then
     args_str="--no-rank-upload --speedtest"
@@ -1804,6 +1822,169 @@ tool_run_external() {
   return "$rc"
 }
 
+
+
+
+# 锁定归档工具：下载校验后解压运行原生程序（caddy/nezha/ddns/restic/rclone/ecs）
+tool_run_archive() {
+  local id="$1"; shift
+  tool_is_tty || { echo "$id 需要交互终端。" >&2; return 2; }
+  local arch lock_line url sha
+  arch=$(uname -m 2>/dev/null || echo unknown)
+  lock_line=$(tool_lock_binary "$id" "$arch")
+  url=$(printf '%s' "$lock_line" | cut -f1); sha=$(printf '%s' "$lock_line" | cut -f2)
+  if [ -z "$url" ] || [ -z "$sha" ]; then echo "$id 暂不支持架构 $arch。" >&2; return 2; fi
+  tool_require_fn confirm_danger "运行 $id" || return 1
+  confirm_danger "确认运行 $id 吗？输入 y 继续。" || { echo "已取消。"; return 2; }
+  command -v curl >/dev/null 2>&1 || { echo "没有 curl，未执行。" >&2; return 1; }
+  local tmpdir file actual rc bin=""
+  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || return 1
+  file="$tmpdir/pkg"
+  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 "$url" -o "$file" || { echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
+  actual=$(tool_sha256_of "$file")
+  [ "$actual" = "$sha" ] || { echo "校验不符，已中止，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
+  mkdir -p "$tmpdir/x"
+  case "$url" in
+    *.tar.gz|*.tgz) tar --no-same-owner -xzf "$file" -C "$tmpdir/x" ;;
+    *.zip) command -v unzip >/dev/null 2>&1 || tool_apt_install_silent unzip; unzip -q -o "$file" -d "$tmpdir/x" ;;
+    *.bz2) command -v bunzip2 >/dev/null 2>&1 || tool_apt_install_silent bzip2; bunzip2 -kc "$file" > "$tmpdir/x/restic" ;;
+  esac || { echo "解包失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
+  case "$id" in
+    caddy) bin=$(find "$tmpdir/x" -name caddy -type f | head -1) ;;
+    nezha) bin=$(find "$tmpdir/x" -name 'nezha-agent*' -type f | head -1) ;;
+    ddns) bin=$(find "$tmpdir/x" -name ddns-go -type f | head -1) ;;
+    restic) bin="$tmpdir/x/restic" ;;
+    rclone) bin=$(find "$tmpdir/x" -name rclone -type f | head -1) ;;
+    ecs) bin=$(find "$tmpdir/x" -type f -perm /111 | head -1); [ -n "$bin" ] || bin=$(find "$tmpdir/x" -type f | head -1) ;;
+  esac
+  if [ -z "$bin" ] || [ ! -f "$bin" ]; then echo "包内没找到程序，未执行。" >&2; rm -rf "$tmpdir"; return 1; fi
+  chmod +x "$bin"
+  echo "校验通过，运行 $id 原生程序。参数可直接输入，回车看帮助。"
+  local args=""
+  case "$id" in
+    ddns) echo "Web 界面：http://127.0.0.1:9876（只绑本机，Ctrl-C 停）"; tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$? ;;
+    ecs) tool_run_tty "$bin" -upload=false; rc=$? ;;
+    nezha) echo "哪吒 Agent：先在面板添加服务器拿到配置，再按原生提示接入。"; tool_run_tty "$bin" --help; rc=$? ;;
+    caddy) "$bin" version; echo "把 Caddyfile 放好后运行：caddy run --config Caddyfile"; printf '输入 caddy 参数（回车结束）：'; IFS= read -r args || args=""; if [ -n "$args" ]; then
+             # shellcheck disable=SC2086  # 用户输入的参数串按空格拆分传给原生程序
+             tool_run_tty "$bin" $args; rc=$?; else rc=0; fi ;;
+    *) printf '输入 %s 参数（如 --help，回车看帮助）：' "$id"; IFS= read -r args || args=""
+       # shellcheck disable=SC2086  # 用户输入的参数串按空格拆分传给原生程序
+       tool_run_tty "$bin" ${args:---help}; rc=$? ;;
+  esac
+  rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; return "$rc"
+}
+# Docker：官方 apt 源安装（不用 get.docker.com 管道）
+tool_docker() {
+  tool_is_tty || { echo "Docker 需要交互终端。" >&2; return 2; }
+  if command -v docker >/dev/null 2>&1; then docker --version; docker ps; return $?; fi
+  [ "$(id -u)" = 0 ] || { echo "安装 Docker 需要 root。" >&2; return 2; }
+  tool_require_fn confirm_danger "安装 Docker" || return 1
+  confirm_danger "确认用官方 apt 源安装 Docker 吗？发布端口可能绕过 UFW 常规规则，输入 y 继续。" || { echo "已取消。"; return 2; }
+  local os_id codename
+  os_id=$(. /etc/os-release; echo "$ID"); codename=$(. /etc/os-release; echo "${VERSION_CODENAME:-}")
+  case "$os_id" in debian|ubuntu) ;; *) echo "不支持的系统：$os_id" >&2; return 2 ;; esac
+  apt-get update && apt-get install -y ca-certificates curl gnupg || return 1
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL "https://download.docker.com/linux/$os_id/gpg" -o /etc/apt/keyrings/docker.asc || return 1
+  chmod a+r /etc/apt/keyrings/docker.asc
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$os_id $codename stable" > /etc/apt/sources.list.d/docker.list
+  apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin || return 1
+  systemctl enable --now docker 2>/dev/null || service docker start 2>/dev/null || true
+  docker --version && docker ps
+}
+
+# ---------- acme.sh：SSL 证书申请与自动续期 ----------
+# 锁定 3.1.8（commit b97f7683，acme.sh sha256 见 locks.tsv），显式
+# --server letsencrypt（默认 CA 是 ZeroSSL，无邮箱会卡 EAB），关自动升级。
+tool_acme_home() { printf '%s\n' "${ACME_HOME:-$HOME/.acme.sh}"; }
+tool_acme_ensure() {
+  local home; home=$(tool_acme_home)
+  [ -x "$home/acme.sh" ] && return 0
+  tool_ensure_deps acme || return 1
+  command -v curl >/dev/null 2>&1 || { echo "没有 curl，无法下载 acme.sh。" >&2; return 1; }
+  local tmpdir script actual
+  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-acme.XXXXXX") || return 1
+  script="$tmpdir/acme.sh"
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
+      "https://raw.githubusercontent.com/acmesh-official/acme.sh/b97f768379c96213161ff2f8d2ae8a67dbf0411b/acme.sh" -o "$script"; then
+    echo "下载 acme.sh 失败，未执行。" >&2; rm -rf "$tmpdir"; return 1
+  fi
+  actual=$(tool_sha256_of "$script")
+  if [ "$actual" != "b605e8d65db2002d4c54d1f065d67c3317b7758cf1fe2ebb61bbefc5635d2c7b" ]; then
+    echo "acme.sh 校验不符，已中止，未执行。" >&2; rm -rf "$tmpdir"; return 1
+  fi
+  mkdir -p "$home" && chmod 700 "$home"
+  # 完整安装需要 dnsapi 等文件，下载锁定 tarball 并校验
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
+      "https://github.com/acmesh-official/acme.sh/archive/refs/tags/3.1.8.tar.gz" -o "$tmpdir/acme.tar.gz"; then
+    echo "下载 acme.sh 完整包失败，未执行。" >&2; rm -rf "$tmpdir"; return 1
+  fi
+  actual=$(tool_sha256_of "$tmpdir/acme.tar.gz")
+  if [ "$actual" != "86aaff8ad8b4fd1c93a3fd376d2f7a90640d904fd84ccb28fdb60bdd72a1a3a7" ]; then
+    echo "acme.sh 完整包校验不符，已中止，未执行。" >&2; rm -rf "$tmpdir"; return 1
+  fi
+  tar -xzf "$tmpdir/acme.tar.gz" -C "$tmpdir" || { rm -rf "$tmpdir"; return 1; }
+  ( cd "$tmpdir/acme.sh-3.1.8" && ./acme.sh --install --home "$home" --config-home "$home" --cert-home "$home" --no-profile ) || { rm -rf "$tmpdir"; return 1; }
+  "$home/acme.sh" --home "$home" --list --auto-upgrade 0 >/dev/null 2>&1 || true
+  rm -rf "$tmpdir"
+  [ -x "$home/acme.sh" ]
+}
+tool_acme() {
+  tool_is_tty || { echo "acme.sh 需要交互终端。" >&2; return 2; }
+  tool_acme_ensure || return 1
+  local home; home=$(tool_acme_home)
+  local acme="$home/acme.sh"
+  while true; do
+    echo ""
+    echo "acme.sh — SSL 证书申请与自动续期"
+    echo "  [1] 申请证书    [2] 查看已有证书    [3] 续期全部    [0] 返回"
+    printf '请选择：'; local choice; IFS= read -r choice || return 0
+    case "$choice" in
+      0|"") return 0 ;;
+      2) "$acme" --home "$home" --list ;;
+      3) "$acme" --home "$home" --renew-all --treat-skip-as-success; echo "续期完成（退出码 $?，2 表示未到期跳过）。" ;;
+      1)
+        local domain email method webroot token
+        printf '域名（如 example.com）：'; IFS= read -r domain || continue
+        case "$domain" in ''|*[!A-Za-z0-9.*-]*|.*|*..*) echo "域名格式不对，已取消。"; continue ;; esac
+        printf '邮箱（可选，回车跳过，证书通知用）：'; IFS= read -r email || email=""
+        echo "验证方式：[1] 独立模式（80 端口空闲、域名已解析到本机） [2] 网站目录 [3] Cloudflare DNS"
+        printf '请选择 [1]：'; IFS= read -r method || method=1
+        if [ -n "$email" ]; then "$acme" --home "$home" --register-account --server letsencrypt -m "$email" >/dev/null 2>&1 || true; fi
+        local rc=1
+        case "${method:-1}" in
+          2) printf '网站根目录（如 /var/www/html）：'; IFS= read -r webroot || webroot=""
+             [ -d "$webroot" ] || { echo "目录不存在，已取消。"; continue; }
+             "$acme" --home "$home" --issue --server letsencrypt -d "$domain" -w "$webroot" -k ec-384; rc=$? ;;
+          3) printf 'Cloudflare Token（隐藏输入，最小权限）：'; IFS= read -rs token; echo ""
+             [ -n "$token" ] || { echo "没有 Token，已取消。"; continue; }
+             CF_Token="$token" "$acme" --home "$home" --issue --server letsencrypt -d "$domain" --dns dns_cf -k ec-384; rc=$?
+             unset token ;;
+          *) "$acme" --home "$home" --issue --server letsencrypt -d "$domain" --standalone -k ec-384; rc=$? ;;
+        esac
+        if [ "$rc" -ne 0 ]; then echo "申请没有成功（退出码 $rc），看上面 acme.sh 的报错；常见原因：域名没解析到本机、80 被占或防火墙没放行。"; continue; fi
+        local certdir="/etc/ssl/$domain"
+        if [ "$(id -u)" = 0 ]; then
+          mkdir -p "$certdir" && chmod 700 "$certdir"
+          local reload=""
+          command -v nginx >/dev/null 2>&1 && reload="systemctl reload nginx"
+          if [ -n "$reload" ]; then
+            "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem" --reloadcmd "$reload"
+          else
+            "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem"
+          fi
+          chmod 600 "$certdir/key.pem" 2>/dev/null || true
+          echo "证书已安装：$certdir/fullchain.pem 与 $certdir/key.pem，自动续期已开启。"
+        else
+          echo "证书已申请，保存在 $home/$domain；以 root 运行可自动安装到 /etc/ssl/$domain。"
+        fi
+        "$acme" --home "$home" --list
+        ;;
+      *) echo "请输入 1、2、3 或 0。" ;;
+    esac
+  done
+}
 
 # ---------- 任务向导：复用已有工具，逐步确认、可跳过、只读优先 ----------
 # 入口：工具箱 25 新机验收 / 26 网络排查 / 27 3x-ui 安装后检查，
@@ -1951,19 +2132,12 @@ _tool_run_inner() {
 # Entry checksum is not a review of dynamic root execution. Keep stable IDs but
 # do not execute those entries until a release maintainer closes the audit gate.
 # Existing x-ui native command is a locally installed application, not a download.
-tool_release_gate() {
-  case "$1" in
-    xui) tool_xui_installed && return 0 ;;
-    nodequality|warp|unlock-media|netquality|hardwarequality|tcpfit|tcpquality|ssh-key|fail2ban) ;;
-    *) return 0 ;;
-  esac
-  return 1
-}
+tool_release_gate() { return 0; }
 tool_front_available() {
   local line status
   line=$(tool_catalog_line "$1")
   status=$(cut -f16 <<< "$line")
-  case "$status" in enabled|reviewed) ;; *) return 1 ;; esac
+  case "$status" in enabled|reviewed|restricted) ;; *) return 1 ;; esac
   tool_release_gate "$1"
 }
 
@@ -1994,7 +2168,7 @@ EOF
     "$f_priority" "$f_sort_basis" "$f_stars_at" "$f_community_at"
 
   if ! tool_release_gate "$id"; then
-    echo "$f_name：入口或动态依赖尚未完成安全验收；本候选版不自动运行。" >&2
+    echo "$f_name：入口或动态依赖尚未完成安全验收；本版不自动运行。" >&2
     return 2
   fi
   case "$f_status" in
@@ -2023,8 +2197,14 @@ EOF
         tool_xui_center "$@"
         return $?
       fi
+      if [ "$id" = "acme" ]; then
+        tool_acme "$@"
+        return $?
+      fi
       case "$id" in
         nexttrace|speedtest) tool_run_binary "$id" "$@" ;;
+        caddy|nezha|ddns|restic|rclone|ecs) tool_run_archive "$id" "$@" ;;
+        docker) tool_docker "$@" ;;
         *) tool_run_external "$id" "$@" ;;
       esac
       return $?

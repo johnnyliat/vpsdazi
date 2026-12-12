@@ -27,7 +27,7 @@ else
   bad "catalog 表头与每行都是 22 列"
 fi
 rows=$(awk '!/^#/' "$CATALOG" | wc -l | tr -d ' ')
-if [ "$rows" -eq 42 ]; then ok "catalog 共 42 个工具"; else bad "catalog 共 42 个工具（实际 $rows）"; fi
+if [ "$rows" -eq 43 ]; then ok "catalog 共 43 个工具"; else bad "catalog 共 43 个工具（实际 $rows）"; fi
 if awk -F'\t' '!/^#/ {if (seen[$1]++) exit 1}' "$CATALOG"; then
   ok "工具 ID 唯一"
 else
@@ -49,8 +49,8 @@ else
   ok "catalog 无 V0.1 字样"
 fi
 # enabled 清单与契约一致
-for id in apt-base timezone-sync journal-limit swap-zram bbr \
-          firewall-check apt-diagnose overview failed-services listeners \
+for id in apt-base timezone-sync journal-limit swap-zram bbr ssh-key fail2ban \
+          firewall-check apt-diagnose overview failed-services listeners nat-ipv6 \
           dns-cert backup-local htop ncdu mtr iperf3 rsync vnstat; do
   if awk -F'\t' -v id="$id" '$1==id && $15=="internal" && $16=="enabled" {f=1} END{exit !f}' "$CATALOG"; then
     ok "enabled 内置：$id"
@@ -58,13 +58,12 @@ for id in apt-base timezone-sync journal-limit swap-zram bbr \
     bad "enabled 内置：$id"
   fi
 done
-for id in ssh-key fail2ban; do
-  if awk -F'\t' -v id="$id" '$1==id && $16=="reviewed-closed" {f=1} END{exit !f}' "$CATALOG"; then
-    ok "待验收关闭：$id"
-  else
-    bad "待验收关闭：$id"
-  fi
-done
+# 2.1.0 全部开放：除高风险隔离外无 reference/reviewed-closed 存量
+if awk -F'\t' '!/^#/ && ($16=="reference" || $16=="reviewed-closed") {exit 1}' "$CATALOG"; then
+  ok "无待验收关闭存量（reference/reviewed-closed 为空）"
+else
+  bad "无待验收关闭存量"
+fi
 for id in dd-reinstall kernel-change; do
   if awk -F'\t' -v id="$id" '$1==id && $16=="disabled" {f=1} END{exit !f}' "$CATALOG"; then
     ok "高风险隔离：$id"
@@ -104,6 +103,11 @@ for id in $(awk -F'\t' '!/^#/ && $15=="external" && ($16=="reviewed" || $16=="re
   case "$id" in
     nexttrace|speedtest)
       if [ -n "$(tool_lock_binary "$id" x86_64)" ] && [ -n "$(tool_lock_binary "$id" aarch64)" ]; then ok "锁定条目齐全：$id"; else bad "锁定条目缺失：$id"; fi ;;
+    docker)
+      # Docker 走官方 apt 源（不用管道脚本），无脚本 sha；锁定版本+影响标注须齐
+      if [ "$(tool_lock_field docker repo)" = "docker" ] && [ -n "$(tool_lock_field docker commit)" ]; then
+        case "$(tool_lock_field docker impact)" in *UFW*) ok "锁定条目齐全：docker（官方apt源）" ;; *) bad "锁定条目缺失：docker impact" ;; esac
+      else bad "锁定条目缺失：docker"; fi ;;
     *)
       if [ -n "$(tool_lock_field "$id" commit)" ] && [ -n "$(tool_lock_field "$id" sha256)" ]; then
         ok "锁定条目齐全：$id"
@@ -114,10 +118,10 @@ if [ "$(tool_lock_field netquality args)" = "-p -L -y" ]; then ok "netquality �
 if [ "$(tool_lock_field hardwarequality args)" = "-F -p -y" ]; then ok "hardwarequality 受限参数 -F -p -y 自动补依赖"; else bad "hardwarequality 受限参数"; fi
 # 参数依据断言：ipquality 隐私是 -p 不是 -I，-y 自动装依赖不卡确认；tcpquality 默认不测速不上传
 if [ "$(tool_lock_field ipquality args)" = "-p" ]; then ok "ipquality 默认参数 -p 隐私且不自动同意装依赖"; else bad "ipquality 默认参数 -p"; fi
-# WARP / 流媒体解锁：restricted 可直接运行，锁定 commit+sha256，二次下载如实标注
+# WARP / 流媒体解锁：restricted 受限可执行，锁定 commit+sha256，二次下载如实标注
 for id in warp unlock-media; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' "$CATALOG")
-  if [ "$st" = "reviewed-closed" ]; then ok "$id 待验收关闭 reviewed-closed"; else bad "$id 待验收关闭 reviewed-closed（实际 $st）"; fi
+  if [ "$st" = "restricted" ]; then ok "$id 受限可执行 restricted"; else bad "$id 受限可执行 restricted（实际 $st）"; fi
   c=$(tool_lock_field "$id" commit); h=$(tool_lock_field "$id" sha256)
   if [ "${#c}" -eq 40 ] && [ "${#h}" -eq 64 ]; then ok "$id 锁定 commit+sha256"; else bad "$id 锁定 commit+sha256"; fi
   case "$(tool_lock_field "$id" impact)" in
@@ -156,11 +160,27 @@ detect_collect() {
 }
 
 out=$(tool_run docker </dev/null 2>&1); rc=$?
+if [ "$rc" -eq 2 ]; then ok "docker 非tty拒绝返回 2"; else bad "docker 非tty拒绝返回 2（实际 $rc）"; fi
+case "$out" in
+  *"需要交互终端"*) ok "docker 非tty说明原因" ;;
+  *) bad "docker 非tty说明原因" ;;
+esac
+# reference/reviewed-closed 分支仍须拒绝执行（合成目录验证，存量已无此状态）
+REF_TMP=$(mktemp -d)
+awk -F'\t' -v OFS='\t' '$1=="docker"{$16="reference"} $1=="caddy"{$16="reviewed-closed"} {print}' "$CATALOG" > "$REF_TMP/tools.tsv"
+out=$(CATALOG_FILE="$REF_TMP/tools.tsv" tool_run docker </dev/null 2>&1); rc=$?
 if [ "$rc" -eq 2 ]; then ok "reference 返回 2"; else bad "reference 返回 2（实际 $rc）"; fi
 case "$out" in
   *"未审候选"*) ok "reference 说明未审候选" ;;
   *) bad "reference 说明未审候选" ;;
 esac
+out=$(CATALOG_FILE="$REF_TMP/tools.tsv" tool_run caddy </dev/null 2>&1); rc=$?
+if [ "$rc" -eq 2 ]; then ok "reviewed-closed 返回 2"; else bad "reviewed-closed 返回 2（实际 $rc）"; fi
+case "$out" in
+  *"已审核但决定不开放执行"*) ok "reviewed-closed 说明不开放" ;;
+  *) bad "reviewed-closed 说明不开放" ;;
+esac
+rm -rf "$REF_TMP"
 
 out=$(tool_run dd-reinstall </dev/null 2>&1); rc=$?
 if [ "$rc" -eq 2 ]; then ok "disabled 返回 2"; else bad "disabled 返回 2（实际 $rc）"; fi
@@ -346,10 +366,10 @@ mkdir -p "$VPSDAZI_STATE_DIR"
 BIN=(bash "$ROOT/bin/vpsdazi")
 
 out=$("${BIN[@]}" toolbox)
-for name in "常用精选" "[1] 3x-ui" "[9] Speedtest CLI" "[10] 预留" \
+for name in "常用精选" "[1] 3x-ui" "[9] Speedtest CLI" "[10] acme.sh" \
             "[11] 系统状态与磁盘" "[12] 网络检测与测速" "[13] 整机与硬件测评" \
             "[14] SSH 与安全防护" "[15] 面板与应用安装" "[16] 内存与网络调优" \
-            "[17] 域名与 TLS 证书" "[18] 备份与数据迁移" "[0] 返回首页" "待验收"; do
+            "[17] 域名与 TLS 证书" "[18] 备份与数据迁移" "[0] 返回首页"; do
   case "$out" in *"$name"*) ok "工具箱总览含：$name" ;; *) bad "工具箱总览含：$name" ;; esac
 done
 for gone in 三大类 第一类 第二类 第三类 子类 "a/b/c" "a 开机调优"; do
@@ -357,16 +377,19 @@ for gone in 三大类 第一类 第二类 第三类 子类 "a/b/c" "a 开机调�
 done
 
 out=$("${BIN[@]}" toolbox 12)
-case "$out" in *"IPQuality"*) ok "分类12列可执行 ipquality" ;; *) bad "分类12列可执行 ipquality" ;; esac
-case "$out" in *RegionRestrictionCheck*待验收*) ok "分类12列待验收流媒体检测" ;; *) bad "分类12列待验收流媒体检测" ;; esac
+case "$out" in *"NetQuality"*) ok "分类12列可执行 netquality" ;; *) bad "分类12列可执行 netquality" ;; esac
+case "$out" in *IPQuality*|*RegionRestrictionCheck*|*NextTrace*|*Speedtest*) bad "分类12不重复常用工具" ;; *) ok "分类12不重复常用工具" ;; esac
 case "$out" in *vnStat*iperf3*) ok "分类12含 iperf3/vnStat" ;; *) bad "分类12含 iperf3/vnStat" ;; esac
 case "$out" in *backtrace*|*AutoTrace*) bad "分类12不混排计划接入" ;; *) ok "分类12不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 13)
-case "$out" in *"整机与硬件测评"*"NodeQuality"*"待验收"*) ok "toolbox 13 与菜单编号一致且列待验收" ;; *) bad "toolbox 13 与菜单编号一致且列待验收" ;; esac
+case "$out" in *"整机与硬件测评"*"YABS"*"融合怪 ECS"*) ok "toolbox 13 列 YABS/ECS" ;; *) bad "toolbox 13 列 YABS/ECS" ;; esac
+case "$out" in *NodeQuality*) bad "分类13不重复常用 NodeQuality" ;; *) ok "分类13不重复常用 NodeQuality" ;; esac
+out=$("${BIN[@]}" toolbox 15)
+case "$out" in *"Caddy"*"Docker"*"哪吒监控"*) ok "分类15列 Docker/Caddy/哪吒" ;; *) bad "分类15列 Docker/Caddy/哪吒" ;; esac
+case "$out" in *3x-ui*) bad "分类15不重复常用 3x-ui" ;; *) ok "分类15不重复常用 3x-ui" ;; esac
 out=$("${BIN[@]}" toolbox candidates)
-case "$out" in *yabs*dd-reinstall*) ok "候选库含计划接入与高风险" ;; *) bad "候选库含计划接入与高风险" ;; esac
-case "$out" in *unlock-media*warp*已审未开放*) ok "候选库含待验收 warp/解锁" ;; *) bad "候选库含待验收 warp/解锁" ;; esac
-case "$out" in *未审候选*高风险隔离*) ok "候选库状态标注齐全" ;; *) bad "候选库状态标注齐全" ;; esac
+case "$out" in *dd-reinstall*kernel-change*高风险隔离*) ok "候选库只剩高风险隔离" ;; *) bad "候选库只剩高风险隔离" ;; esac
+case "$out" in *yabs*|*unlock-media*|*warp*) bad "候选库不含已开放工具" ;; *) ok "候选库不含已开放工具" ;; esac
 out=$("${BIN[@]}" toolbox 20)
 case "$out" in *dd-reinstall*) bad "toolbox 20 只列计划接入" ;; *) ok "toolbox 20 只列计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 21)
@@ -386,15 +409,21 @@ done
 
 # 中文搜索保留状态标注
 out=$("${BIN[@]}" toolbox search 三网)
-case "$out" in *tcpquality*已审未开放*) ok "搜索三网带状态标注" ;; *) bad "搜索三网带状态标注" ;; esac
+case "$out" in *tcpquality*受限可执行*) ok "搜索三网带状态标注" ;; *) bad "搜索三网带状态标注" ;; esac
 out=$("${BIN[@]}" toolbox search 硬盘满)
 case "$out" in *ncdu*) ok "搜索硬盘满命中 ncdu" ;; *) bad "搜索硬盘满命中 ncdu" ;; esac
 
 # 菜单数字路径由 bin 菜单层负责（常用直达运行、无说明卡）；此处只测 tool_run 分发
 # SYSROOT 隔离模式下能力检查不因 CI 非 root 先拦 warp，才能测到非 tty 拒绝本身
 out=$(VPSDAZI_SYSROOT="$TMP/sysroot" "${BIN[@]}" run warp </dev/null 2>&1); rc=$?
-if [ "$rc" -eq 2 ]; then ok "run warp 待验收拒绝"; else bad "run warp 非tty拒绝（实际 $rc）"; fi
-case "$out" in *"尚未完成安全验收"*) ok "run warp 待验收说明原因" ;; *) bad "run warp 非tty说明原因" ;; esac
+if [ "$rc" -eq 2 ]; then ok "run warp 非tty拒绝"; else bad "run warp 非tty拒绝（实际 $rc）"; fi
+case "$out" in *"不是交互终端"*) ok "run warp 非tty说明原因" ;; *) bad "run warp 非tty说明原因" ;; esac
+# 新增开放工具非 tty 一律拒绝，不下载不执行
+for nid in yabs ecs docker caddy nezha ddns restic rclone acme; do
+  out=$(VPSDAZI_SYSROOT="$TMP/sysroot" "${BIN[@]}" run "$nid" </dev/null 2>&1); rc=$?
+  if [ "$rc" -eq 2 ]; then ok "run $nid 非tty拒绝"; else bad "run $nid 非tty拒绝（实际 $rc）"; fi
+  case "$out" in *"交互终端"*) ok "run $nid 非tty说明" ;; *) bad "run $nid 非tty说明" ;; esac
+done
 unset VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR
 
 # ---------- 运行前能力检查（表驱动，禁止/危险确认路径） ----------
@@ -498,14 +527,14 @@ export VPSDAZI_FIXTURE_DIR="$ROOT/tests/fixtures/debian13-new"
 export VPSDAZI_STATE_DIR="$TMP/wizard-state"
 mkdir -p "$VPSDAZI_STATE_DIR"
 out=$("${BIN[@]}" toolbox)
-for needle in "[11] 系统状态与磁盘" "[18] 备份与数据迁移" "常用精选" "待验收"; do
+for needle in "[11] 系统状态与磁盘" "[18] 备份与数据迁移" "常用精选" "[10] acme.sh"; do
   case "$out" in *"$needle"*) ok "工具箱总览含：$needle" ;; *) bad "工具箱总览含：$needle" ;; esac
 done
 out=$("${BIN[@]}" toolbox nodequality)
-case "$out" in *"二次下载动态依赖未完整审核"*"已审核但不开放执行"*) ok "NodeQuality 短版卡降级标签" ;; *) bad "NodeQuality 短版卡降级标签" ;; esac
+case "$out" in *"二次下载动态依赖未完整审核"*"受限可执行（单独确认）"*) ok "NodeQuality 短版卡降级标签" ;; *) bad "NodeQuality 短版卡降级标签" ;; esac
 case "$out" in *"完整审核可执行"*) bad "NodeQuality 短版卡不称完整审核" ;; *) ok "NodeQuality 短版卡不称完整审核" ;; esac
 out=$("${BIN[@]}" toolbox detail nodequality)
-case "$out" in *"已审核但决定不开放执行"*"二次下载：有，动态代码未完整审核"*) ok "NodeQuality 详细卡降级标签" ;; *) bad "NodeQuality 详细卡降级标签" ;; esac
+case "$out" in *"运行前单独危险确认"*"二次下载：有，动态代码未完整审核"*) ok "NodeQuality 详细卡降级标签" ;; *) bad "NodeQuality 详细卡降级标签" ;; esac
 case "$out" in *"完整审核可执行"*) bad "NodeQuality 详细卡不称完整审核" ;; *) ok "NodeQuality 详细卡不称完整审核" ;; esac
 
 # 向导逐步跳过（管道回车跳过每步，不执行工具）
@@ -561,15 +590,15 @@ if [ "$fav_order" = "3x-ui,IPQuality,TcpQuality,NodeQuality,tcpfit" ]; then
 else
   bad "常用固定顺序（实际 $fav_order）"
 fi
-# 首选置顶 + 更多选择（分类3 tcpquality 首选，mtr 次之）
+# 首选置顶 + 更多选择（分类3 tcpquality 首选，netquality 次之）
 out=$(CATALOG_FILE="$CATALOG" VPSDAZI_HOME="$ROOT" bash -c '. "$1/core/ui.sh"; ui_toolbox_group 3' _ "$ROOT")
-case "$out" in *"首选推荐"*"1 MTR"*"更多选择"*"2 vnStat"*) ok "分类首选置顶其余更多选择" ;; *) bad "分类首选置顶其余更多选择" ;; esac
+case "$out" in *"首选推荐"*"1 TcpQuality"*"更多选择"*"2 NetQuality"*) ok "分类首选置顶其余更多选择" ;; *) bad "分类首选置顶其余更多选择" ;; esac
 # 稳定排序不依赖 TSV 行序：打乱 catalog 行，类内顺序不变
 grep '^#' "$CATALOG" > "$TMP/shuffled.tsv"
 grep -v '^#' "$CATALOG" | sort -r >> "$TMP/shuffled.tsv"
 ids_orig=$(CATALOG_FILE="$CATALOG" VPSDAZI_HOME="$ROOT" bash -c '. "$1/core/ui.sh"; ui_category_tool_ids 3' _ "$ROOT" | paste -sd, -)
 ids_shuf=$(CATALOG_FILE="$TMP/shuffled.tsv" VPSDAZI_HOME="$ROOT" bash -c '. "$1/core/ui.sh"; ui_category_tool_ids 3' _ "$ROOT" | paste -sd, -)
-if [ "$ids_orig" = "mtr,vnstat,iperf3,nexttrace,nat-ipv6,speedtest" ] && [ "$ids_shuf" = "$ids_orig" ]; then
+if [ "$ids_orig" = "tcpquality,netquality,mtr,vnstat,iperf3,nexttrace,nat-ipv6,speedtest" ] && [ "$ids_shuf" = "$ids_orig" ]; then
   ok "类内排序稳定不依赖TSV行序"
 else
   bad "类内排序稳定不依赖TSV行序（orig=$ids_orig shuf=$ids_shuf）"
@@ -713,8 +742,8 @@ tool_run xui
 echo "XUI_FRESH_RC=\$?"
 EOF
   out=$(printf '\n' | script -qec "bash $TMP/run-xui-fresh.sh" /dev/null 2>&1)
-  case "$out" in *"尚未完成安全验收"*) ok "xui未装安装待验收拒绝" ;; *) bad "xui未装安装待验收拒绝" ;; esac
-  case "$out" in *OFFICIAL-INSTALL*) bad "xui未装不自动安装" ;; *) ok "xui未装不自动安装" ;; esac
+  case "$out" in *"OFFICIAL-INSTALL:xui"*) ok "xui未装走锁定安装" ;; *) bad "xui未装走锁定安装" ;; esac
+  case "$out" in *"NATIVE-AFTER-INSTALL"*"XUI_FRESH_RC=0"*) ok "xui装完进原生菜单" ;; *) bad "xui装完进原生菜单" ;; esac
   # 每个展示的脚本类工具实际启动一遍：假上游回显参数，逐个 tool_run
   printf '#!/usr/bin/env bash\necho "STARTED:$0 $*"\n' > "$TMP/fake-start.sh"
   start_sha=$(tool_sha256_of "$TMP/fake-start.sh")
@@ -727,7 +756,7 @@ while [ "\$#" -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; *) shift ;; es
 cp "$TMP/fake-start.sh" "\$out"
 EOF
   chmod +x "$TMP/startbin/curl"
-  for tid in ipquality tcpquality nodequality tcpfit netquality hardwarequality warp unlock-media; do
+  for tid in ipquality tcpquality nodequality tcpfit netquality hardwarequality warp unlock-media yabs; do
     cat > "$TMP/run-start.sh" <<EOF
 #!/usr/bin/env bash
 set -u
@@ -742,12 +771,26 @@ tool_run $tid
 echo "START_RC=\$?"
 EOF
     out=$(printf '\n' | script -qec "bash $TMP/run-start.sh" /dev/null 2>&1)
-    if [ "$tid" = "ipquality" ]; then
-      case "$out" in *"STARTED:"*"START_RC=0"*) ok "实际启动：$tid" ;; *) bad "实际启动：$tid" ;; esac
-    else
-      case "$out" in *"尚未完成安全验收"*"START_RC=2"*) ok "待验收拒绝启动：$tid" ;; *) bad "待验收拒绝启动：$tid" ;; esac
-      case "$out" in *STARTED:*) bad "待验收绝不启动：$tid" ;; *) ok "待验收绝不启动：$tid" ;; esac
-    fi
+    case "$out" in *"STARTED:"*"START_RC=0"*) ok "实际启动：$tid" ;; *) bad "实际启动：$tid" ;; esac
+  done
+  # 危险确认取消：受限脚本/归档工具确认不过，绝不下载启动
+  for tid in warp yabs ecs; do
+    cat > "$TMP/run-cancel.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" LOCKS_FILE="$TMP/locks-start.tsv" VPSDAZI_TEST_MODE=1
+export PATH="$TMP/startbin:\$PATH"
+. "$ROOT/core/toolbox.sh"
+confirm_yes() { return 0; }
+confirm_danger() { echo "DANGER-CONFIRM:\$1"; return 1; }
+tool_cap_uid() { echo 0; }
+D_ARCH="x86_64"; D_MEM_AVAIL_MB="8192"; D_DISK_FREE_GB="50"; D_DISK_USED_PCT="10"
+tool_run $tid
+echo "CANCEL_RC=\$?"
+EOF
+    out=$(printf '\n' | script -qec "bash $TMP/run-cancel.sh" /dev/null 2>&1)
+    case "$out" in *"DANGER-CONFIRM:"*"已取消"*"CANCEL_RC=2"*) ok "危险确认取消：$tid" ;; *) bad "危险确认取消：$tid" ;; esac
+    case "$out" in *STARTED:*) bad "危险确认取消绝不启动：$tid" ;; *) ok "危险确认取消绝不启动：$tid" ;; esac
   done
   # 二进制工具实际启动：nexttrace 假资产 + speedtest 假 tar 包，sha 覆盖锁定表
   printf '#!/usr/bin/env bash\necho "STARTED:nexttrace $*"\n' > "$TMP/fake-nexttrace"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VPS 搭子 vpsdazi 2.0.0 公共预览一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 2.1.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -23,7 +23,7 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="2.0.1"
+VPSDAZI_RELEASE_VERSION="2.1.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
 VPSDAZI_PIN_COMMIT="b5937cb8a33bf212697837138e877f7bacde448c"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
@@ -32,17 +32,17 @@ VPSDAZI_PIN_COMMIT="b5937cb8a33bf212697837138e877f7bacde448c"
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md 65975a2fc1f5d7b2c03d7dc67b116fb5e49c9a547d9839c069b5f8c4b2f1003c
-bin/vpsdazi 9ac0bfa37eed5a15e28d36f229c94af47cfef232a700fa895382344082ba85a5
-catalog/locks.tsv fbd9c6ccdafed117286c242b47ef93e9af28228ad92bda3617779084d81d65ab
-catalog/tools.tsv bb0529eed91e31aec89a129b5aa6d707cda600b095b0c9790415c2fbd3385a0d
-core/detect.sh 9701222854bfbc91b25144fc1d1a3398b5877f1546c2797c74052e33206aa6fc
+README.md 4de2d675fefc48f3656735e7de93e3737b98f772523f7dedfa41564eec600d7e
+bin/vpsdazi bb4e96b8b3167ac599fbf1a9df23e9d11afbc2bcd159b01053e6b49934e78e62
+catalog/locks.tsv 946665c5497f80128259956836f37c67ff6b0483d7f853e85a2327e4334dd54c
+catalog/tools.tsv 1a78a58fa548458226b712ab840191d00447e3d197808d8f79f9bf9641d9c39b
+core/detect.sh c587ea10b4b12d13e143625514bfba07fa25ba2ca4f1092aca2fe0a6d5cd8123
 core/diagnostics.sh 0b63a62ba5f703a5ae67931a21911e634a6f570a8a970a4c7687d2388e2d56a9
-core/exec.sh b19aba233983c93bb93aab4515d1a2990112ca019b4e6055a2d9f0295d807dbe
+core/exec.sh e745b7b289147d9edc8032bdf4d296d35459165d34c5b872f96672e0997cd36b
 core/rules.sh 9635700c99da9e04e9224289d2a655d93c6746d640f08882c379563be9ed9c7a
 core/state.sh 1f9bdb510109d84e44e4f1a50e3046ccdfe2bee82fc8c2ac492a8944a32763c0
-core/toolbox.sh e66d23041dd41769ec62444cb130d54e03f38442fc7510474f7c8ef6ccb58b22
-core/ui.sh 81ba2018c3ff12d2e2efd4b82daa032a7fd5085bc74e0d2dab390087df83240d
+core/toolbox.sh 9f549874d47432df8e70ca2f7548aae651db7d3f75cf1fe9e6479b59625b825b
+core/ui.sh 2061689bac74cddb98b3e0f4e9fc03053da31f585220ec2732ff65a1fab54522
 docs/audit-v201.md 3dc2319fa760c1ceb20db3582a2d011b15859df3045033c10a6f62c68e5229ff
 docs/beginner-guide.md 5259f8c8d194908ca843dbaa6634f5df3ddda29de6502e5eaaf2fcc3d2f7cf15
 docs/handoff.md 38987ea58873f4a5c14682b7832c01b249853b792e189df40b8d24a29979566a
@@ -503,9 +503,19 @@ if [ -e "$VERSION_DIR" ] || [ -L "$VERSION_DIR" ]; then
     die "$VERSION_DIR 存在但不是普通目录，停止安装，没有改动现有安装。"
   fi
   if ! tree_matches_manifest "$VERSION_DIR"; then
-    die "同版本 $VPSDAZI_RELEASE_VERSION 已存在，但内容与校验清单不一致，拒绝悄悄覆盖，现有安装没有改动。可能是装到一半损坏或手动改过文件；请先自行备份/移走 $VERSION_DIR 再重跑安装，不要直接删 current 指向的目录。"
+    # 同版本内容已更新：旧目录移走备份，新 staging 顶上，可重复安装更新
+    _bak="$VERSION_DIR.bak-$(date +%Y%m%d%H%M%S)"
+    mv "$VERSION_DIR" "$_bak" || die "移走旧版本目录失败，现有安装没有改动。"
+    mv "$STAGING" "$VERSION_DIR" || { mv "$_bak" "$VERSION_DIR"; die "新版本落位失败，已恢复旧目录。"; }
+    STAGING=""
+    echo "同版本已更新覆盖，旧目录备份在 $_bak。"
+    if [ -n "$OLD_CURRENT_REL" ] && [ "$OLD_CURRENT_REL" != "versions/$VPSDAZI_RELEASE_VERSION" ]; then
+      atomic_link "$OLD_CURRENT_REL" "$LIB_DIR/previous" || true
+    fi
+    atomic_link "versions/$VPSDAZI_RELEASE_VERSION" "$LIB_DIR/current" || die "切换 current 失败。"
+    ALREADY_CURRENT=1
   fi
-  rm -rf "$STAGING"
+  [ -n "$STAGING" ] && rm -rf "$STAGING"
   STAGING=""
   if [ "$OLD_CURRENT_REL" = "versions/$VPSDAZI_RELEASE_VERSION" ]; then
     ALREADY_CURRENT=1

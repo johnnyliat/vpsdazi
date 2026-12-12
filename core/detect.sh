@@ -1055,7 +1055,7 @@ detect_config_source() {
 # 支持等级：debian12/13 优先，ubuntu 待测，其他只体检
 detect_support_level() {
   case "$D_OS_ID:$D_OS_VERSION" in
-    debian:12|debian:13) echo "supported" ;;
+    debian:12|debian:13|ubuntu:22.04|ubuntu:24.04) echo "supported" ;;
     ubuntu:*) echo "ubuntu-untested" ;;
     debian:*) echo "debian-untested" ;;
     *) echo "unknown-os" ;;

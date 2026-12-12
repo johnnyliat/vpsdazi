@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# 中文界面：公共预览。首页默认简洁，详细说明按 h 查看（ui_home_detail）。
+# 中文界面：正式版。首页默认简洁，详细说明按 h 查看（ui_home_detail）。
 # 术语首次出现用白话解释；拿不准的写「无法确认」，不猜。
 # 本文件只负责展示：真正执行由 bin 调用 exec/toolbox，执行前另行确认。
 
@@ -83,7 +83,7 @@ ui_section() { # 小节标题
 ui_clear() { # 仅交互终端清屏；非交互/哑终端不清，失败不报错
   if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then clear 2>/dev/null || true; fi
 }
-# 原创 VPSDAZI 紧凑斜体 Logo（v2.0.0 重做：斜杠/下划线/反斜杠字形语言，
+# 原创 VPSDAZI 正常字体 Logo（v2.0.0 重做：斜杠/下划线/反斜杠字形语言，
 # figlet slant 风格手工原创，不复制任何上游字形；5 行、统一斜度字高、
 # 笔画连贯，黑白可读 VPSDAZI。三候选真实渲染 PNG 对比后选定本版：
 # 42 列完整版（>=44 列终端），35 列紧凑版（40-43 列），<40 纯文本。
@@ -133,23 +133,23 @@ ui_logo_line() { # 七段（每字母一段）渐变拼一行，$1=左缩进
   ui_logo_paint "$4" 3; ui_logo_paint "$5" 4; ui_logo_paint "$6" 5
   ui_logo_paint "$7" 6; printf '\n'
 }
-# Original seven-letter outline; fixed glyph cell widths and row-wise slant.
+# Original seven-letter outline; fixed glyph cell widths and upright aligned.
 ui_logo() {
   local w
   w=$(ui_width)
   if [ "$w" -ge 68 ]; then
-    ui_logo_line '       ' '__   __ ' ' ____   ' ' ____   ' ' ____   ' '   /\   ' ' _____  ' ' ___  '
-    ui_logo_line '      ' '\ \ / / ' '|  _ \  ' '/ ___|  ' '|  _ \  ' '  /  \  ' '|__  /  ' '|_ _| '
-    ui_logo_line '     ' ' \ V /  ' '| |_) | ' '\___ \  ' '| | | | ' ' / /\ \ ' '  / /   ' ' | |  '
+    ui_logo_line '  ' '__   __ ' ' ____   ' ' ____   ' ' ____   ' '   /\   ' ' _____  ' ' ___  '
+    ui_logo_line '  ' '\ \ / / ' '|  _ \  ' '/ ___|  ' '|  _ \  ' '  /  \  ' '|__  /  ' '|_ _| '
+    ui_logo_line '  ' ' \ V /  ' '| |_) | ' '\___ \  ' '| | | | ' ' / /\ \ ' '  / /   ' ' | |  '
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '    ' '  \ /   ' '|  __/  ' ' ___) | ' '| |_| | ' '/ ____ \' ' / /__  ' ' | |  '
-    ui_logo_line '   ' '   V    ' '|_|     ' '|____/  ' '|____/  ' '/_/  \_\ ' '/_____| ' '|___| '
+    ui_logo_line '  ' '  \ /   ' '|  __/  ' ' ___) | ' '| |_| | ' '/ ____ \' ' / /__  ' ' | |  '
+    ui_logo_line '  ' '   V    ' '|_|     ' '|____/  ' '|____/  ' '/_/  \_\ ' '/_____| ' '|___| '
   else
     ui_paint '1;36' 'VPSDAZI' 2
   fi
   echo ""
   ui_paint '1;36' 'VPS 搭子 · vpsdazi' 2
-  ui_paint '2' "v$(ui_version) · 公共预览 / 候选版" 2
+  ui_paint '2' "v$(ui_version)" 2
   ui_rule
 }
 # Render wrapped text with colour applied after wrapping; ANSI never counts as width.
@@ -173,15 +173,15 @@ ui_menu_item() {
 }
 # Single-line name and short note; narrow screens wrap into indented rows.
 ui_tool_item() {
-  local n="$1" name="$2" desc="$3" disabled="${4:-0}" line label first=1
+  local n="$1" name="$2" desc="$3" line label first=1
   label="[$n] $name"
-  if [ "$disabled" = 1 ]; then ui_paint '2' "$label — $desc" 2; return; fi
+  
   while IFS= read -r line; do
     if ui_color_ok && [ "$first" = 1 ]; then
       if [[ "$line" == *"$label"* ]]; then
-        printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\033[2m%s\033[0m\n' "$n" "$name" "${line#*"$label"}"
+        printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\033[37m%s\033[0m\n' "$n" "$name" "${line#*"$label"}"
       else printf '%s\n' "$line"; fi
-    elif ui_color_ok; then printf '\033[2m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
+    elif ui_color_ok; then printf '\033[37m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
     first=0
   done < <(ui_wrap_text "$label — $desc" 2)
 }
@@ -195,7 +195,7 @@ ui_success() { # 绿成功
   if ui_color_ok; then printf '\033[32m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
 }
 ui_dim() { # 灰说明
-  if ui_color_ok; then printf '\033[2m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
+  if ui_color_ok; then printf '\033[37m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
 }
 ui_prompt() { if ui_color_ok; then printf '\033[1;33m%s\033[0m' "$1"; else printf '%s' "$1"; fi; }
 ui_pause() { # 结果看完按回车再返回（仅交互终端）
@@ -208,7 +208,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-2.0.1}"
+  echo "${VPSDAZI_VERSION:-2.1.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -357,10 +357,13 @@ ui_home() {
   echo ""
   ui_menu_item 0 '退出' ''
   echo ""
+  if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
+    ui_notice '需要管理员的操作请先 sudo -i 切管理员，再运行 vpsdazi。'
+  fi
 }
 # 输入 h 时由 bin 调用的详细说明
 ui_home_detail() {
-  ui_title "详细说明（vpsdazi $(ui_version) 公共预览）"
+  ui_title "详细说明（vpsdazi $(ui_version) 正式版）"
   [ -n "${_UI_HOME_DETAIL_COUNTS:-}" ] && echo "  检查细项：$_UI_HOME_DETAIL_COUNTS"
   echo ""
   echo "  1 新机初始化（一条龙）"
@@ -399,7 +402,7 @@ ui_home_detail() {
   echo "    先备份：cp ~/.bashrc ~/.bashrc.bak-vpsdazi（zsh 改 ~/.zshrc，fish 用 fish_add_path ~/.local/bin）"
   echo "    把 export PATH=\"$HOME/.local/bin:\$PATH\" 加到 ~/.bashrc 末尾，新开终端敲 command -v vpsdazi 验证。"
   echo "    搭子不替你改 shell 配置；不想改就一直敲完整路径 ~/.local/bin/vpsdazi，功能一样。"
-  echo "    需要管理员权限：用 root 重跑一行安装装到 /usr/local 后敲 sudo vpsdazi；不要 sudo 家目录里的脚本。"
+  echo "    需要管理员权限：用 root 重跑一行安装装到 /usr/local 后先 sudo -i 切管理员，再运行 vpsdazi；不要 sudo 家目录里的脚本。"
   echo ""
   echo "原则：自动做该做的，不折腾已经好的；危险操作有保护，操作结束有解释。"
 }
@@ -1233,7 +1236,7 @@ ui_hist_restore_config() {
     return 2
   fi
   if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
-    echo "恢复系统配置需要管理员权限：用 root 装到 /usr/local 后敲 sudo vpsdazi（不要 sudo 家目录脚本）。没有覆盖任何文件。" >&2
+    echo "恢复系统配置需要管理员权限：用 root 装到 /usr/local 后先 sudo -i 切管理员，再运行 vpsdazi（不要 sudo 家目录脚本）。没有覆盖任何文件。" >&2
     return 2
   fi
   if ! declare -F confirm_danger >/dev/null 2>&1; then

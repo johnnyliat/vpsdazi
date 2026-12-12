@@ -179,26 +179,30 @@ else
 bad "同版本重装不造 previous"
 fi
 
-# ---------- 同版本内容不一致：拒绝悄悄覆盖，旧版不动 ----------
+# ---------- 同版本内容已更新：校验通过后覆盖，旧目录 .bak 备份 ----------
 SRC2="$TMP/src2"
 make_source "$SRC2"
-echo "upgrade-marker-v2" >> "$SRC2/README.md"
+echo "same-version-marker" >> "$SRC2/README.md"
 INST2="$TMP/install2.sh"
 make_installer "$SRC2" "$INST2"
 OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC2" \
 VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST2" --no-run 2>&1)
 RC=$?
-if [ "$RC" -ne 0 ]; then
-ok "同版本内容不一致拒绝安装"
+assert_eq "同版本内容更新安装退出码 0" "0" "$RC"
+assert_contains "同版本更新明确说明" "$OUT" "同版本已更新覆盖"
+assert_file_contains "同版本更新后 current 是新内容" \
+"$PREFIX/lib/vpsdazi/current/README.md" "same-version-marker"
+BAK_DIRS=$(find "$PREFIX/lib/vpsdazi/versions" -maxdepth 1 -name '1.0.0.bak-*' -print)
+if [ -n "$BAK_DIRS" ]; then
+ok "同版本更新旧目录有 .bak 备份"
 else
-bad "同版本内容不一致拒绝安装"
+bad "同版本更新旧目录有 .bak 备份"
 fi
-assert_contains "同版本不一致明确报错" "$OUT" "拒绝悄悄覆盖"
-assert_file_not_contains "同版本不一致没有覆盖现有内容" \
-"$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
+assert_file_not_contains ".bak 备份保留旧内容" \
+"$(printf '%s\n' "$BAK_DIRS" | head -n1)/README.md" "same-version-marker"
 OLD_DIRS=$(find "$PREFIX/lib/vpsdazi/versions" -maxdepth 1 -name '*.old-*' -print)
-assert_eq "同版本不一致不生成 .old 副本" "" "$OLD_DIRS"
-assert_eq "同版本不一致 current 不变" "versions/1.0.0" \
+assert_eq "同版本更新不生成 .old 副本" "" "$OLD_DIRS"
+assert_eq "同版本更新 current 不变" "versions/1.0.0" \
 "$(readlink "$PREFIX/lib/vpsdazi/current")"
 
 # ---------- 真升级（版本号变）：previous 保留旧版 ----------
