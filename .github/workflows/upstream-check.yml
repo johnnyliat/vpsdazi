@@ -4,7 +4,7 @@
 # 为什么只警告、不自动改代码、不硬失败：
 # vpsdazi 对第三方工具是「锁定 commit + 校验和」策略，上游出新版不等于要立刻跟进——
 # 升级前必须人工重新审核脚本内容、更新锁定 commit 和 sha256。所以这里只输出 ::warning::
-# 提醒维护者去看，绝不自动修改 core/toolbox.sh，也不用失败状态制造噪音（退出码恒为 0）。
+# 提醒维护者去看，绝不自动修改 catalog/locks.tsv，也不用失败状态制造噪音（退出码恒为 0）。
 #
 # 权限为什么只给 contents: read：只读本仓库的锁定表 + 读上游公开 API，不写任何东西。
 # 第三方 action 只用 actions/checkout 并锁定完整 commit SHA（v5.1.0）；其余用 runner 自带 curl/grep。
@@ -30,11 +30,11 @@ jobs:
 
       # 对比方法：
       # 1. 用 api.github.com 查上游默认分支 HEAD 的 commit；
-      # 2. 从 core/toolbox.sh 里含工具 ID / 仓库名 的行解析锁定的 40 位 commit 并与 HEAD 对比：
+      # 2. 从 catalog/locks.tsv 里含工具 ID / 仓库名 的行解析锁定的 40 位 commit 并与 HEAD 对比：
       #    相同 = 一致；不同 = 上游有新版（警告）；
       # 3. 按行解析不到时（多行表写法），看 HEAD 是否出现在锁定表任意处，出现视为一致；
       #    仍找不到 = 锁定表写法变了或文件还没写（警告，不硬失败）。
-      - name: 检查已开放工具上游 HEAD 与 core/toolbox.sh 锁定 commit 是否一致
+      - name: 检查已开放工具上游 HEAD 与 catalog/locks.tsv 锁定 commit 是否一致
         env:
           # 用自带 token 调 API，避免匿名限流；只需读公开仓库，contents: read 已足够
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -55,7 +55,7 @@ jobs:
           # 确认后再更新锁定；本工作流只提醒，不自动升级、不自动改锁定。
           # nexttrace 锁定发布资产 v1.7.7；speedtest 锁定 Ookla 官方资产 1.2.0
           # （install.speedtest.net，无 GitHub 仓库可查 HEAD，人工核对新资产，不自动跟进）。
-          lock_file="core/toolbox.sh"
+          lock_file="catalog/locks.tsv"
           summary_file="${GITHUB_STEP_SUMMARY:-/dev/null}"
           {
             echo "## 已开放工具上游检查"
