@@ -14,11 +14,11 @@ assert_exit() { # name expected actual
 }
 
 # 1 语法检查全部脚本
-for f in bin/vpsdazi core/*.sh tests/run.sh; do
+for f in bin/vpsdazi core/*.sh tests/run.sh install.sh; do
   if bash -n "$f" 2>/dev/null; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  if shellcheck -x bin/vpsdazi core/*.sh tests/run.sh; then ok "shellcheck"; else bad "shellcheck"; fi
+  if shellcheck -x bin/vpsdazi core/*.sh tests/run.sh install.sh; then ok "shellcheck"; else bad "shellcheck"; fi
 else
   echo "skip - shellcheck 未安装，只做 bash -n"
 fi
@@ -140,6 +140,50 @@ for needle in "第一类 开机调优一条路" "第二类 网络搭建" "只收
   grep -q "$needle" README.md && ok "README含 $needle" || bad "README含 $needle"
 done
 grep -q "MIT License" LICENSE && ok "LICENSE MIT" || bad "LICENSE MIT"
+
+# 13 一行安装：本地模拟装到临时目录（不联网），装完命令可用、菜单可交互
+INST=$(mktemp -d)
+out=$(VPSDAZI_SOURCE_DIR="$PWD" VPSDAZI_INSTALL_PREFIX="$INST" bash install.sh --no-run)
+assert_contains "install 只安装模式" "$out" "只安装模式完成"
+assert_contains "install 校验通过" "$out" "校验通过"
+[ -x "$INST/bin/vpsdazi" ] && ok "install 命令入口存在" || bad "install 命令入口存在"
+out=$("$INST/bin/vpsdazi" --version); assert_contains "install 后版本" "$out" "vpsdazi 0.1.0"
+out=$(printf '0\n' | "$INST/bin/vpsdazi"); assert_contains "install 后菜单交互" "$out" "再见"
+out=$(printf '0\n' | VPSDAZI_SOURCE_DIR="$PWD" VPSDAZI_INSTALL_PREFIX="$INST" bash install.sh)
+assert_contains "install 装完打开菜单" "$out" "VPS 搭子"
+bash install.sh --bad >/dev/null 2>&1; assert_exit "install 未知参数退出码2" 2 $?
+rm -rf "$INST"
+
+# 14 新建议落地：四状态/双入口/端口视图/脱敏报告/结论证据
+export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
+out=$($BIN check)
+for needle in "初始化完成度" "未配置" "已符合要求" "需要检查" "已由搭子管理" "第一次运行不等于没配置过"; do
+  assert_contains "check 四状态含$needle" "$out" "$needle"
+done
+out=$($BIN ports)
+for needle in "服务与端口视图" "本机监听不等于防火墙放行" "外部可达 未知" "绕过 UFW"; do
+  assert_contains "ports 含$needle" "$out" "$needle"
+done
+out=$($BIN report)
+for needle in "脱敏诊断报告" "允许字段" "不含密码" "结论"; do
+  assert_contains "report 含$needle" "$out" "$needle"
+done
+case "$out" in *subscription*|*BEGIN*PRIVATE*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
+unset VPSDAZI_FIXTURE_DIR
+out=$($BIN toolbox)
+for needle in "我想做什么" "查 IP 质量" "快速直达" "我的常用"; do
+  assert_contains "工具箱双入口含$needle" "$out" "$needle"
+done
+out=$($BIN diagnose disk)
+for needle in "结论" "证据" "影响" "下一步"; do
+  assert_contains "排查解释含$needle" "$out" "$needle"
+done
+grep -q "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)" README.md && ok "README 一行命令置顶" || bad "README 一行命令"
+grep -q "克隆仓库是开发者" README.md && ok "README 克隆降为开发者" || bad "README 克隆降为开发者"
+grep -q "支持矩阵" README.md && ok "README 支持矩阵" || bad "README 支持矩阵"
+grep -q "预览通道" README.md && ok "README 稳定预览分离" || bad "README 稳定预览分离"
+[ -f docs/roadmap.md ] && grep -q "中断后重新检测" docs/roadmap.md && ok "路线含中断重检" || bad "路线含中断重检"
+
 
 rm -rf "$TMP"
 echo ""

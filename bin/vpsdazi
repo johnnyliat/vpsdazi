@@ -6,9 +6,19 @@ set -u
 
 VPSDAZI_VERSION="0.1.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# 一行安装后命令是软链接，先解析真实路径再找程序目录
+SELF="$0"
+if command -v readlink >/dev/null 2>&1; then
+  RESOLVED=$(readlink -f "$0" 2>/dev/null || echo "$0")
+  [ -n "$RESOLVED" ] && SELF="$RESOLVED"
+fi
+SCRIPT_DIR=$(cd "$(dirname "$SELF")" && pwd)
 if [ -d "$SCRIPT_DIR/../core" ]; then
   VPSDAZI_HOME=$(cd "$SCRIPT_DIR/.." && pwd)
+elif [ -d "/usr/local/lib/vpsdazi/core" ]; then
+  VPSDAZI_HOME="/usr/local/lib/vpsdazi"
+elif [ -d "$HOME/.local/lib/vpsdazi/core" ]; then
+  VPSDAZI_HOME="$HOME/.local/lib/vpsdazi"
 elif [ -d "/usr/share/vpsdazi/core" ]; then
   VPSDAZI_HOME="/usr/share/vpsdazi"
 else
@@ -43,6 +53,8 @@ VPS 搭子 · vpsdazi
   vpsdazi toolbox search <词>  搜索工具，例如 vpsdazi toolbox search 三网
   vpsdazi toolbox fav <ID>     收藏工具（只写你自己的状态目录）
   vpsdazi diagnose <症状>      按症状排查：slow disk panel line ssh ipv6 reboot oom
+  vpsdazi ports        服务与端口视图（只读：本机监听/防火墙/外部可达分开看）
+  vpsdazi report       脱敏诊断报告（只含允许字段，可复制去论坛求助）
   vpsdazi history      变更与恢复记录
   vpsdazi --help       显示帮助
   vpsdazi --version    显示版本
@@ -53,6 +65,9 @@ EOF
 
 menu_toolbox() {
   echo "== 精选工具箱 =="
+  echo "我的常用：xui 3x-ui / ipquality IP信誉 / tcpquality 三网 / nodequality 测评 / tcpfit 调优（直接输入ID看说明卡）"
+  echo "我想做什么：查IP质量→ipquality　查三网线路→tcpquality　给VPS跑分→nodequality　检查机器状态→选3　管理面板→xui　检查安全与端口→输入 ports 或选1"
+  echo "老手快速直达：直接输入工具ID；新手按需求：先选大类或搜索。"
   echo "  1 第一类 开机调优一条路（单项入口）"
   echo "  2 第二类 网络搭建（只收 3x-ui 这一条线）"
   echo "  3 第三类 VPS 更好用"
@@ -69,6 +84,7 @@ menu_toolbox() {
         local q; IFS= read -r q || return 0
         ui_toolbox_search "$q"
         ;;
+      ports) ui_ports ;;
       *) ui_tool_card "$input" || true ;;
     esac
     echo "继续输入 1/2/3 选类、工具ID看说明卡，0 返回："
@@ -132,6 +148,8 @@ main() {
       esac
       ;;
     diagnose) [ -n "${2:-}" ] || { echo "用法：vpsdazi diagnose <slow|disk|panel|line|ssh|ipv6|reboot|oom>"; return 2; }; diagnose "$2" ;;
+    ports) ui_ports ;;
+    report) ui_report ;;
     history) ui_history ;;
     --help|-h|help) usage ;;
     --version|-V|version) echo "vpsdazi $VPSDAZI_VERSION" ;;

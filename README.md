@@ -6,18 +6,29 @@
 
 > V0.1 是只读预览版：只体检、给方案、看工具说明、按症状排查，**不修改系统、不安装软件、不联网上传**。Debian 12/13 优先，Ubuntu 待实测后再开放写入。
 
-## 怎么用
+## 一行安装，直接用
 
-克隆仓库后直接运行：
+在 VPS 上敲这一行就行，不用克隆仓库、不用懂目录：
 
 ```bash
-git clone https://github.com/johnnyliat/vpsdazi.git
-cd vpsdazi
-chmod +x bin/vpsdazi tests/run.sh
-./bin/vpsdazi
+bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 ```
 
-打开是中文菜单，输入数字选择。进入菜单不会修改系统。
+它会下载、检查文件齐全和脚本语法、装到本机，然后直接打开中文菜单。输入数字选择，进入菜单不会修改系统。装好以后随时敲：
+
+```bash
+vpsdazi
+```
+
+更新也一样，重跑上面那一行。只想安装不打开菜单：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh) --no-run
+```
+
+root 用户装到 `/usr/local`，普通用户装到 `~/.local`，不强行要 root。
+
+> 当前 `main` 是预览通道（V0.1 只读）。稳定版发布后，这一行会改成下载固定 Release 并校验校验和；想尝鲜用 main，公开推荐只用稳定版。
 
 ```text
 1 新机一条龙    只读体检这台机器，给出本机方案：该改什么、什么已经好
@@ -30,37 +41,57 @@ chmod +x bin/vpsdazi tests/run.sh
 也可以直接用命令，和菜单是同一套逻辑：
 
 ```bash
-./bin/vpsdazi status
+vpsdazi status
 ```
 
 ```bash
-./bin/vpsdazi check
+vpsdazi check
 ```
 
 ```bash
-./bin/vpsdazi toolbox
+vpsdazi toolbox
 ```
 
 只看某一类，`1` 开机调优、`2` 网络搭建、`3` VPS 更好用：
 
 ```bash
-./bin/vpsdazi toolbox 2
+vpsdazi toolbox 2
 ```
 
 ```bash
-./bin/vpsdazi toolbox tcpquality
+vpsdazi toolbox tcpquality
 ```
 
 ```bash
-./bin/vpsdazi toolbox search 三网
+vpsdazi toolbox search 三网
 ```
 
 ```bash
-./bin/vpsdazi diagnose disk
+vpsdazi diagnose disk
 ```
 
 ```bash
-./bin/vpsdazi history
+vpsdazi ports
+```
+
+```bash
+vpsdazi report
+```
+
+```bash
+vpsdazi history
+```
+
+## 架构为什么是这样（小白不用管，知道就行）
+
+你只用一行命令。仓库里拆成 `bin/`、`core/`、`catalog/`、`docs/`、`tests/` 几个目录，是为了维护和测试：检测、判断规则、界面、工具目录分开改、单独测，改一处不拖垮全部。安装脚本会把它们装到 `/usr/local/lib/vpsdazi`（或 `~/.local/lib/vpsdazi`），再把 `vpsdazi` 命令链接好，所以你不用进任何目录。
+
+克隆仓库是开发者和备选方式，小白不用：
+
+```bash
+git clone https://github.com/johnnyliat/vpsdazi.git
+cd vpsdazi
+./bin/vpsdazi
 ```
 
 ## 这是干嘛的
@@ -74,7 +105,7 @@ chmod +x bin/vpsdazi tests/run.sh
 
 ## 功能
 
-**新机一条龙**：只读体检识别系统版本、虚拟化、CPU、内存、磁盘和 inode、失败服务、SSH 真实端口和认证方式、防火墙与 IPv6、BBR 与 DNS、时区同步、已有 3x-ui / Docker / Nginx、Swap / ZRAM、OOM 记录、配置来源。发现已有业务进保护模式，不把没检测到面板当空机器。正式版按检查机器、给出方案、基础配置、按需要调性能、验收交接五步走，普通配置整体确认一次，危险操作单独确认。
+**新机一条龙**：只读体检识别系统版本、虚拟化、CPU、内存、磁盘和 inode、失败服务、SSH 真实端口和认证方式、防火墙与 IPv6、BBR 与 DNS、时区同步、已有 3x-ui / Docker / Nginx、Swap / ZRAM、OOM 记录、配置来源。发现已有业务进保护模式，不把没检测到面板当空机器。体检按初始化完成度四状态看每一项：未配置、已符合要求、需要检查、已由搭子管理。第一次运行不等于没配置过，已有配置按实际状态保留或检查，不当空机器。正式版按检查机器、给出方案、基础配置、按需要调性能、验收交接五步走，普通配置整体确认一次，危险操作单独确认。
 
 **精选工具箱**：分三大类，小白先选自己要办的事，再看工具。收录可以多，一个问题优先推荐一个工具，重复的只留最好的、淘汰理由写在选型记录里。
 
@@ -82,9 +113,9 @@ chmod +x bin/vpsdazi tests/run.sh
 - **第二类 网络搭建**：只收 3x-ui 这一条线，含安装、状态、安全检查、备份、恢复、更新，和直接配套的域名证书检查、IP 信誉、三网回程验收。其他网络工具不在这一类，放第三类。
 - **第三类 VPS 更好用**：机器状态、综合测评、测速、Docker、Caddy、哪吒监控、WARP、DDNS、备份迁移、高风险专区。
 
-三大类下面保留十个子类：机器状态、IP 信誉、网络线路、测速评测、安全访问、应用面板、内存网络调优、域名证书、备份迁移、高风险专区。常用五件套 3x-ui、IPQuality、TcpQuality、NodeQuality、tcpfit 固定在我的常用。支持中文搜索和收藏。工具分三级：A 内置、B 已审核固定版本、C 仅供参考；V0.1 只展示说明，不代执行第三方脚本。
+三大类下面保留十个子类：机器状态、IP 信誉、网络线路、测速评测、安全访问、应用面板、内存网络调优、域名证书、备份迁移、高风险专区。常用五件套 3x-ui、IPQuality、TcpQuality、NodeQuality、tcpfit 固定在我的常用。工具箱双入口：新手看「我的常用」和「我想做什么」按需求找，老手直接输入工具 ID 或搜索别名（如回程、硬盘满）快速直达，共用一份目录。支持中文搜索和收藏。工具分三级：A 内置、B 已审核固定版本、C 仅供参考；V0.1 只展示说明，不代执行第三方脚本。
 
-**按症状排查**：机器变慢、硬盘满、面板打不开、线路慢、SSH 登不上、IPv6 不通、重启后服务没起来、经常 OOM，都有固定排查顺序。每次回答查到了什么、是什么意思、要不要管、下一步，证据不足不乱诊断。
+**按症状排查**：机器变慢、硬盘满、面板打不开、线路慢、SSH 登不上、IPv6 不通、重启后服务没起来、经常 OOM，都有固定排查顺序。每次回答结论、证据、影响、下一步，证据不足不乱诊断。另有 `vpsdazi ports` 服务与端口视图（本机监听、防火墙、外部可达分开看，外部未知就标未知）和 `vpsdazi report` 脱敏诊断报告（只含允许字段，不含密码私钥令牌订阅，可复制去论坛求助）。
 
 **变更与恢复**：记录改过什么、备份在哪、怎么恢复；第一次配置存基线，以后对比变化。备份分配置、应用、异地三层，本机副本不冒充异地容灾。
 
@@ -95,7 +126,7 @@ chmod +x bin/vpsdazi tests/run.sh
 - 不默认换软件源、不跨大版本升级、不自动重启、不换内核、不套几十条参数宣传加速。
 - SSH 改端口可选、由你指定；非 root 用户可选；WARP、tcpfit、Docker 都不默认装。
 - 无遥测，不自动上传服务器数据；普通查看不要求 root。
-- 一行安装的正式版会下载固定版本、验证后安装到本地再打开菜单，不拉浮动分支直接改系统。
+- 一行安装只装搭子本身并打开菜单，不直接改服务器配置；稳定版会下载固定 Release 并校验校验和，预览通道是 main。
 
 ## 版本路线
 
@@ -104,13 +135,24 @@ chmod +x bin/vpsdazi tests/run.sh
 - V0.3 精选工具箱与 3x-ui 管理：审核版本执行器、搜索收藏
 - V1.0 面向其他用户的完整版本：排查、恢复、基线对比、固定版本发布
 
+## 支持矩阵
+
+| 系统 | V0.1 检测/方案 | 初始化写入 | SSH/防火墙变更 | 说明 |
+|---|---|---|---|---|
+| Debian 12 / 13 | 已做场景测试 | 未开放（V0.2） | 未开放 | 优先支持，真实 VPS 场景测试后才开放写入 |
+| Ubuntu 22.04 / 24.04 LTS | 能检测，待实测 | 未开放 | 未开放 | 分版本实测后开放 |
+| 其他 Debian/Ubuntu | 只体检警告 | 不开放 | 不开放 | 未验证不写入 |
+| 其他发行版 | 只读尝试 | 不开放 | 不开放 | 非初期目标 |
+
+容器里的测试不等于真实 VPS 测试；SSH 和防火墙变更必须在可恢复的真实机器上验证第二连接后才算数。
+
 ## 测试
 
 ```bash
 ./tests/run.sh
 ```
 
-覆盖脚本语法、三种机器场景、菜单交互、命令行、搜索、工具说明卡字段齐全、只读保证。
+覆盖脚本语法、一行安装到临时目录、三种机器场景、菜单交互、命令行、搜索、工具说明卡字段齐全、脱敏报告、端口视图、只读保证。
 
 ## 文档
 
