@@ -3,7 +3,8 @@
 # shellcheck disable=SC2034,SC2016
 # 只读检测：只读取系统状态，不修改任何文件、不安装软件、不联网。
 # （docker ps 是本机查询，不联网。）
-# 测试时可用 VPSDAZI_FIXTURE_DIR 指向 fixture 目录，模拟不同机器；
+# 测试时可用 VPSDAZI_TEST_MODE=1 + VPSDAZI_FIXTURE_DIR 指向 fixture 目录模拟不同机器；
+# 未设 TEST_MODE 时 FIXTURE_DIR 一律忽略，生产路径不读假数据（防测试后门）。
 # 也可用 VPSDAZI_TEST_MODE=1 + VPSDAZI_SYSROOT=<绝对路径> 把系统路径
 # 整体换到临时目录，配合 PATH 假命令做隔离测试。正常运行不读 SYSROOT。
 # 外部命令一律按名字调用（sshd/ss/ufw/nft/...），方便测试注入假命令。
@@ -30,7 +31,7 @@
 # 读取 fixture 文件第一行；不存在则返回失败
 fixture_get() {
   local f="${VPSDAZI_FIXTURE_DIR:-}/$1"
-  if [ -n "${VPSDAZI_FIXTURE_DIR:-}" ] && [ -f "$f" ]; then
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_FIXTURE_DIR:-}" ] && [ -f "$f" ]; then
     head -n 1 "$f"
     return 0
   fi
@@ -40,7 +41,7 @@ fixture_get() {
 # 读取 fixture 文件全部内容（多行字段如 listener_detail 用）
 fixture_get_all() {
   local f="${VPSDAZI_FIXTURE_DIR:-}/$1"
-  if [ -n "${VPSDAZI_FIXTURE_DIR:-}" ] && [ -f "$f" ]; then
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_FIXTURE_DIR:-}" ] && [ -f "$f" ]; then
     cat "$f"
     return 0
   fi
@@ -54,7 +55,11 @@ ro() { "$@" 2>/dev/null || true; }
 detect_sys_path() {
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_SYSROOT:-}" ]; then
     case "$VPSDAZI_SYSROOT" in
-      /*) printf '%s%s\n' "${VPSDAZI_SYSROOT%/}" "$1"; return 0 ;;
+      /*)
+        case "/$1/" in
+          */../*) printf '%s/.blocked\n' "${VPSDAZI_SYSROOT%/}"; return 0 ;;
+        esac
+        printf '%s%s\n' "${VPSDAZI_SYSROOT%/}" "$1"; return 0 ;;
     esac
   fi
   printf '%s\n' "$1"
@@ -87,7 +92,8 @@ detect_collect() {
   D_SWAP_MB="0"; D_ZRAM="no"; D_SWAP_DETAIL="unknown"; D_OOM_COUNT="unknown"
   D_IS_ROOT="no"; D_HAS_SUDO="no"
   D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
-  D_SSH_SESSION_PORT="unknown"; D_SSH_SOCKET="unknown"
+  D_SSH_SESSION_PORT="unknown"; D_SSH_SOCKET="unknown"; D_SSH_MATCH="unknown"
+  D_GAI_IPV4_PREF="unknown"
   D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
   D_FW="unknown"; D_FW_RULES="unknown"; D_FW_DEFAULT_IN="unknown"
   D_IPV6="unknown"; D_IPV6_GLOBAL="unknown"; D_IPV6_ROUTE="unknown"
@@ -107,7 +113,7 @@ detect_collect() {
   _detect_ss_tcp=""; _detect_ss_ok="no"
   _detect_non_system_service="no"; _detect_protect_explicit="no"
 
-  if [ -n "${VPSDAZI_FIXTURE_DIR:-}" ]; then
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_FIXTURE_DIR:-}" ]; then
     detect_from_fixture
     return 0
   fi
@@ -149,6 +155,8 @@ detect_from_fixture() {
   detect_fixture_assign D_SSH_PORTS_CONFIDENCE ssh_ports_confidence || true
   detect_fixture_assign D_SSH_SESSION_PORT ssh_session_port || true
   detect_fixture_assign D_SSH_SOCKET ssh_socket || true
+  detect_fixture_assign D_SSH_MATCH ssh_match || true
+  detect_fixture_assign D_GAI_IPV4_PREF gai_ipv4_pref || true
   detect_fixture_assign D_SSH_PASSWORD ssh_password || true
   detect_fixture_assign D_SSH_PUBKEY ssh_pubkey || true
   detect_fixture_assign D_FW firewall || true
@@ -295,12 +303,25 @@ detect_from_system() {
   detect_firewall
   detect_nat
   detect_ipv6
+  detect_gai
   detect_docker_published
   detect_misc
   detect_config_source
   detect_protect_mode
 }
 
+detect_gai() {
+  # 双栈出网线索（只读）：gai.conf 是否设 IPv4 优先 precedence
+  local p
+  p=$(detect_sys_path /etc/gai.conf)
+  if [ -r "$p" ]; then
+    if grep -Eq '^[[:space:]]*precedence[[:space:]]+::ffff:0:0/96[[:space:]]+100' "$p"; then
+      D_GAI_IPV4_PREF="yes"
+    else
+      D_GAI_IPV4_PREF="no"
+    fi
+  fi
+}
 detect_basic() {
   local v p
   p=$(detect_sys_path /etc/os-release)
@@ -526,6 +547,38 @@ detect_ssh() {
       [ -n "$v" ] && D_SSH_PASSWORD="$v"
       v=$(printf '%s\n' "$sshd_t" | awk '$1=="pubkeyauthentication"{print $2}')
       [ -n "$v" ] && D_SSH_PUBKEY="$v"
+    fi
+  fi
+
+  # Match 块评估：sshd -T 无 -C 只给全局/当前连接上下文，Match User/Group/
+  # Address 里若改了认证项，全局值会假报。扫描主配置与 drop-in：
+  # Match 块内出现认证指令 -> D_SSH_MATCH=yes 且密码/公钥标 unknown；
+  # 有 Match 但无认证指令 -> match-noauth；读不到配置 -> unknown。
+  D_SSH_MATCH="unknown"
+  local _ssh_conf _ssh_files="" _match_auth="no" _match_any="no" _readable="no"
+  for _ssh_conf in "$(detect_sys_path /etc/ssh/sshd_config)" "$(detect_sys_path /etc/ssh/sshd_config.d)"/*.conf; do
+    [ -f "$_ssh_conf" ] && _ssh_files="$_ssh_files $_ssh_conf"
+  done
+  if [ -n "$_ssh_files" ]; then
+    local _match_out
+    # shellcheck disable=SC2086
+    if _match_out=$(awk '
+      /^[[:space:]]*Match[[:space:]]/ { inmatch=1; any=1; next }
+      inmatch && /^[[:space:]]*(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PubkeyAuthentication|AuthenticationMethods)[[:space:]]/ { auth=1 }
+      END { printf "%s %s", (any?"yes":"no"), (auth?"yes":"no") }
+    ' $_ssh_files 2>/dev/null); then
+      _readable="yes"
+      read -r _match_any _match_auth <<<"$_match_out"
+    fi
+  fi
+  if [ "$_readable" = "yes" ]; then
+    if [ "$_match_auth" = "yes" ]; then
+      D_SSH_MATCH="yes"
+      D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
+    elif [ "$_match_any" = "yes" ]; then
+      D_SSH_MATCH="match-noauth"
+    else
+      D_SSH_MATCH="no"
     fi
   fi
 
@@ -985,7 +1038,7 @@ detect_config_source() {
   # state.sh 还没 source 时按同一约定直接看状态目录
   # （与 state.sh 契约保持一致：环境变量 > root 的 /var/lib > XDG/家目录）
   local dir
-  if [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
     dir="$VPSDAZI_STATE_DIR"
   elif [ "$D_IS_ROOT" = "yes" ]; then
     dir="/var/lib/vpsdazi"

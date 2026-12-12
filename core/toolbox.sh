@@ -1,10 +1,14 @@
 # shellcheck shell=bash
 # 工具箱执行层：按 catalog/tools.tsv 的 type/execution_status 分发。
 # - internal+enabled：调用 exec.sh 的 step_*，或本文件自带的只读简版输出。
-# - external+reviewed：五工具锁定适配器。入口脚本锁定 commit + sha256，
-#   下载到临时目录、校验通过、用户确认后才运行；校验不符绝不执行。
-# - reference：只打印说明，计划接入，尚未开放执行，返回 2。
-# - disabled：高风险隔离，不提供执行，返回 2。
+# 工具状态五分（界面文案见 ui.sh status_zh，目录 execution_status）：
+# - internal+enabled：搭子内置能力（自己的单项/只读检查/发行版包工具）。
+# - external+reviewed：完整审核可执行，锁定 commit/资产 + sha256，
+#   下载校验、用户确认后才运行；校验不符绝不执行。
+# - external+restricted：入口锁定但二次下载动态代码未完整审核
+#   （NodeQuality/NetQuality/HardwareQuality），受限参数+单独危险确认。
+# - reviewed-closed：已审核但决定不开放（如流媒体解锁浮动广告脚本）。
+# - reference：未审候选，只看说明，返回 2。disabled：高风险隔离，返回 2。
 # step_* / confirm_* 由 exec.sh 提供，本文件只调用不实现；
 # history_append / state_dir 由 state.sh 提供，存在才调用。
 # set -u 安全：所有可能未绑定的变量都用 ${VAR:-} 形式。
@@ -45,7 +49,8 @@ tool_print_card() {
     print "类型：" $15 "　执行状态：" $16 "　风险：" $17 "　审核日期：" $18
     print "推荐排序：本类 priority " ($19==""?"资料不足":$19) "；依据：" ($20==""?"资料不足":$20)
     print "stars 查询日：" ($21==""?"资料不足":$21) "　社区口碑查询日：" ($22==""?"资料不足":$22)
-    if ($1=="nodequality") print "审核范围：入口脚本锁定，但二次下载动态依赖未完整审核（不称完整审核）"
+    if ($16=="restricted") print "审核范围：入口脚本锁定，但二次下载动态代码未完整审核（不称完整审核），受限参数单独确认"
+    if ($16=="reviewed-closed") print "审核结论：已审核但决定不开放执行（原因见坏处和代价），不要手动照跑"
   }'
 }
 
@@ -92,7 +97,7 @@ tool_write_gate() {
     if declare -F tool_xui_sudo_hint >/dev/null 2>&1; then
       tool_xui_sudo_hint
     else
-      echo "请用完整路径运行：sudo $HOME/.local/bin/vpsdazi（推荐用 root 装到 /usr/local 后 sudo vpsdazi）" >&2
+      echo "不要 sudo 家目录脚本；用 root 重跑一行安装装到 /usr/local 后敲 sudo vpsdazi。" >&2
     fi
     return 1
   fi
@@ -156,7 +161,7 @@ tool_cap_table() {
     tcpquality)
       echo "yes|x86_64,aarch64|256|1|low|running|临时 rootfs 用完清理，不改系统配置；测速模式耗流量单独确认" ;;
     nodequality)
-      echo "yes|x86_64,aarch64|512|2|very-high|running|临时系统挂载测试，退出清理；报告上传后不可撤回，入口脚本锁定但二次下载动态依赖未完整审核" ;;
+      echo "yes|x86_64,aarch64|512|2|very-high|running|临时系统挂载测试，退出清理；报告上传后不可撤回，入口脚本锁定但二次下载动态代码未完整审核" ;;
     tcpfit)
       echo "yes|x86_64,aarch64|256|0|high|business+running|改网络参数前脚本留记录，可用其菜单 rollback 回滚；业务高峰别调" ;;
     netquality)
@@ -207,7 +212,7 @@ EOF
   if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then traffic="high"; fi
   local arch="${D_ARCH:-unknown}"
   case "$arch" in amd64) arch="x86_64" ;; arm64) arch="aarch64" ;; esac
-  local uid mem_avail disk_free disk_pct blockers="" warnings=""
+  local uid mem_avail disk_free disk_pct blockers="" warnings="" _confirm_fn=confirm_danger _confirm_msg=""
   uid=$(tool_cap_uid)
   mem_avail=$(tool_cap_num "${D_MEM_AVAIL_MB:-}")
   disk_free=$(tool_cap_num "${D_DISK_FREE_GB:-}")
@@ -290,7 +295,7 @@ EOF
   esac
   case "$id" in
     nodequality|netquality|hardwarequality)
-      warnings="${warnings}审核范围降级：入口脚本锁定，但二次下载动态依赖未完整审核，不称完整审核；" ;;
+      warnings="${warnings}审核范围降级：入口脚本锁定，但二次下载动态代码未完整审核，不称完整审核；" ;;
   esac
   echo "运行前检查（$id）：架构 $arch（支持 $archs）｜权限需求 $root_req（当前 uid=$uid）｜可用内存 ${mem_avail:-无法确认}MB（下限 ${min_mem}MB）｜可用磁盘 ${disk_free:-无法确认}GB（下限 ${min_disk}GB）｜流量风险 $traffic"
   echo "恢复路径：$recovery"
@@ -306,7 +311,7 @@ EOF
     echo "运行前风险提示（$id）：$warnings"
     # 只读/管理中心只提示不拦；下游已有危险确认的（xui 安装、tcpfit、tcpquality 测速）不重复确认
     case "$id" in
-      overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6|xui|tcpfit)
+      overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6|xui|tcpfit|nodequality|netquality|hardwarequality)
         return 0 ;;
     esac
     if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then return 0; fi
@@ -318,8 +323,15 @@ EOF
       echo "$id 有上述风险，需要交互终端单独危险确认；当前不是交互终端，已拒绝执行。" >&2
       return 2
     fi
-    tool_require_fn confirm_danger "运行前风险确认 $id" || return 2
-    if ! confirm_danger "看清上面风险后，仍要运行 $id 吗？这是单独危险确认。"; then
+    # 只读查询工具普通确认；改系统/耗流量/未完整审核才危险确认
+    case "$id" in
+      ipquality|nexttrace) _confirm_fn=confirm_yes ;;
+      tcpquality) [ "${1:-}" = "speedtest" ] && _confirm_fn=confirm_danger || _confirm_fn=confirm_yes ;;
+      *) _confirm_fn=confirm_danger ;;
+    esac
+    tool_require_fn "$_confirm_fn" "运行前风险确认 $id" || return 2
+    if [ "$_confirm_fn" = "confirm_danger" ]; then _confirm_msg="看清上面风险后，仍要运行 $id 吗？这是单独危险确认。"; else _confirm_msg="看清上面风险后，仍要运行 $id 吗？"; fi
+    if ! "$_confirm_fn" "$_confirm_msg"; then
       echo "已取消，没有运行 $id。"
       return 2
     fi
@@ -484,7 +496,7 @@ tool_backup_list() {
   local dir=""
   if declare -F state_dir >/dev/null 2>&1; then
     dir="$(state_dir)/backups"
-  elif [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+  elif [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
     dir="$VPSDAZI_STATE_DIR/backups"
   else
     dir="${XDG_STATE_HOME:-$HOME/.local/state}/vpsdazi/backups"
@@ -575,6 +587,9 @@ tool_run_pkg_tool() {
       local arg
       for arg in "$@"; do
         case "$arg" in
+          -e|-[!-]*e*|--rsh|--rsh=*|-e*|--rsync-path|--rsync-path=*|--daemon|--config|--config=*|--password-file|--password-file=*|--write-batch|--write-batch=*|--only-write-batch|--only-write-batch=*|--read-batch|--read-batch=*|--filter|--filter=*|--exclude-from|--exclude-from=*|--files-from|--files-from=*)
+            echo "拒绝：rsync 参数 $arg 可执行任意命令或改配置（-e/--rsh 等），搭子不透传。要用请自己在终端直接跑 rsync 并自担风险。" >&2
+            return 2 ;;
           --delete|--delete-*)
             tool_require_fn confirm_danger "rsync 删除同步" || return 1
             if ! confirm_danger "参数里有 $arg：目标端多余文件会被删除。确认已经用 -n 预览过并继续吗？"; then
@@ -606,56 +621,26 @@ tool_run_pkg_tool() {
 #   用其支持的 TCPQUALITY_RAW_BASE 把二次下载也钉到同一 commit；
 #   --no-rank-upload 不上传报告（core 脚本帮助确认）。默认 rootfs 模式需 root。
 # - nodequality：README 官方 NodeQuality.sh（run.NodeQuality.com 同源入口）；
-#   入口脚本锁定，但二次下载动态依赖未完整审核（BenchOS 与 Hardware/IP/Net），
+#   入口脚本锁定，但二次下载动态代码未完整审核（BenchOS 与 Hardware/IP/Net），
 #   结果上传 api.nodequality.com 生成在线报告，交互询问测哪几项，需 root 挂载。
 # - tcpfit：README 官方 tcpfit.sh 无参进菜单；会自装到 /usr/local/bin/tcpfit
 #   （按版本号回拉 v0.5.9 并校验版本一致），改网络参数，可 rollback；
 #   默认设 TCPFIT_NO_TELEMETRY=1 关闭其匿名计数请求。
+# 锁定元数据单一数据源：catalog/locks.tsv（id/kind/repo/commit_or_version/
+# path_or_url/sha256/args/env/impact/arch）。CI 校验 reviewed/restricted
+# 必有锁定行、有适配器、无「计划接入」字样。
+LOCKS_FILE="${LOCKS_FILE:-${VPSDAZI_HOME:-.}/catalog/locks.tsv}"
 tool_lock_field() {
-  # $1=id $2=字段：repo|commit|path|sha256|args|env|impact
-  case "$1:$2" in
-    xui:repo) echo "MHSanaei/3x-ui" ;;
-    xui:commit) echo "a799a77269b117901457aaee88db963c04d08c00" ;;
-    xui:path) echo "install.sh" ;;
-    xui:sha256) echo "9ccb6639d8cb7d268a161d4f9a668116d504cfb47df88fe3fc69d4ad3b972c72" ;;
-    xui:args) echo "v3.12.0" ;;
-    xui:env) echo "" ;;
-    xui:impact) echo "联网下载 3x-ui v3.12.0 发布包并安装到系统（装服务、生成随机面板账号密码和访问路径）；面板是管理入口，装完必须保护好端口和凭据" ;;
-
-    ipquality:repo) echo "xykt/IPQuality" ;;
-    ipquality:commit) echo "7eb9bd0be893e9fe639afa1f0978242ddbd80309" ;;
-    ipquality:path) echo "ip.sh" ;;
-    ipquality:sha256) echo "7e2004d84d42d154da92ddcf24fc0408eea18992d38e5e17aeec528d11f46363" ;;
-    ipquality:args) echo "-p" ;;
-    ipquality:env) echo "" ;;
-    ipquality:impact) echo "只测本机出口IP（Check.Place菜单的-I是菜单选择符，不是ip.sh参数）；-p隐私模式不生成在线报告链接，计数与第三方IP库查询关不掉；缺依赖（jq/curl/bc 等）时脚本会询问是否安装；少量流量，不改系统配置" ;;
-
-    tcpquality:repo) echo "ibsgss/TcpQuality" ;;
-    tcpquality:commit) echo "fb421a605f3e9490c49bffdf7048486c88452625" ;;
-    tcpquality:path) echo "runTcpQuality.sh" ;;
-    tcpquality:sha256) echo "b5fbc67029e6c9371a3fc4cc0c191661c419b5e5c06fe475831ca748f94e675f" ;;
-    tcpquality:args) echo "--no-rank-upload" ;;
-    tcpquality:env) echo "TCPQUALITY_RAW_BASE=https://raw.githubusercontent.com/ibsgss/TcpQuality/fb421a605f3e9490c49bffdf7048486c88452625" ;;
-    tcpquality:impact) echo "联网下载临时 Debian rootfs 在 chroot 里查三网回程（需 root）；默认仅查线路、不测速、不上传报告；二次下载的 core/rootfs 脚本已钉到同一锁定 commit，rootfs 镜像由其脚本校验" ;;
-
-    nodequality:repo) echo "LloydAsp/NodeQuality" ;;
-    nodequality:commit) echo "a92fca6c0067df29ddd03fdc2fee6f3000f64545" ;;
-    nodequality:path) echo "NodeQuality.sh" ;;
-    nodequality:sha256) echo "4e1b25894cadf908ef61fb0d9ce874a75524c6dafc2ea26f0477107288e0c018" ;;
-    nodequality:args) echo "" ;;
-    nodequality:env) echo "" ;;
-    nodequality:impact) echo "入口脚本锁定，但二次下载动态依赖未完整审核：联网下载 BenchOS 临时系统并挂载运行综合测试（需 root），耗时耗流量；二次下载的 Hardware/IP/Net 测试脚本以其上游当时版本为准；测试结果会上传到 api.nodequality.com 生成在线报告" ;;
-
-    tcpfit:repo) echo "Kylin010/tcpfit" ;;
-    tcpfit:commit) echo "38fbf5af30daf87735f2ffbc5e0905033ee2b86e" ;;
-    tcpfit:path) echo "tcpfit.sh" ;;
-    tcpfit:sha256) echo "8331cc40950229a3280ce32406330a85b1a3d21ba398a4db3dc7e25c39783741" ;;
-    tcpfit:args) echo "" ;;
-    tcpfit:env) echo "TCPFIT_NO_TELEMETRY=1" ;;
-    tcpfit:impact) echo "进 tcpfit 菜单做 TCP 调优：会改多项网络参数、自装到 /usr/local/bin/tcpfit；拐点/带宽测试可能耗大量流量（脚本内会先估算并询问）；已关闭其匿名计数请求；改动可用菜单 rollback 回滚" ;;
-
-    *) echo "" ;;
+  # $1=id $2=字段 repo|commit|path|sha256|args|env|impact|kind|version|url
+  local col
+  case "$2" in
+    kind) col=2 ;; repo) col=3 ;; commit|version) col=4 ;; path|url) col=5 ;;
+    sha256) col=6 ;; args) col=7 ;; env) col=8 ;; impact) col=9 ;; *) echo ""; return 0 ;;
   esac
+  awk -F'\t' -v id="$1" -v c="$col" '!/^#/ && $1==id{print $c; exit}' "$LOCKS_FILE" 2>/dev/null
+}
+tool_lock_binary() { # $1=id $2=arch -> url<TAB>sha256
+  awk -F'\t' -v id="$1" -v a="$2" '!/^#/ && $1==id && $2=="binary" && $10==a{print $5"\t"$6; exit}' "$LOCKS_FILE" 2>/dev/null
 }
 
 tool_sha256_of() {
@@ -672,7 +657,11 @@ tool_sha256_of() {
 tool_sysroot_path() {
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_SYSROOT:-}" ]; then
     case "$VPSDAZI_SYSROOT" in
-      /*) printf '%s%s\n' "${VPSDAZI_SYSROOT%/}" "$1"; return 0 ;;
+      /*)
+        case "/$1/" in
+          */../*) printf '%s/.blocked\n' "${VPSDAZI_SYSROOT%/}"; return 0 ;;
+        esac
+        printf '%s%s\n' "${VPSDAZI_SYSROOT%/}" "$1"; return 0 ;;
     esac
   fi
   printf '%s\n' "$1"
@@ -696,7 +685,7 @@ tool_xui_installed() {
 tool_xui_state_base() {
   if declare -F state_dir >/dev/null 2>&1; then
     state_dir
-  elif [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+  elif [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
     printf '%s\n' "$VPSDAZI_STATE_DIR"
   elif [ "$(id -u 2>/dev/null || echo 1000)" = "0" ]; then
     printf '%s\n' "/var/lib/vpsdazi"
@@ -706,19 +695,12 @@ tool_xui_state_base() {
 }
 
 tool_xui_sudo_hint() {
-  # 普通用户装在 ~/.local 时 sudo 的 PATH 通常不含 ~/.local/bin，
-  # 直接 sudo vpsdazi 会找不到命令；给完整路径，并推荐系统级安装。
-  local self=""
-  if [ -n "${VPSDAZI_HOME:-}" ] && [ -f "$VPSDAZI_HOME/bin/vpsdazi" ]; then
-    self="$VPSDAZI_HOME/bin/vpsdazi"
-  elif command -v vpsdazi >/dev/null 2>&1; then
-    self=$(command -v vpsdazi)
-  else
-    self="$HOME/.local/bin/vpsdazi"
-  fi
-  echo "需要管理员权限。请用完整路径运行：sudo $self" >&2
-  echo "（普通用户装在 ~/.local 时，sudo 的 PATH 通常不含 ~/.local/bin，直接敲 sudo vpsdazi 可能找不到命令。）" >&2
-  echo "推荐：用 root 重新运行一行安装，装到 /usr/local，之后 sudo vpsdazi 就能直接用。" >&2
+  # 不推荐 sudo 家目录脚本（root 运行用户可写代码，搭子会拒绝）；
+  # 系统级安装到 /usr/local 后 sudo vpsdazi。
+  case "${VPSDAZI_HOME:-}" in
+    /usr/local/*) echo "需要管理员权限：敲 sudo vpsdazi 重新运行。" >&2 ;;
+    *) echo "需要管理员权限。不要 sudo 家目录里的脚本；用 root 重跑一行安装装到 /usr/local，之后敲 sudo vpsdazi。" >&2 ;;
+  esac
 }
 
 tool_xui_version() {
@@ -1307,13 +1289,10 @@ tool_run_binary() {
   if ! tool_is_tty; then echo "$id 需要交互确认；当前不是交互终端，已拒绝。" >&2; return 2; fi
   local arch url sha name impact
   arch=$(uname -m 2>/dev/null || echo unknown)
-  case "$id:$arch" in
-    nexttrace:x86_64) url="https://github.com/nxtrace/NTrace-core/releases/download/v1.7.7/nexttrace_linux_amd64"; sha="69d65ad1dfbbf25e7b59247e2c36bbc522b4f38080fe7813269d57acb72b897e" ;;
-    nexttrace:aarch64) url="https://github.com/nxtrace/NTrace-core/releases/download/v1.7.7/nexttrace_linux_arm64"; sha="24779f3c79a6d87b46c9b8b8dff5ffb5f6a781404f706f6c7385fa2bb8d50c8f" ;;
-    speedtest:x86_64) url="https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz"; sha="5690596c54ff9bed63fa3732f818a05dbc2db19ad36ed68f21ca5f64d5cfeeb7" ;;
-    speedtest:aarch64) url="https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-aarch64.tgz"; sha="3953d231da3783e2bf8904b6dd72767c5c6e533e163d3742fd0437affa431bd3" ;;
-    *) echo "$id 不支持架构 $arch，未执行。" >&2; return 2 ;;
-  esac
+  local lock_line
+  lock_line=$(tool_lock_binary "$id" "$arch")
+  url=$(printf '%s' "$lock_line" | cut -f1); sha=$(printf '%s' "$lock_line" | cut -f2)
+  if [ -z "$url" ] || [ -z "$sha" ]; then echo "$id 不支持架构 $arch，未执行。"; return 2; fi
   if [ "$id" = "nexttrace" ]; then
     name="NextTrace v1.7.7"; impact="探测到目标的路径；每跳IP会发给NextTrace官方API标注地理/线路；ICMP模式可能需要root，普通用户先用默认模式"
   else
@@ -1322,8 +1301,14 @@ tool_run_binary() {
   echo "== 运行已审核工具：$id（$name，锁定资产+SHA256）=="
   echo "下载：$url"
   echo "影响：$impact"
-  tool_require_fn confirm_danger "运行 $id" || return 1
-  if ! confirm_danger "确认运行 $id 吗？这是危险确认，输入 y 才继续。"; then echo "已取消，没有下载也没有运行。"; return 2; fi
+  # NextTrace 只读查询普通确认；Speedtest 耗流量危险确认
+  if [ "$id" = "nexttrace" ]; then
+    tool_require_fn confirm_yes "运行 $id" || return 1
+    if ! confirm_yes "确认运行 $id 吗？"; then echo "已取消，没有下载也没有运行。"; return 2; fi
+  else
+    tool_require_fn confirm_danger "运行 $id" || return 1
+    if ! confirm_danger "确认运行 $id 吗？测速耗流量，这是危险确认，输入 y 才继续。"; then echo "已取消，没有下载也没有运行。"; return 2; fi
+  fi
   command -v curl >/dev/null 2>&1 || { echo "没有 curl，未执行。" >&2; return 1; }
   local tmpdir file actual rc target=""
   tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || return 1
@@ -1343,7 +1328,30 @@ tool_run_binary() {
     chmod +x "$tmpdir/x/speedtest"
     "$tmpdir/x/speedtest" --accept-license --accept-gdpr; rc=$?
   fi
-  rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; return "$rc"
+  rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; tool_interpret "$id"; return "$rc"
+}
+
+# 跑完人话判读模板（3 行）：看什么/好坏信号/下一步，不替用户下结论
+tool_interpret() {
+  case "$1" in
+    ipquality) echo "判读：先看 IP 类型与风险分，机房 IP 被标记不等于不能用。"
+               echo "信号：流媒体/AI 服务解锁以实际登录为准，数据库结果会过期。"
+               echo "下一步：重要用途换 IP 前，先用目标服务实测一次。" ;;
+    tcpquality) echo "判读：先看三网回程是否直连/绕路，晚高峰再复测一次。"
+               echo "信号：单次延迟低不代表全天稳，丢包持续出现才值得处理。"
+               echo "下一步：绕路明显先问服务商线路，别急着调参数。" ;;
+    nodequality|netquality|hardwarequality)
+      echo "判读：综合分只作横向参考，先看与你用途相关的单项。"
+      echo "信号：跑分高不等于线路好，硬件强不等于晚上不卡。"
+      echo "下一步：结合三网回程与晚高峰实测再决定去留。" ;;
+    nexttrace) echo "判读：看路径在哪一跳开始绕远或延迟跳升。"
+               echo "信号：中间跳不回包常见，不等于断线。"
+               echo "下一步：绕路在服务商段内就拿结果问服务商。" ;;
+    speedtest) echo "判读：这是到测速节点的带宽，不是到你家的速度。"
+               echo "信号：单次结果受节点与时段影响，换时段复测。"
+               echo "下一步：与套餐标称差很多时，换节点再测再投诉。" ;;
+    *) return 0 ;;
+  esac
 }
 
 # 外部适配器通用流程：说明 -> 确认 -> 下载 -> 校验 -> 运行 -> 清理 -> 记录
@@ -1369,7 +1377,7 @@ tool_run_external() {
   # tcpquality 测速模式：单独危险确认，默认仅查线路
   local danger=0
   case "$id" in
-    xui|tcpfit|netquality|hardwarequality) danger=1 ;;
+    xui|tcpfit|nodequality|netquality|hardwarequality) danger=1 ;;
   esac
   if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then
     args_str="--no-rank-upload --speedtest"
@@ -1392,7 +1400,7 @@ tool_run_external() {
   fi
   local url="https://raw.githubusercontent.com/$repo/$commit/$path"
   case "$id" in nodequality|netquality|hardwarequality)
-    echo "== 运行工具：$id（入口脚本锁定，但二次下载动态依赖未完整审核）==" ;; *)
+    echo "== 运行工具：$id（入口脚本锁定，但二次下载动态代码未完整审核）==" ;; *)
     echo "== 运行已审核工具：$id ==" ;; esac
   echo "来源：https://github.com/$repo"
   echo "锁定版本：commit $commit"
@@ -1402,6 +1410,10 @@ tool_run_external() {
   echo "影响：$impact"
 
   if [ "$danger" -eq 1 ]; then
+    case "$id" in
+      nodequality|netquality|hardwarequality)
+        echo "说直白点：将以 root 运行上游实时下载的脚本，入口已锁定校验，但二次下载的内容无法校验、可能已变化。不要在重要业务机上运行，先快照或换测试机。" ;;
+    esac
     tool_require_fn confirm_danger "运行 $id" || return 1
     if ! confirm_danger "确认运行 $id 吗？这是危险确认，输入 y 才继续。"; then
       echo "已取消，没有下载也没有运行。"
@@ -1458,6 +1470,7 @@ tool_run_external() {
   rm -rf "$tmpdir"
   tool_history run "$id exit=$rc"
   echo "$id 已结束，退出码 $rc。"
+  tool_interpret "$id"
   return "$rc"
 }
 
@@ -1574,7 +1587,7 @@ tool_result_summary() {
       meaning="单次回程不代表全天，晚高峰可能不同"
       next="多时段复测再决定换线路或调优；需要测速再单独确认" ;;
     nodequality)
-      what="整机综合测评（入口脚本锁定，但二次下载动态依赖未完整审核）"
+      what="整机综合测评（入口脚本锁定，但二次下载动态代码未完整审核）"
       meaning="综合报告只作新机成色参考，不能代替安全验收"
       next="看报告异常项逐个核实；安全项回一条龙/3x-ui 安全检查" ;;
     xui)
@@ -1626,7 +1639,7 @@ tool_run() {
     local st
     st=$(tool_catalog_line "$1" | cut -f16)
     case "$st" in
-      enabled|reviewed) tool_result_summary "$1" "$rc" ;;
+      enabled|reviewed|restricted) tool_result_summary "$1" "$rc" ;;
     esac
   fi
   return "$rc"
@@ -1662,17 +1675,22 @@ EOF
   case "$f_status" in
     reference)
       tool_print_card "$line"
-      echo "$f_name：计划接入，尚未开放执行。现在只看说明，不要照着来源链接手动乱跑未审核脚本。"
+      echo "$f_name：未审候选，尚未开放执行。现在只看说明，不要照着来源链接手动乱跑未审核脚本。"
+      return 2
+      ;;
+    reviewed-closed)
+      tool_print_card "$line"
+      echo "$f_name：已审核但决定不开放执行（原因见说明卡）。不要照着来源链接手动运行。"
       return 2
       ;;
     disabled)
       tool_print_card "$line"
-      echo "$f_name：高风险隔离，不提供执行。这类操作可能清盘、开不了机或失联，正式版不开放入口。"
+      echo "$f_name：高风险隔离，不提供执行。这类操作可能清盘、开不了机或失联，搭子不开放入口。"
       return 2
       ;;
-    reviewed)
+    reviewed|restricted)
       if [ "$f_type" != "external" ]; then
-        echo "$id 状态异常（reviewed 但类型不是 external），已拒绝执行。" >&2
+        echo "$id 状态异常（$f_status 但类型不是 external），已拒绝执行。" >&2
         return 2
       fi
       tool_capability_check "$id" "$@" || return 2

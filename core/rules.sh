@@ -364,6 +364,49 @@ plan_actions() {
   local ssh_ports="${D_SSH_PORTS:-unknown}"
   local ssh_conf="${D_SSH_PORTS_CONFIDENCE:-unknown}"
 
+  # 内存兜底
+  local mem="${D_MEM_MB:-unknown}" swap_mb="${D_SWAP_MB:-unknown}" oom="${D_OOM_COUNT:-unknown}"
+  local is_container=no
+  case "${D_VIRT:-unknown}" in
+    lxc|docker|openvz|podman|container*|systemd-nspawn) is_container=yes ;;
+  esac
+  if [ "${D_TCPFIT:-no}" = "yes" ]; then
+    echo "blocked|swap|内存兜底（Swap/ZRAM）|检测到 tcpfit 已安装/调优痕迹：Swap 可能由 tcpfit 管理，搭子不自动接管、不重复创建；用 tcpfit 自身状态/快照/回滚管理，搭子只记录验收"
+  elif [ "$is_container" = "yes" ]; then
+    echo "blocked|swap|内存兜底（Swap/ZRAM）|容器环境由宿主机管理，本机改不了（不适用，不算失败）"
+  elif [ "${D_ZRAM:-unknown}" = "yes" ]; then
+    echo "keep|swap|内存兜底（Swap/ZRAM）|已启用 ZRAM，保留现状，不叠加第二种机制"
+  elif [ "$mem" = "unknown" ]; then
+    echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认内存大小，先确认再决定"
+  elif [ "$swap_mb" != "unknown" ] && [ "$swap_mb" -gt 0 ] 2>/dev/null; then
+    local reasonable=$((mem / 2))
+    [ "$reasonable" -gt 1024 ] && reasonable=1024
+    if [ "$swap_mb" -ge "$reasonable" ]; then
+      echo "keep|swap|内存兜底（Swap/ZRAM）|已有 ${swap_mb} MB Swap，大小合理，保留现状"
+    else
+      echo "apply|swap|内存兜底（Swap/ZRAM）|已有 Swap 只有 ${swap_mb} MB 偏小，评估补充兜底"
+    fi
+  elif [ "$mem" -gt 4096 ] 2>/dev/null; then
+    if [ "$oom" != "unknown" ] && [ "$oom" -gt 0 ] 2>/dev/null; then
+      # 大内存走 swapfile 路线：文件系统兼容、磁盘余量先查清
+      if [ "${D_ROOT_FS:-unknown}" = "btrfs" ]; then
+        echo "blocked|swap|内存兜底（Swap/ZRAM）|根文件系统是 btrfs，swapfile 有额外限制（需专用子卷、关压缩与写时复制），不自动创建；先人工确认或改用 ZRAM。磁盘可用约 ${D_DISK_FREE_GB:-unknown} GB，fstab 已有 Swap 行：${D_FSTAB_SWAP:-unknown}"
+      elif [ "${D_ROOT_FS:-unknown}" = "unknown" ]; then
+        echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认根文件系统类型，swapfile 兼容性不明，先确认再创建（磁盘可用约 ${D_DISK_FREE_GB:-unknown} GB）"
+      elif [ "${D_DISK_FREE_GB:-unknown}" = "unknown" ]; then
+        echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认磁盘余量，先确认再创建 swapfile（根文件系统 ${D_ROOT_FS}）"
+      else
+        echo "apply|swap|内存兜底（Swap/ZRAM）|内存不小但有 OOM 记录，配置 swapfile（根文件系统 ${D_ROOT_FS}，磁盘可用约 ${D_DISK_FREE_GB} GB，大小不超过可用空间四分之一）；写 fstab 持久化并验证，重启后需复查自动启用"
+      fi
+    elif [ "$oom" = "unknown" ]; then
+      echo "unknown|swap|内存兜底（Swap/ZRAM）|内存较大但无法确认 OOM 记录，先确认再决定"
+    else
+      echo "keep|swap|内存兜底（Swap/ZRAM）|内存 ${mem} MB 且无内存不够的证据，保持现状"
+    fi
+  else
+    echo "apply|swap|内存兜底（Swap/ZRAM）|内存较小且没有足够 Swap，优先 ZRAM（启用前验配置语法与服务存在，不占磁盘）；ZRAM 不成退回 swapfile 时查文件系统（${D_ROOT_FS:-unknown}）、磁盘余量（可用约 ${D_DISK_FREE_GB:-unknown} GB）与 fstab 持久化，重启后复查"
+  fi
+
   # APT 三动作分开：补缺失是 apply；已有包升级新机（无已有业务）随
   # 普通项整体确认直接全升级（apply），已有业务才 optional 单独确认
   case "$pkg_missing" in
@@ -424,49 +467,6 @@ plan_actions() {
     echo "keep|journal|系统日志上限|已有上限 ${journal_limit}，不比建议的 ${limit_mb}M 大，保持现状"
   else
     echo "apply|journal|系统日志上限|当前上限 ${journal_limit} 大于建议的 ${limit_mb}M，改为 ${limit_mb}M"
-  fi
-
-  # 内存兜底
-  local mem="${D_MEM_MB:-unknown}" swap_mb="${D_SWAP_MB:-unknown}" oom="${D_OOM_COUNT:-unknown}"
-  local is_container=no
-  case "${D_VIRT:-unknown}" in
-    lxc|docker|openvz|podman|container*|systemd-nspawn) is_container=yes ;;
-  esac
-  if [ "${D_TCPFIT:-no}" = "yes" ]; then
-    echo "blocked|swap|内存兜底（Swap/ZRAM）|检测到 tcpfit 已安装/调优痕迹：Swap 可能由 tcpfit 管理，搭子不自动接管、不重复创建；用 tcpfit 自身状态/快照/回滚管理，搭子只记录验收"
-  elif [ "$is_container" = "yes" ]; then
-    echo "blocked|swap|内存兜底（Swap/ZRAM）|容器环境由宿主机管理，本机改不了（不适用，不算失败）"
-  elif [ "${D_ZRAM:-unknown}" = "yes" ]; then
-    echo "keep|swap|内存兜底（Swap/ZRAM）|已启用 ZRAM，保留现状，不叠加第二种机制"
-  elif [ "$mem" = "unknown" ]; then
-    echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认内存大小，先确认再决定"
-  elif [ "$swap_mb" != "unknown" ] && [ "$swap_mb" -gt 0 ] 2>/dev/null; then
-    local reasonable=$((mem / 2))
-    [ "$reasonable" -gt 1024 ] && reasonable=1024
-    if [ "$swap_mb" -ge "$reasonable" ]; then
-      echo "keep|swap|内存兜底（Swap/ZRAM）|已有 ${swap_mb} MB Swap，大小合理，保留现状"
-    else
-      echo "apply|swap|内存兜底（Swap/ZRAM）|已有 Swap 只有 ${swap_mb} MB 偏小，评估补充兜底"
-    fi
-  elif [ "$mem" -gt 4096 ] 2>/dev/null; then
-    if [ "$oom" != "unknown" ] && [ "$oom" -gt 0 ] 2>/dev/null; then
-      # 大内存走 swapfile 路线：文件系统兼容、磁盘余量先查清
-      if [ "${D_ROOT_FS:-unknown}" = "btrfs" ]; then
-        echo "blocked|swap|内存兜底（Swap/ZRAM）|根文件系统是 btrfs，swapfile 有额外限制（需专用子卷、关压缩与写时复制），不自动创建；先人工确认或改用 ZRAM。磁盘可用约 ${D_DISK_FREE_GB:-unknown} GB，fstab 已有 Swap 行：${D_FSTAB_SWAP:-unknown}"
-      elif [ "${D_ROOT_FS:-unknown}" = "unknown" ]; then
-        echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认根文件系统类型，swapfile 兼容性不明，先确认再创建（磁盘可用约 ${D_DISK_FREE_GB:-unknown} GB）"
-      elif [ "${D_DISK_FREE_GB:-unknown}" = "unknown" ]; then
-        echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认磁盘余量，先确认再创建 swapfile（根文件系统 ${D_ROOT_FS}）"
-      else
-        echo "apply|swap|内存兜底（Swap/ZRAM）|内存不小但有 OOM 记录，配置 swapfile（根文件系统 ${D_ROOT_FS}，磁盘可用约 ${D_DISK_FREE_GB} GB，大小不超过可用空间四分之一）；写 fstab 持久化并验证，重启后需复查自动启用"
-      fi
-    elif [ "$oom" = "unknown" ]; then
-      echo "unknown|swap|内存兜底（Swap/ZRAM）|内存较大但无法确认 OOM 记录，先确认再决定"
-    else
-      echo "keep|swap|内存兜底（Swap/ZRAM）|内存 ${mem} MB 且无内存不够的证据，保持现状"
-    fi
-  else
-    echo "apply|swap|内存兜底（Swap/ZRAM）|内存较小且没有足够 Swap，优先 ZRAM（启用前验配置语法与服务存在，不占磁盘）；ZRAM 不成退回 swapfile 时查文件系统（${D_ROOT_FS:-unknown}）、磁盘余量（可用约 ${D_DISK_FREE_GB:-unknown} GB）与 fstab 持久化，重启后复查"
   fi
 
   # BBR：纯正向调优默认直接开（apply，随普通项整体确认，不单独提示）；

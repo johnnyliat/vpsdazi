@@ -4,8 +4,10 @@
 # 不把装包类失败假称回滚。执行只按 rules.sh 的 plan_actions 状态表走。
 # 危险操作默认不选（回车=不做，必须明确输入 y）；无交互终端不执行写入。
 # 外部命令一律按名字调用（apt-get/systemctl/ufw/...），方便测试用 PATH 假命令。
-# 测试模式：VPSDAZI_TEST_MODE=1 且 VPSDAZI_SYSROOT 是绝对路径时，
-# 所有系统路径加 SYSROOT 前缀，只写临时目录；否则 SYSROOT 被忽略。
+# 测试模式：VPSDAZI_TEST_MODE=1 且 VPSDAZI_SYSROOT 是非根绝对路径时，
+# 系统文件路径规范化后加 SYSROOT 前缀；否则 SYSROOT 被忽略。
+# 边界：文件写入有规范化+符号链接守卫，外部命令靠 PATH 假命令承接，
+# 不宣称对任意命令/真实系统的绝对隔离，容器测试不等于真机验证。
 # 模块分工（逐步统一，不机械拆文件）：inspect=detect_collect（detect.sh），
 # plan=plan_actions（rules.sh），apply=step_*，verify 在各 step 内完成并
 # 由 _exec_run_step 统一收口成七态结果（见 _exec_state_label）。
@@ -15,38 +17,79 @@
 
 # ---------- 测试模式与路径 ----------
 
+# 路径规范化：优先 realpath -m（解析 . .. 与已存在部分的符号链接），
+# 无 realpath 时退回词法规范化。只做字符串处理，不创建文件。
+_exec_canonical_path() {
+  if command -v realpath >/dev/null 2>&1; then
+    realpath -m -- "$1" 2>/dev/null && return 0
+  fi
+  local p="$1" part out=""
+  local old_ifs="$IFS"; IFS='/'
+  # shellcheck disable=SC2206
+  local -a parts=($p)
+  IFS="$old_ifs"
+  for part in "${parts[@]}"; do
+    case "$part" in
+      ''|.) ;;
+      ..) out="${out%/*}" ;;
+      *) out="$out/$part" ;;
+    esac
+  done
+  printf '%s\n' "${out:-/}"
+}
+
 exec_test_mode() {
   [ "${VPSDAZI_TEST_MODE:-}" = "1" ] || return 1
   case "${VPSDAZI_SYSROOT:-}" in
-    /*) return 0 ;;
+    /*) ;;
     *) return 1 ;;
   esac
+  # SYSROOT 不能是根目录本身（规范化后），否则等于没隔离
+  [ "$(_exec_canonical_path "$VPSDAZI_SYSROOT")" != "/" ]
 }
 
-# 把系统绝对路径映射到实际写入位置（测试模式加前缀，正式运行原样）
+# 规范化后的 SYSROOT（符号链接已解析）；非测试模式输出空
+_exec_sysroot_canonical() {
+  exec_test_mode || return 1
+  _exec_canonical_path "$VPSDAZI_SYSROOT"
+}
+
+# 把系统绝对路径映射到实际写入位置（测试模式加规范化前缀，正式运行原样）。
+# 目标含 .. 试图逃逸时钳制到 SYSROOT/.blocked，绝不映射到 SYSROOT 外。
+# 注意边界：这只约束文件类写入路径；外部命令（apt/systemctl 等）在测试中
+# 靠 PATH 假命令承接，不宣称对任意命令的绝对隔离。
 sysroot_path() {
   if exec_test_mode; then
-    printf '%s%s\n' "${VPSDAZI_SYSROOT%/}" "$1"
+    local root target
+    root=$(_exec_sysroot_canonical)
+    target=$(_exec_canonical_path "$root$1")
+    case "$target" in
+      "$root"|"$root"/*) printf '%s\n' "$target" ;;
+      *) printf '%s/.blocked\n' "$root" ;;
+    esac
   else
     printf '%s\n' "$1"
   fi
 }
 
-# 测试模式写入守卫：只允许写 SYSROOT 内或状态目录内，SYSROOT 外一律拒绝。
-# 这是隔离的真保证——将来某步漏加 sysroot_path 前缀时，这里直接拦下，
-# 而不是靠测试断言事后发现宿主机被改。正式运行（非测试模式）不拦截。
+# 测试模式写入守卫：规范化（含符号链接解析）后只允许写 SYSROOT 内或
+# 状态目录内，外部一律拒绝。将来某步漏加 sysroot_path 前缀、或路径里
+# 有符号链接指向外部时，这里直接拦下。正式运行（非测试模式）不拦截。
 _exec_guard_write_path() {
   exec_test_mode || return 0
-  local path="$1" root="${VPSDAZI_SYSROOT%/}"
+  local path root state
+  path=$(_exec_canonical_path "$1")
+  root=$(_exec_sysroot_canonical)
   case "$path" in
     "$root"|"$root"/*) return 0 ;;
   esac
   if [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+    state=$(_exec_canonical_path "$VPSDAZI_STATE_DIR")
     case "$path" in
-      "${VPSDAZI_STATE_DIR%/}"|"${VPSDAZI_STATE_DIR%/}"/*) return 0 ;;
+      "$state"|"$state"/*) return 0 ;;
     esac
   fi
-  echo "测试模式拦截：拒绝写入 SYSROOT 外的路径 $path（隔离保护，没有做任何修改）。"
+  echo "测试模式拦截：拒绝写入 SYSROOT 外的路径 $1（隔离保护，没有做任何修改）。"
   return 1
 }
 
@@ -67,6 +110,13 @@ exec_banner() {
 _d() {
   local name="$1" fallback="${2:-unknown}"
   printf '%s' "${!name:-$fallback}"
+}
+
+# 关键步骤历史记录：写失败明确告警，不静默吞掉（不中断已完成的操作）
+_exec_hist() {
+  if declare -F history_append >/dev/null 2>&1; then
+    history_append "$@" || echo "警告：操作记录写入失败（$1/$2），history.log 可能不完整，请查状态目录权限。" >&2
+  fi
 }
 
 _exec_is_number() {
@@ -137,8 +187,8 @@ _exec_write_file() {
     return 1
   fi
   after=$(_state_sha256 "$path")
-  managed_record "$path" "$before" "$after" "$module" || true
-  history_append "$module" "write" "$path（备份：$backup）" || true
+  managed_record "$path" "$before" "$after" "$module"
+  _exec_hist "$module" "write" "$path（备份：$backup）"
   return 0
 }
 
@@ -152,7 +202,7 @@ _exec_restore_file() {
   if [ "$backup" = "none" ] || [ -z "$backup" ]; then
     rm -f "$path"
     [ ! -e "$path" ] && _EXEC_RESTORE_VERIFIED="yes"
-    history_append "$module" "rollback" "删除新建文件 $path" || true
+    _exec_hist "$module" "rollback" "删除新建文件 $path"
     return 0
   fi
   dir=$(dirname "$path")
@@ -169,7 +219,7 @@ _exec_restore_file() {
   if cmp -s "$backup" "$path"; then
     _EXEC_RESTORE_VERIFIED="yes"
   fi
-  history_append "$module" "rollback" "已还原 $path（来自 $backup，验证：$_EXEC_RESTORE_VERIFIED）" || true
+  _exec_hist "$module" "rollback" "已还原 $path（来自 $backup，验证：$_EXEC_RESTORE_VERIFIED）"
   return 0
 }
 
@@ -247,35 +297,21 @@ _exec_system_busy() {
 # 非 root 时的提示：给可复制的完整路径命令（sudo 的 PATH 里通常没有
 # ~/.local/bin，直接写 sudo vpsdazi 会找不到命令），并说明安全取舍。
 _exec_sudo_hint() {
-  local bin=""
-  if [ -n "${VPSDAZI_HOME:-}" ] && [ -x "${VPSDAZI_HOME}/bin/vpsdazi" ]; then
-    bin="${VPSDAZI_HOME}/bin/vpsdazi"
-  elif command -v vpsdazi >/dev/null 2>&1; then
-    bin=$(command -v vpsdazi)
-  elif [ -n "${HOME:-}" ] && [ -x "$HOME/.local/bin/vpsdazi" ]; then
-    bin="$HOME/.local/bin/vpsdazi"
-  fi
   echo "修改系统需要管理员权限，你现在是普通用户，所以上面只是方案预览，没有执行任何修改。"
   if ! command -v sudo >/dev/null 2>&1; then
     echo "这台机器没有 sudo，请切换到 root 用户后重新运行一条龙。"
     return 0
   fi
-  if [ -n "$bin" ]; then
-    echo "把下面这一整行复制去运行（写的是完整路径，不怕 sudo 找不到命令）："
-    echo "  sudo $bin check"
-    case "$bin" in
-      "${HOME:-/nonexistent-home}"/*)
-        echo "安全提醒：这一行是让管理员（root）运行你家目录里的程序，而家目录里的"
-        echo "文件普通用户自己就能改。如果这台机器不只有你一个人用，或你不确定家"
-        echo "目录有没有被别人改过，不要这样运行，改用下面的系统级安装。"
-        ;;
-    esac
-  else
-    echo "没找到 vpsdazi 程序的完整路径，请用下面的系统级安装重新装一次。"
-  fi
-  echo "更推荐的做法：让 root 做系统级安装（装到 /usr/local，普通用户改不了那里的"
-  echo "代码），装完会直接以管理员身份打开菜单，以后敲 sudo vpsdazi 就能用："
-  echo "  curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh | sudo bash"
+  case "${VPSDAZI_HOME:-}" in
+    /usr/local/*)
+      echo "把下面这一整行复制去运行："
+      echo "  sudo vpsdazi check" ;;
+    *)
+      echo "不要 sudo 家目录里的脚本（普通用户可改的代码以 root 运行不安全，搭子会拒绝）。"
+      echo "让 root 做系统级安装（装到 /usr/local，普通用户改不了那里的代码），"
+      echo "装完以后敲 sudo vpsdazi 就能用："
+      echo "  curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh | sudo bash" ;;
+  esac
 }
 
 # 执行前检查：root、交互终端、支持等级、cloud-init/apt 忙碌等待。
@@ -350,15 +386,15 @@ _EXEC_BATCH_CONFIRMED=""
 # 动作 1：更新软件源索引。失败返回 1（索引可能部分更新，属部分保留）。
 step_apt_update() {
   echo "【APT 动作 1/3：更新软件源索引】只刷新软件清单，不安装、不升级任何包。"
-  if ! apt-get update; then
+  if ! apt-get -o DPkg::Lock::Timeout=60 update; then
     echo "apt-get update 失败：索引可能只更新了一部分（部分修改保留），没有安装任何包。"
     echo "先看上面的报错（常见是网络或软件源问题），修好再重试。"
     _EXEC_STEP_FAIL_CLASS="partial"
-    history_append "apt-update" "fail" "apt-get update 失败" || true
+    _exec_hist "apt-update" "fail" "apt-get update 失败"
     return 1
   fi
   _EXEC_APT_UPDATED="yes"
-  history_append "apt-update" "update" "apt-get update 完成" || true
+  _exec_hist "apt-update" "update" "apt-get update 完成"
   return 0
 }
 
@@ -402,23 +438,23 @@ step_apt_base() {
     step_apt_update || return 1
   fi
   echo "【APT 动作 2/3：补缺失基础包】将安装：${pkgs[*]}（只装缺的，不升级已有包）"
-  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"; then
+  if ! DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y "${pkgs[@]}"; then
     echo "安装失败：已经装上的包会保留，不会卸载（卸载反而可能影响别的软件）。"
     echo "这是「部分修改保留」，不是回滚；请看上面的报错，修好后重跑会自动补齐剩下的。"
     _EXEC_STEP_FAIL_CLASS="partial"
-    history_append "apt-base" "fail" "安装失败，部分保留：${pkgs[*]}" || true
+    _exec_hist "apt-base" "fail" "安装失败，部分保留：${pkgs[*]}"
     return 1
   fi
   for pkg in "${pkgs[@]}"; do
     if ! dpkg -s "$pkg" >/dev/null 2>&1; then
       echo "验证失败：$pkg 装完后仍查不到。已装上的包保留（部分修改保留），请检查上面的输出。"
       _EXEC_STEP_FAIL_CLASS="partial"
-      history_append "apt-base" "fail" "验证失败，部分保留：$pkg" || true
+      _exec_hist "apt-base" "fail" "验证失败，部分保留：$pkg"
       return 1
     fi
   done
   echo "基础工具补齐完成：${pkgs[*]}"
-  history_append "apt-base" "install" "${pkgs[*]}" || true
+  _exec_hist "apt-base" "install" "${pkgs[*]}"
   return 0
 }
 
@@ -437,7 +473,7 @@ step_apt_upgrade() {
     echo "升级预览失败（apt-get -s upgrade），没有升级任何包。请看上面的报错。"
     printf '%s\n' "$preview" | tail -n 5
     _EXEC_STEP_FAIL_CLASS="partial"
-    history_append "apt-upgrade" "fail" "apt-get -s upgrade 预览失败" || true
+    _exec_hist "apt-upgrade" "fail" "apt-get -s upgrade 预览失败"
     return 1
   fi
   # 预览里每个将升级的包有一行 Inst <包名> ...
@@ -450,7 +486,7 @@ step_apt_upgrade() {
   if [ "$count" -eq 0 ]; then
     _EXEC_STEP_STATE="already_ok"
     echo "预览结果：没有可升级的软件包，已有包都是最新，不需要升级。"
-    history_append "apt-upgrade" "skip" "无可升级包" || true
+    _exec_hist "apt-upgrade" "skip" "无可升级包"
     return 0
   fi
   shown=$(printf '%s\n' "$names" | head -n 10 | paste -sd' ' -)
@@ -459,7 +495,7 @@ step_apt_upgrade() {
     summary="${shown} ……等共 ${count} 个"
   fi
   echo "预览结果：有 ${count} 个已有软件包可以升级：${summary}"
-  echo "升级方式：apt-get upgrade（只升已有包，不跨大版本、不装新依赖大包、不自动重启；"
+  echo "升级方式：apt-get upgrade（只升已有包，不跨大版本、不自动重启整机；NEEDRESTART_MODE=l 只列需重启服务不自动重启服务；"
   echo "配置文件保留现有版本，不覆盖你的改动）。"
   if [ "$(_d D_PROTECT_MODE no)" = "yes" ]; then
     echo "保护模式提醒：这台机器检测到已有业务，升级可能重启相关服务、短暂影响业务，"
@@ -475,14 +511,14 @@ step_apt_upgrade() {
       return 2
     fi
   fi
-  if ! DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dpkg::Options::=--force-confold; then
+  if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=60 upgrade -y -o Dpkg::Options::=--force-confold; then
     echo "升级失败：已经升好的包会保留在新版本，不会降级卸载（那叫部分修改保留，不叫回滚）。"
     echo "请看上面的报错；常见处理是修好源/网络后重跑本动作，apt 会接着升剩下的。"
     _EXEC_STEP_FAIL_CLASS="partial"
-    history_append "apt-upgrade" "fail" "apt-get upgrade 失败，部分保留（预览 ${count} 个）" || true
+    _exec_hist "apt-upgrade" "fail" "apt-get upgrade 失败，部分保留（预览 ${count} 个）"
     return 1
   fi
-  history_append "apt-upgrade" "upgrade" "已升级（预览 ${count} 个）：${summary}" || true
+  _exec_hist "apt-upgrade" "upgrade" "已升级（预览 ${count} 个）：${summary}"
   echo "已有软件包升级完成（预览共 ${count} 个）。"
   # 待重启状态：只提示，不自动重启
   reboot_file=$(sysroot_path /var/run/reboot-required)
@@ -515,7 +551,7 @@ step_timezone() {
     if ! timedatectl set-timezone Asia/Shanghai; then
       echo "改时区失败，没有生效。"
       _EXEC_STEP_FAIL_CLASS="restored"
-      history_append "timezone" "fail" "set-timezone 失败（原时区 $tz）" || true
+      _exec_hist "timezone" "fail" "set-timezone 失败（原时区 $tz）"
       return 1
     fi
     current=$(timedatectl show -p Timezone --value 2>/dev/null)
@@ -530,11 +566,11 @@ step_timezone() {
         echo "改回后时区是 ${current:-无法确认}，恢复结果未确认，请手动核对时区。"
         _EXEC_STEP_FAIL_CLASS="unconfirmed"
       fi
-      history_append "timezone" "rollback" "验证失败，改回 $tz 结果：$_EXEC_STEP_FAIL_CLASS（备份：$backup）" || true
+      _exec_hist "timezone" "rollback" "验证失败，改回 $tz 结果：$_EXEC_STEP_FAIL_CLASS（备份：$backup）"
       return 1
     fi
     managed_record "$(sysroot_path /etc/localtime)" "tz:$tz" "tz:Asia/Shanghai" "timezone" || true
-    history_append "timezone" "set" "$tz -> Asia/Shanghai（备份：$backup）" || true
+    _exec_hist "timezone" "set" "$tz -> Asia/Shanghai（备份：$backup）"
     echo "时区已改为 Asia/Shanghai。"
     did=1
   fi
@@ -548,18 +584,18 @@ step_timezone() {
           current=$(timedatectl show -p NTP --value 2>/dev/null)
           if [ "$current" = "yes" ]; then
             echo "时间同步已开启（刚开启时可能需要几分钟才完全对准）。"
-            history_append "timezone" "ntp-on" "timedatectl set-ntp true" || true
+            _exec_hist "timezone" "ntp-on" "timedatectl set-ntp true"
             did=1
           else
             echo "时间同步开启后验证未通过（NTP=${current:-无法确认}）：开启动作已保留（部分修改保留），请稍后复查。"
             _EXEC_STEP_FAIL_CLASS="partial"
-            history_append "timezone" "fail" "set-ntp 后验证未通过" || true
+            _exec_hist "timezone" "fail" "set-ntp 后验证未通过"
             return 1
           fi
         else
           echo "开启时间同步失败，没有生效。"
           _EXEC_STEP_FAIL_CLASS="restored"
-          history_append "timezone" "fail" "set-ntp true 失败" || true
+          _exec_hist "timezone" "fail" "set-ntp true 失败"
           return 1
         fi
         ;;
@@ -670,7 +706,7 @@ step_swap() {
   if [ "$(_d D_TCPFIT no)" = "yes" ]; then
     _EXEC_STEP_STATE="blocked"
     echo "检测到 tcpfit 痕迹：Swap 可能由 tcpfit 管理，搭子不自动接管、不重复创建。用 tcpfit 自身状态/快照/回滚管理。"
-    history_append "swap" "blocked" "tcpfit 所有权，不接管 Swap" || true
+    _exec_hist "swap" "blocked" "tcpfit 所有权，不接管 Swap"
     return 2
   fi
   if _exec_is_container; then
@@ -719,13 +755,13 @@ step_swap() {
       _EXEC_STEP_STATE="blocked"
       echo "暂不处理（已拦截）：根文件系统是 btrfs，swapfile 有额外限制（专用子卷、关压缩与写时复制），不自动创建。"
       echo "可选：改用 ZRAM，或人工按 btrfs 要求建专用子卷后再建 swapfile。fstab 已有 Swap 行：$(_d D_FSTAB_SWAP unknown)。"
-      history_append "swap" "blocked" "btrfs 不自动建 swapfile" || true
+      _exec_hist "swap" "blocked" "btrfs 不自动建 swapfile"
       return 2
       ;;
     unknown|'')
       _EXEC_STEP_STATE="unknown"
       echo "无法确认根文件系统类型，swapfile 兼容性不明，这一步先不建。确认文件系统后重跑即可。"
-      history_append "swap" "blocked" "根文件系统 unknown，不建 swapfile" || true
+      _exec_hist "swap" "blocked" "根文件系统 unknown，不建 swapfile"
       return 2
       ;;
   esac
@@ -736,7 +772,7 @@ step_swap() {
   if ! _exec_is_number "$free_gb"; then
     _EXEC_STEP_STATE="unknown"
     echo "无法确认磁盘余量，不盲目创建 swapfile 占空间。先确认可用空间后重跑。"
-    history_append "swap" "blocked" "磁盘余量 unknown，不建 swapfile" || true
+    _exec_hist "swap" "blocked" "磁盘余量 unknown，不建 swapfile"
     return 2
   fi
   if [ "$free_gb" -lt 1 ]; then
@@ -764,7 +800,7 @@ step_swap() {
       echo "swapfile 创建失败，正在清理。"
       rm -f "$path"
       [ ! -e "$path" ] && _EXEC_STEP_FAIL_CLASS="restored" || _EXEC_STEP_FAIL_CLASS="unconfirmed"
-      history_append "swap" "fail" "swapfile 创建失败" || true
+      _exec_hist "swap" "fail" "swapfile 创建失败"
       return 1
     fi
   fi
@@ -774,7 +810,7 @@ step_swap() {
     swapoff "$path" >/dev/null 2>&1 || true
     rm -f "$path"
     [ ! -e "$path" ] && _EXEC_STEP_FAIL_CLASS="restored" || _EXEC_STEP_FAIL_CLASS="unconfirmed"
-    history_append "swap" "fail" "mkswap/swapon 失败，已清理" || true
+    _exec_hist "swap" "fail" "mkswap/swapon 失败，已清理"
     return 1
   fi
   if ! grep -q "$path" "$(sysroot_path /proc/swaps)" 2>/dev/null; then
@@ -782,7 +818,7 @@ step_swap() {
     swapoff "$path" >/dev/null 2>&1 || true
     rm -f "$path"
     [ ! -e "$path" ] && _EXEC_STEP_FAIL_CLASS="restored" || _EXEC_STEP_FAIL_CLASS="unconfirmed"
-    history_append "swap" "rollback" "验证失败，已关闭并删除 swapfile" || true
+    _exec_hist "swap" "rollback" "验证失败，已关闭并删除 swapfile"
     return 1
   fi
   # 写 fstab 让重启后自动启用；带 # vpsdazi 标记，方便以后识别和撤销。
@@ -815,13 +851,13 @@ step_swap() {
       _exec_restore_file "$fstab" "$fstab_backup" "swap"
       _exec_class_after_restore
       [ -e "$path" ] && _EXEC_STEP_FAIL_CLASS="unconfirmed"
-      history_append "swap" "rollback" "fstab 持久化行验证失败" || true
+      _exec_hist "swap" "rollback" "fstab 持久化行验证失败"
       return 1
     fi
     echo "fstab 持久化已验证：/swapfile 行字段正确，重启后应自动启用。"
   fi
   managed_record "$path" "none" "size:${size_mb}M" "swap" || true
-  history_append "swap" "swapfile" "已启用 ${size_mb} MB /swapfile 并写入 fstab" || true
+  _exec_hist "swap" "swapfile" "已启用 ${size_mb} MB /swapfile 并写入 fstab"
   echo "内存兜底已启用：${size_mb} MB swapfile，现在已生效，fstab 持久化行已验证。"
   echo "重启验证说明：这次没有重启，重启后请跑 swapon --show（或看 /proc/swaps）确认 /swapfile 已自动启用；没启用先查 fstab 那行，不要重复建文件。"
   echo "想撤销：swapoff /swapfile，删掉 fstab 里带 # vpsdazi 的那行，再删 /swapfile。"
@@ -838,10 +874,10 @@ _step_swap_zram() {
   [ "$size_mb" -lt 128 ] && size_mb=128
   [ "$size_mb" -gt 2048 ] && size_mb=2048
   echo "内存较小，优先用 ZRAM（压缩内存做兜底，不占硬盘、速度快）。"
-  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-zram-generator; then
+  if ! DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y systemd-zram-generator; then
     echo "systemd-zram-generator 安装失败（已装上的部分保留，不卸载）。"
     _EXEC_STEP_FAIL_CLASS="partial"
-    history_append "swap" "fail" "zram 包安装失败，部分保留" || true
+    _exec_hist "swap" "fail" "zram 包安装失败，部分保留"
     return 1
   fi
   path=$(sysroot_path /etc/systemd/zram-generator.conf)
@@ -873,7 +909,7 @@ compression-algorithm = zstd
     systemctl daemon-reload >/dev/null 2>&1 || true
     _EXEC_STEP_FAIL_CLASS="partial"
     [ "$_EXEC_RESTORE_VERIFIED" = "yes" ] || _EXEC_STEP_FAIL_CLASS="unconfirmed"
-    history_append "swap" "fail" "zram 服务不存在，配置已还原" || true
+    _exec_hist "swap" "fail" "zram 服务不存在，配置已还原"
     return 1
   fi
   if ! systemctl start systemd-zram-setup@zram0.service; then
@@ -903,7 +939,7 @@ compression-algorithm = zstd
     [ "$_EXEC_RESTORE_VERIFIED" = "yes" ] || _EXEC_STEP_FAIL_CLASS="unconfirmed"
     return 1
   fi
-  history_append "swap" "zram" "已启用 ${size_mb} MB ZRAM（语法与服务已验证）" || true
+  _exec_hist "swap" "zram" "已启用 ${size_mb} MB ZRAM（语法与服务已验证）"
   echo "内存兜底已启用：${size_mb} MB ZRAM（配置语法、服务存在与运行、Swap 列表三处已验证）。"
   echo "重启验证说明：配置在 /etc/systemd/zram-generator.conf，重启后服务应自动生成；重启后跑 swapon --show 确认有 /dev/zram0。"
   echo "想撤销：systemctl stop systemd-zram-setup@zram0，删掉 /etc/systemd/zram-generator.conf。"
@@ -920,7 +956,7 @@ step_bbr() {
   if [ "$(_d D_TCPFIT no)" = "yes" ]; then
     _EXEC_STEP_STATE="blocked"
     echo "检测到 tcpfit 痕迹：BBR/TCP 参数可能由 tcpfit 管理，搭子不自动接管覆盖。用 tcpfit 自身快照/回滚，搭子只记录验收。"
-    history_append "bbr" "blocked" "tcpfit 所有权，不接管 BBR" || true
+    _exec_hist "bbr" "blocked" "tcpfit 所有权，不接管 BBR"
     return 2
   fi
   if [ "$(_d D_BBR unknown)" = "bbr" ]; then
@@ -969,10 +1005,10 @@ net.ipv4.tcp_congestion_control = bbr
       _EXEC_STEP_FAIL_CLASS="unconfirmed"
       echo "还原后当前算法是 ${current:-无法确认}（原 $old_cc），恢复结果未确认，请手动核对。"
     fi
-    history_append "bbr" "rollback" "验证失败，恢复 $old_cc 结果：$_EXEC_STEP_FAIL_CLASS" || true
+    _exec_hist "bbr" "rollback" "验证失败，恢复 $old_cc 结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   fi
-  history_append "bbr" "enable" "$old_cc -> bbr" || true
+  _exec_hist "bbr" "enable" "$old_cc -> bbr"
   echo "BBR 已启用（实际效果取决于线路，不保证跨境变快）。想撤销：删掉 /etc/sysctl.d/99-vpsdazi-bbr.conf 后重启，或改回原算法 $old_cc。"
   return 0
 }
@@ -1124,7 +1160,7 @@ _exec_ssh_timed_restore() {
     echo "  $restore_cmd"
     _EXEC_SAFETY_NET_UNVERIFIED="yes"
     _EXEC_SSH_TIMER_VERIFIED="no"; _EXEC_SSH_TIMER_CANCELLED="no"
-    history_append "$module" "warn" "自动恢复调度失败，手动恢复：$restore_cmd" || true
+    _exec_hist "$module" "warn" "自动恢复调度失败，手动恢复：$restore_cmd"
     return 1
   fi
   state=$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n 1)
@@ -1134,16 +1170,16 @@ _exec_ssh_timed_restore() {
     echo "  $restore_cmd"
     _EXEC_SAFETY_NET_UNVERIFIED="yes"
     _EXEC_SSH_TIMER_VERIFIED="no"; _EXEC_SSH_TIMER_CANCELLED="no"
-    history_append "$module" "warn" "自动恢复 timer 验证失败（$unit，状态 ${state:-unknown}）" || true
+    _exec_hist "$module" "warn" "自动恢复 timer 验证失败（$unit，状态 ${state:-unknown}）"
     return 1
   fi
   _EXEC_SSH_TIMER_VERIFIED="yes"
   echo "安全网已启动并验证存在：10 分钟后会自动恢复原来的 SSH 配置（含防火墙/socket 状态）。"
-  history_append "$module" "timed-restore" "10 分钟自动恢复已调度并验证（$unit）" || true
+  _exec_hist "$module" "timed-restore" "10 分钟自动恢复已调度并验证（$unit）"
   if _exec_is_tty; then
-    echo "现在另外开一个终端，验证新方式能正常登录；验证成功后回来输入 verified，"
+    echo "现在另外开一个终端，验证新方式能正常登录；验证成功后回来输入 1，"
     echo "程序会帮你取消自动恢复并验证已停。直接回车=保留安全网，10 分钟后自动恢复。"
-    printf '第二终端验证成功请输入 verified（回车保留安全网）：'
+    printf '第二终端验证成功请输入 1（回车=不确认，10 分钟后自动还原）：'
     IFS= read -r ans || ans=""
     if [ "$ans" = "verified" ]; then
       _EXEC_SSH_SECOND_CONN="yes"
@@ -1152,14 +1188,14 @@ _exec_ssh_timed_restore() {
         if [ "$state" != "active" ]; then
           _EXEC_SSH_TIMER_CANCELLED="yes"
           echo "自动恢复已取消并验证 timer 已停，新配置正式保留。"
-          history_append "$module" "timed-restore-cancelled" "用户第二连接验证后取消自动恢复（$unit）" || true
+          _exec_hist "$module" "timed-restore-cancelled" "用户第二连接验证后取消自动恢复（$unit）"
           return 0
         fi
       fi
       _EXEC_SSH_TIMER_CANCELLED="no"
       echo "警告：取消自动恢复失败或验证未通过，timer 可能还在；手动取消：systemctl stop ${unit}.timer"
       _EXEC_SAFETY_NET_UNVERIFIED="yes"
-      history_append "$module" "warn" "取消自动恢复失败（$unit）" || true
+      _exec_hist "$module" "warn" "取消自动恢复失败（$unit）"
       return 1
     fi
     _EXEC_SSH_SECOND_CONN="no"; _EXEC_SSH_TIMER_CANCELLED="no"
@@ -1182,7 +1218,10 @@ step_ssh_pubkey() {
     echo "添加公钥需要交互终端粘贴，这一步跳过。"
     return 2
   fi
-  echo "把你的 SSH 公钥整行粘贴进来（以 ssh-ed25519 或 ssh-rsa 开头的那一行）。"
+  echo "先在你自己的电脑上生成/查看公钥（不要在服务器上生成）："
+  echo "  Windows（PowerShell）/ Mac（终端）都一样：ssh-keygen -t ed25519"
+  echo "  然后显示公钥整行复制：Windows 用 type \$env:USERPROFILE\.ssh\id_ed25519.pub，Mac 用 cat ~/.ssh/id_ed25519.pub"
+  echo "把公钥整行粘贴进来（以 ssh-ed25519 或 ssh-rsa 开头的那一行）。"
   echo "注意：是公钥，不是私钥；私钥永远不要发到服务器上。直接回车=跳过这一步。"
   printf '公钥：'
   IFS= read -r key || return 2
@@ -1217,20 +1256,20 @@ step_ssh_pubkey() {
   chmod 700 "$dir" 2>/dev/null
   echo "公钥已添加（格式已校验、文件已写入）。现在不要关这个窗口，"
   echo "另外开一个终端（第二条独立连接）试着用这把密钥登录一次。"
-  printf '第二终端用密钥登录成功请输入 verified（回车=稍后验证，不标已完成验证）：'
+  printf '第二终端用密钥登录成功请输入 1（回车=稍后验证，不标已完成验证）：'
   local ans=""
   IFS= read -r ans || ans=""
   if [ "$ans" = "verified" ]; then
     _EXEC_STEP_STATE="success_verified"
     _EXEC_STEP_DETAIL="公钥格式、写入、第二终端登录验证全过"
     echo "第二终端验证成功，公钥添加标已完成并验证。可以再回来考虑关闭密码登录。"
-    history_append "ssh-pubkey" "verified" "第二终端密钥登录验证成功" || true
+    _exec_hist "ssh-pubkey" "verified" "第二终端密钥登录验证成功"
   else
     _EXEC_STEP_STATE="unknown"
     _EXEC_STEP_DETAIL="公钥已写入，待第二终端登录验证"
     echo "公钥已写入但还没验证能登录，不标已完成验证（标未确认）。"
     echo "验证成功前不要关闭密码登录；验证后重跑一条龙或直接进入关密码步骤再确认。"
-    history_append "ssh-pubkey" "unverified" "公钥已写入，待第二终端验证" || true
+    _exec_hist "ssh-pubkey" "unverified" "公钥已写入，待第二终端验证"
   fi
   return 0
 }
@@ -1253,6 +1292,13 @@ step_ssh_password_off() {
     _EXEC_STEP_STATE="blocked"
     echo "拒绝执行：authorized_keys 里没有有效公钥。先添加公钥并验证能登录，"
     echo "否则关掉密码就把自己锁在服务器外面了。"
+    return 2
+  fi
+  if [ "$(_d D_SSH_MATCH unknown)" = "yes" ]; then
+    _EXEC_STEP_STATE="blocked"
+    echo "拒绝执行：SSH 配置有 Match 块且块内改了认证项，全局 sshd -T 评估不了"
+    echo "每个用户/地址的实际认证方式，关密码可能假报已关闭。先人工核对 Match 块"
+    echo "（可用 sshd -T -C user=用户,addr=地址,host=主机 逐个评估），再决定。"
     return 2
   fi
   if [ "$(_d D_SSH_PUBKEY unknown)" != "yes" ]; then
@@ -1328,7 +1374,7 @@ KbdInteractiveAuthentication no
       _EXEC_STEP_FAIL_CLASS="unconfirmed"
       echo "恢复结果未确认：请不要关这个窗口，先确认 SSH 还能登录。"
     fi
-    history_append "ssh-password-off" "rollback" "sshd -T 验证未通过，恢复结果：$_EXEC_STEP_FAIL_CLASS" || true
+    _exec_hist "ssh-password-off" "rollback" "sshd -T 验证未通过，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   fi
   _EXEC_SSH_EFFECTIVE_OK="yes"
@@ -1347,7 +1393,7 @@ KbdInteractiveAuthentication no
       _EXEC_STEP_FAIL_CLASS="unconfirmed"
       echo "恢复结果未确认：请不要关这个窗口，先确认 SSH 还能登录。"
     fi
-    history_append "ssh-password-off" "rollback" "实际监听缺失，恢复结果：$_EXEC_STEP_FAIL_CLASS" || true
+    _exec_hist "ssh-password-off" "rollback" "实际监听缺失，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   else
     _EXEC_SSH_LISTEN_OK="unknown"
@@ -1360,17 +1406,51 @@ KbdInteractiveAuthentication no
   return 0
 }
 
+
+# 改端口失败回滚：还原配置+reload；此前 ufw allow 过新端口的，同步
+# ufw delete allow 撤销，删不掉标 partial（不标 restored）。
+# $1=conf $2=backup $3=new_port $4=ufw_added(yes/no)；设 _EXEC_STEP_FAIL_CLASS
+_exec_ssh_port_rollback() {
+  local conf="$1" backup="$2" new_port="$3" ufw_added="$4" reload_ok=no
+  _exec_restore_file "$conf" "$backup" "ssh-port"
+  if _exec_ssh_reload; then reload_ok=yes; fi
+  if [ "$ufw_added" = "yes" ]; then
+    if ufw delete allow "$new_port/tcp" >/dev/null 2>&1; then
+      _exec_hist "ssh-port" "ufw-delete" "$new_port/tcp 回滚已撤销放行"
+    else
+      _EXEC_STEP_FAIL_CLASS="partial"
+      echo "回滚未完全：UFW 新端口 $new_port 放行规则删不掉，请手动执行 ufw delete allow $new_port/tcp。"
+      _exec_hist "ssh-port" "rollback-partial" "ufw delete allow $new_port 失败"
+      return 0
+    fi
+  fi
+  if [ "$reload_ok" = "yes" ] && [ "${_EXEC_RESTORE_VERIFIED:-}" = "yes" ]; then
+    _EXEC_STEP_FAIL_CLASS="restored"
+  else
+    _exec_class_after_restore
+    [ "$reload_ok" = "yes" ] || _EXEC_STEP_FAIL_CLASS="unconfirmed"
+  fi
+}
+
 # ---------- 危险步：改 SSH 端口（双监听，绝不关旧端口） ----------
 
 # 新端口与旧端口同时监听；UFW 已启用时先放行新端口。
 # 旧端口保留，验证新端口登录成功后由用户再回来关旧端口，本步绝不关。
 step_ssh_port() {
-  local old_ports new_port conf content backup p listen_rc
+  local old_ports new_port conf content backup p listen_rc ufw_added=no
   _exec_ssh_chain_reset
   old_ports=$(_d D_SSH_PORTS unknown)
   if [ "$old_ports" = "unknown" ] || [ -z "$old_ports" ]; then
     echo "拒绝执行：无法确认 SSH 当前监听端口。不知道旧端口就改，"
     echo "没法保证旧入口保留，可能把自己锁在外面。"
+    return 2
+  fi
+  if [ "$(_d D_SSH_SOCKET unknown)" = "yes" ]; then
+    _EXEC_STEP_STATE="blocked"
+    echo "暂不支持：这台机器用 ssh.socket 激活 SSH，监听端口由 socket unit 决定，"
+    echo "只改 sshd_config 的 Port 不会生效。搭子还没做 socket drop-in 改法，"
+    echo "这一步明确不做（安全失败，不假装改了）。要改请人工给 ssh.socket 加"
+    echo "ListenStream drop-in 并 daemon-reload 后验证新旧端口，再关旧端口。"
     return 2
   fi
   if ! _exec_is_tty; then
@@ -1408,10 +1488,11 @@ step_ssh_port() {
     if ! ufw allow "$new_port/tcp"; then
       echo "UFW 放行新端口失败，这一步中止，SSH 配置未改（放行规则可能已部分写入，需检查）。"
       _EXEC_STEP_FAIL_CLASS="partial"
-      history_append "ssh-port" "fail" "ufw allow $new_port 失败，部分保留" || true
+      _exec_hist "ssh-port" "fail" "ufw allow $new_port 失败，部分保留"
       return 1
     fi
-    history_append "ssh-port" "ufw-allow" "$new_port/tcp" || true
+    ufw_added=yes
+    _exec_hist "ssh-port" "ufw-allow" "$new_port/tcp"
   fi
   # Port 指令会累积；把旧端口也写进来，保证双监听（只写新端口会关掉默认旧端口）
   content="# vpsdazi：SSH 双监听（旧端口保留，验证新端口后再手动关旧）
@@ -1431,40 +1512,40 @@ step_ssh_port() {
   conf=$(sysroot_path /etc/ssh/sshd_config.d/00-vpsdazi-port.conf)
   if ! _exec_write_file "$conf" "ssh-port" 644 "$content"; then
     echo "写入 SSH 端口配置失败，没有生效。"
-    _EXEC_STEP_FAIL_CLASS="restored"
+    if [ "$ufw_added" = "yes" ] && ! ufw delete allow "$new_port/tcp" >/dev/null 2>&1; then
+      _EXEC_STEP_FAIL_CLASS="partial"
+      echo "UFW 新端口放行删不掉，请手动执行 ufw delete allow $new_port/tcp。"
+    else
+      _EXEC_STEP_FAIL_CLASS="restored"
+    fi
     return 1
   fi
   backup="$_EXEC_LAST_BACKUP"
   if ! sshd -t 2>/dev/null; then
     echo "sshd 配置校验（语法 sshd -t）失败，正在还原配置，没有生效。"
-    _exec_restore_file "$conf" "$backup" "ssh-port"
-    _exec_class_after_restore
+    _exec_ssh_port_rollback "$conf" "$backup" "$new_port" "$ufw_added"
     return 1
   fi
   _EXEC_SSH_SYNTAX_OK="yes"
   if ! _exec_ssh_reload; then
     echo "SSH 服务 reload 失败，正在还原配置并再次 reload。"
-    _exec_restore_file "$conf" "$backup" "ssh-port"
-    if _exec_ssh_reload && [ "$_EXEC_RESTORE_VERIFIED" = "yes" ]; then
-      _EXEC_STEP_FAIL_CLASS="restored"
-      echo "配置已还原并验证、SSH 已 reload 成功，旧端口 $old_ports 仍可用。"
-    else
-      _EXEC_STEP_FAIL_CLASS="unconfirmed"
+    _exec_ssh_port_rollback "$conf" "$backup" "$new_port" "$ufw_added"
+    if [ "$_EXEC_STEP_FAIL_CLASS" = "restored" ]; then
+      echo "配置已还原并验证，旧端口 $old_ports 仍可用。"
+    elif [ "$_EXEC_STEP_FAIL_CLASS" != "partial" ]; then
       echo "恢复结果未确认：请不要关这个窗口，先确认旧端口 $old_ports 还能登录。"
     fi
     return 1
   fi
   if ! sshd -T 2>/dev/null | grep -q "^port $new_port\$"; then
     echo "验证失败：有效配置（sshd -T）里没有新端口 $new_port，正在还原配置。"
-    _exec_restore_file "$conf" "$backup" "ssh-port"
-    if _exec_ssh_reload && [ "$_EXEC_RESTORE_VERIFIED" = "yes" ]; then
-      _EXEC_STEP_FAIL_CLASS="restored"
+    _exec_ssh_port_rollback "$conf" "$backup" "$new_port" "$ufw_added"
+    if [ "$_EXEC_STEP_FAIL_CLASS" = "restored" ]; then
       echo "配置已还原并验证，旧端口 $old_ports 仍可用。"
-    else
-      _EXEC_STEP_FAIL_CLASS="unconfirmed"
+    elif [ "$_EXEC_STEP_FAIL_CLASS" != "partial" ]; then
       echo "恢复结果未确认：请不要关这个窗口，先确认旧端口 $old_ports 还能登录。"
     fi
-    history_append "ssh-port" "rollback" "新端口 $new_port 未监听，恢复结果：$_EXEC_STEP_FAIL_CLASS" || true
+    _exec_hist "ssh-port" "rollback" "新端口 $new_port 未监听，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   fi
   _EXEC_SSH_EFFECTIVE_OK="yes"
@@ -1475,15 +1556,13 @@ step_ssh_port() {
     echo "实际监听已验证：旧端口 $old_ports 与新端口 $new_port 都在监听。"
   elif [ "$listen_rc" -eq 2 ]; then
     echo "验证失败：实际监听里新旧端口不齐（旧 $old_ports、新 $new_port），正在还原配置。"
-    _exec_restore_file "$conf" "$backup" "ssh-port"
-    if _exec_ssh_reload && [ "$_EXEC_RESTORE_VERIFIED" = "yes" ]; then
-      _EXEC_STEP_FAIL_CLASS="restored"
+    _exec_ssh_port_rollback "$conf" "$backup" "$new_port" "$ufw_added"
+    if [ "$_EXEC_STEP_FAIL_CLASS" = "restored" ]; then
       echo "配置已还原并验证，旧端口 $old_ports 仍可用。"
-    else
-      _EXEC_STEP_FAIL_CLASS="unconfirmed"
+    elif [ "$_EXEC_STEP_FAIL_CLASS" != "partial" ]; then
       echo "恢复结果未确认：请不要关这个窗口，先确认旧端口 $old_ports 还能登录。"
     fi
-    history_append "ssh-port" "rollback" "实际监听不齐，恢复结果：$_EXEC_STEP_FAIL_CLASS" || true
+    _exec_hist "ssh-port" "rollback" "实际监听不齐，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   else
     _EXEC_SSH_LISTEN_OK="unknown"
@@ -1498,6 +1577,21 @@ step_ssh_port() {
   local fw_undo=""
   if [ "$(_d D_FW unknown)" = "ufw-active" ]; then
     fw_undo="ufw delete allow $new_port/tcp 2>/dev/null || true"
+  fi
+  # 同步 Fail2ban jail 的 SSH 端口（已装才同步），重载生效
+  local jail jail_content
+  jail=$(sysroot_path /etc/fail2ban/jail.d/vpsdazi-sshd.local)
+  if [ -f "$jail" ]; then
+    jail_content=$(sed "s/^port = .*/port = ${old_ports},${new_port}/" "$jail")
+    if _exec_write_file "$jail" "ssh-port" 644 "$jail_content"; then
+      if fail2ban-client reload >/dev/null 2>&1 || systemctl reload fail2ban >/dev/null 2>&1; then
+        echo "Fail2ban jail 端口已同步为 ${old_ports},${new_port} 并重载。"
+        _exec_hist "ssh-port" "fail2ban-sync" "jail port=${old_ports},${new_port} 已重载"
+      else
+        echo "Fail2ban jail 端口已更新为 ${old_ports},${new_port}，但重载未确认，请手动 fail2ban-client reload。"
+        _exec_hist "ssh-port" "warn" "fail2ban jail 已更新重载未确认"
+      fi
+    fi
   fi
   _exec_ssh_timed_restore "$conf" "$backup" "ssh-port" "$fw_undo" || true
   _exec_ssh_chain_finish
@@ -1603,17 +1697,21 @@ _exec_ufw_preview() {
 
 _exec_ufw_blocked_notice() {
   echo "暂不处理（已拦截）：$1。只预览不自动接管。"
+  echo "人话解释：监听 127.0.0.1 的服务只能本机访问、外面连不进来；监听 0.0.0.0 的服务外面能连，"
+  echo "开防火墙前要逐个确认该不该放行。UFW 是这台机器自己的防火墙，云安全组是服务商在机器外面"
+  echo "的另一道门，两边都要放行才能连通；只改一边还连不上，不一定是配错了。"
   _exec_ufw_preview
   echo "本次不自动启用 UFW 的「默认拒绝入站」，也不会一句确认就接管："
   echo "先逐个确认这些端口是什么业务、该不该对外、绑定的是仅本机还是所有地址，再决定放行清单。"
   echo "注意 Docker 发布端口可能绕过 UFW 常规规则，开了 UFW 也不等于容器端口已被拦住；"
   echo "确认完业务端口后，可手动用 ufw allow 端口/tcp 逐项放行再启用，或回来重跑一条龙。"
-  history_append "ufw" "blocked" "$1" || true
+  _exec_hist "ufw" "blocked" "$1"
 }
 
 # 失败时关闭 UFW 并验证确实 inactive；放行规则已写入属部分保留，
 # 关不掉/验不过属恢复未确认（上层会暂停危险操作）。
 _exec_ufw_rollback_disable() {
+  _exec_ufw_timer_cancel || true
   ufw disable >/dev/null 2>&1 || true
   if ufw status 2>/dev/null | grep -q 'Status: inactive'; then
     _EXEC_STEP_FAIL_CLASS="partial"
@@ -1622,6 +1720,51 @@ _exec_ufw_rollback_disable() {
     _EXEC_STEP_FAIL_CLASS="unconfirmed"
     echo "恢复结果未确认：UFW 状态无法确认已关闭，请不要关这个窗口，先确认 SSH 还能登录。"
   fi
+}
+
+# UFW 限时回退：启用前挂 10 分钟 ufw disable timer（复用 SSH 安全网
+# 的注册后验证机制）。现有连接靠 conntrack 不会立刻断，锁死会在下一次
+# 新连接暴露，所以必须新终端验证后才取消。返回 0 已验证，1 调度/验证
+# 失败，2 无 systemd-run。unit 名记在 _EXEC_UFW_TIMER_UNIT。
+_EXEC_UFW_TIMER_UNIT=""
+_exec_ufw_timed_disable() {
+  local unit state hist restore_cmd
+  _EXEC_UFW_TIMER_UNIT=""
+  if ! _exec_has_systemd_run; then return 2; fi
+  unit="vpsdazi-ufw-restore-$(date '+%Y%m%d%H%M%S')"
+  hist="$(state_dir)/history.log"
+  restore_cmd="ufw disable; printf '%s|ufw|timed-restore-fired|10 分钟自动关闭 UFW 已执行\\n' \"\$(date '+%Y-%m-%d %H:%M:%S')\" >> '$hist' 2>/dev/null || true"
+  if ! systemd-run --on-active=10min --unit="$unit" /bin/sh -c "$restore_cmd" >/dev/null 2>&1; then
+    echo "警告：UFW 自动回退调度失败，没有安全网。"
+    _exec_hist "ufw" "warn" "自动回退调度失败"
+    return 1
+  fi
+  state=$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n 1)
+  if [ "$state" != "active" ]; then
+    echo "警告：UFW 自动回退 timer 注册后验证不存在（状态：${state:-无法确认}），等于没有安全网。"
+    _exec_hist "ufw" "warn" "自动回退 timer 验证失败（$unit）"
+    return 1
+  fi
+  _EXEC_UFW_TIMER_UNIT="$unit"
+  echo "安全网已启动并验证存在：10 分钟后会自动关闭 UFW（ufw disable）。"
+  _exec_hist "ufw" "timed-restore" "10 分钟自动关闭 UFW 已调度并验证（$unit）"
+  return 0
+}
+
+_exec_ufw_timer_cancel() {
+  local state
+  [ -n "${_EXEC_UFW_TIMER_UNIT:-}" ] || return 0
+  if systemctl stop "${_EXEC_UFW_TIMER_UNIT}.timer" >/dev/null 2>&1; then
+    state=$(systemctl is-active "${_EXEC_UFW_TIMER_UNIT}.timer" 2>/dev/null | head -n 1)
+    if [ "$state" != "active" ]; then
+      _exec_hist "ufw" "timed-restore-cancelled" "新终端验证后取消自动回退（$_EXEC_UFW_TIMER_UNIT）"
+      _EXEC_UFW_TIMER_UNIT=""
+      return 0
+    fi
+  fi
+  echo "警告：取消 UFW 自动回退失败或验证未通过，timer 可能还在；手动取消：systemctl stop ${_EXEC_UFW_TIMER_UNIT}.timer"
+  _EXEC_SAFETY_NET_UNVERIFIED="yes"
+  return 1
 }
 
 # SSH 入口未确认就拒绝；Docker 发布/未知监听拦截不接管；
@@ -1658,13 +1801,13 @@ step_ufw() {
   fi
   if ! command -v ufw >/dev/null 2>&1; then
     echo "UFW 还没装，先安装（只装 ufw 一个包）。"
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y ufw; then
+    if ! DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y ufw; then
       echo "UFW 安装失败，这一步中止（已装上的部分保留，不卸载）。"
       _EXEC_STEP_FAIL_CLASS="partial"
-      history_append "ufw" "fail" "apt 安装 ufw 失败，部分保留" || true
+      _exec_hist "ufw" "fail" "apt 安装 ufw 失败，部分保留"
       return 1
     fi
-    history_append "ufw" "install" "apt-get install -y ufw" || true
+    _exec_hist "ufw" "install" "apt-get install -y ufw"
   fi
   status=$(ufw status 2>/dev/null | head -n 1)
   case "$status" in
@@ -1693,6 +1836,15 @@ step_ufw() {
     if ! confirm_danger "将启用 UFW：先放行 SSH 端口 $ports，再默认拒绝其他入站（不默认开 80/443）。确定吗？"; then
       return 2
     fi
+    # 启用前先挂限时回退；没有安全网要再次危险确认，不假装有保护
+    _exec_ufw_timed_disable; local timer_rc=$?
+    if [ "$timer_rc" -ne 0 ]; then
+      echo "没有 UFW 限时自动回退安全网：如果放行写错，下一次新连接可能进不来，只能云控制台救援。"
+      if ! confirm_danger "没有自动回退安全网，仍要启用 UFW 吗？"; then
+        return 2
+      fi
+      _EXEC_SAFETY_NET_UNVERIFIED="yes"
+    fi
   fi
   # 顺序不能乱：先放行 SSH，再设默认策略，最后启用
   for p in "${port_list[@]}"; do
@@ -1700,7 +1852,7 @@ step_ufw() {
     if ! ufw allow "$p/tcp"; then
       echo "放行 SSH 端口 $p 失败，这一步中止：启用状态未改，但先前写入的放行规则保留（部分修改保留，需检查）。"
       _EXEC_STEP_FAIL_CLASS="partial"
-      history_append "ufw" "fail" "ufw allow $p/tcp 失败，部分保留" || true
+      _exec_hist "ufw" "fail" "ufw allow $p/tcp 失败，部分保留"
       return 1
     fi
   done
@@ -1708,13 +1860,13 @@ step_ufw() {
     if ! ufw default deny incoming || ! ufw default allow outgoing; then
       echo "设置默认策略失败，正在关闭 UFW 并验证。"
       _exec_ufw_rollback_disable
-      history_append "ufw" "rollback" "默认策略失败，恢复结果：$_EXEC_STEP_FAIL_CLASS" || true
+      _exec_hist "ufw" "rollback" "默认策略失败，恢复结果：$_EXEC_STEP_FAIL_CLASS"
       return 1
     fi
     if ! ufw --force enable; then
       echo "启用 UFW 失败，正在关闭 UFW 并验证。"
       _exec_ufw_rollback_disable
-      history_append "ufw" "rollback" "enable 失败，恢复结果：$_EXEC_STEP_FAIL_CLASS" || true
+      _exec_hist "ufw" "rollback" "enable 失败，恢复结果：$_EXEC_STEP_FAIL_CLASS"
       return 1
     fi
   fi
@@ -1730,7 +1882,7 @@ step_ufw() {
       _EXEC_STEP_FAIL_CLASS="unconfirmed"
       echo "恢复结果未确认：UFW 原本已启用但现在状态异常，请先确认 SSH 还能登录。"
     fi
-    history_append "ufw" "rollback" "验证未 active，恢复结果：$_EXEC_STEP_FAIL_CLASS" || true
+    _exec_hist "ufw" "rollback" "验证未 active，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   fi
   for p in "${port_list[@]}"; do
@@ -1744,14 +1896,32 @@ step_ufw() {
         _EXEC_STEP_FAIL_CLASS="unconfirmed"
         echo "恢复结果未确认：UFW 已启用但缺 SSH 放行，请不要关这个窗口，先补放行或确认 SSH 入口。"
       fi
-      history_append "ufw" "rollback" "规则缺 SSH $p 放行，恢复结果：$_EXEC_STEP_FAIL_CLASS" || true
+      _exec_hist "ufw" "rollback" "规则缺 SSH $p 放行，恢复结果：$_EXEC_STEP_FAIL_CLASS"
       return 1
     fi
   done
-  history_append "ufw" "enable" "SSH 放行 $ports，默认拒绝入站" || true
+  _exec_hist "ufw" "enable" "SSH 放行 $ports，默认拒绝入站"
   echo "UFW 已启用：SSH 端口 $ports 已放行，其他入站默认拒绝。"
   echo "注意：云厂商安全组是另一层，UFW 开了不等于云端也放行；"
   echo "以后开新服务记得先 ufw allow 端口/tcp。想关闭：ufw disable。"
+  if [ "$was_active" -eq 0 ] && [ -n "${_EXEC_UFW_TIMER_UNIT:-}" ]; then
+    echo "现在另外开一个终端，新建 SSH 连接验证还能登录（现有连接不断不算验证）。"
+    printf '新终端验证成功请输入 1（回车=不确认，10 分钟后自动关闭 UFW 还原）：'
+    local ans=""
+    IFS= read -r ans || ans=""
+    if [ "$ans" = "verified" ]; then
+      if _exec_ufw_timer_cancel; then
+        echo "自动回退已取消并验证 timer 已停，UFW 正式保留。"
+      else
+        _EXEC_STEP_STATE="unknown"
+        _EXEC_STEP_DETAIL="UFW 已启用且新连接已验证，但取消自动回退未确认"
+      fi
+    else
+      _EXEC_STEP_STATE="unknown"
+      _EXEC_STEP_DETAIL="UFW 已启用但未做新终端验证，10 分钟后自动关闭"
+      echo "保留安全网：10 分钟后自动关闭 UFW。确认新连接能登录后手动取消：systemctl stop ${_EXEC_UFW_TIMER_UNIT}.timer"
+    fi
+  fi
   return 0
 }
 
@@ -1787,18 +1957,18 @@ step_fail2ban() {
     if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client status sshd >/dev/null 2>&1; then
       _EXEC_STEP_STATE="already_ok"
       echo "Fail2ban 已运行且在盯 SSH（端口 $port_csv），已有就保持现状，不覆盖现有配置。"
-      history_append "fail2ban" "keep" "已运行，保持现状" || true
+      _exec_hist "fail2ban" "keep" "已运行，保持现状"
       return 0
     fi
     _EXEC_STEP_STATE="unknown"
     echo "Fail2ban 显示已运行，但无法确认它在盯 SSH jail；先人工查 fail2ban-client status，不覆盖现有配置。"
-    history_append "fail2ban" "blocked" "已运行但 jail 状态无法确认" || true
+    _exec_hist "fail2ban" "blocked" "已运行但 jail 状态无法确认"
     return 2
   fi
   if [ "$(_d D_SSH_PASSWORD unknown)" = "unknown" ]; then
     _EXEC_STEP_STATE="unknown"
     echo "无法确认 SSH 认证方式（密码登录开没开），先查清再决定装不装 Fail2ban，这一步不装。"
-    history_append "fail2ban" "blocked" "认证方式 unknown，先查再决定" || true
+    _exec_hist "fail2ban" "blocked" "认证方式 unknown，先查再决定"
     return 2
   fi
   if [ "$(_d D_SSH_PASSWORD unknown)" = "yes" ]; then
@@ -1814,14 +1984,14 @@ step_fail2ban() {
   fi
   if ! command -v fail2ban-client >/dev/null 2>&1; then
     echo "安装 fail2ban（只装这一个包）。"
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y fail2ban; then
+    if ! DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y fail2ban; then
       echo "fail2ban 安装失败，这一步中止（已装上的部分保留，不卸载）。"
       _EXEC_STEP_FAIL_CLASS="partial"
-      history_append "fail2ban" "fail" "apt 安装失败，部分保留" || true
+      _exec_hist "fail2ban" "fail" "apt 安装失败，部分保留"
       return 1
     fi
     installed_now=1
-    history_append "fail2ban" "install" "apt-get install -y fail2ban" || true
+    _exec_hist "fail2ban" "install" "apt-get install -y fail2ban"
   fi
   # 动态 IP 不永久白名单：只白名单本机回环。当前会话 IP 若是动态的，
   # 写进 ignoreip 后 IP 一变，白名单就变成给陌生人的免封后门；
@@ -1886,10 +2056,10 @@ ignoreip = $ignoreip
     else
       _EXEC_STEP_FAIL_CLASS="restored"
     fi
-    history_append "fail2ban" "rollback" "fail2ban-client status sshd 验证失败，恢复结果：$_EXEC_STEP_FAIL_CLASS" || true
+    _exec_hist "fail2ban" "rollback" "fail2ban-client status sshd 验证失败，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   fi
-  history_append "fail2ban" "enable" "sshd jail 端口 $port_csv，白名单 $ignoreip（动态 IP 未永久白名单）" || true
+  _exec_hist "fail2ban" "enable" "sshd jail 端口 $port_csv，白名单 $ignoreip（动态 IP 未永久白名单）"
   echo "Fail2ban 已启用：SSH 端口 $port_csv，5 次登录失败封 1 小时，白名单只含本机回环。"
   echo "查看状态：fail2ban-client status sshd；想撤销：删掉 /etc/fail2ban/jail.d/vpsdazi-sshd.local 后重启 fail2ban。"
   return 0
@@ -2051,6 +2221,48 @@ _exec_run_step() {
   return $rc
 }
 
+# 操作前快照（验收对比表用）：关键字段真实检测值，缺失写 unknown
+declare -A _EXEC_PRE_SNAPSHOT=()
+_exec_snapshot_pre() {
+  local key
+  _EXEC_PRE_SNAPSHOT=()
+  for key in D_TIMEZONE D_TIMESYNC D_JOURNAL_LIMIT D_SWAP_MB D_ZRAM D_BBR \
+    D_SSH_PORTS D_SSH_PASSWORD D_SSH_PUBKEY D_FW D_FAIL2BAN D_PKG_MISSING \
+    D_DISK_USED_PCT D_FAILED_SERVICES D_REBOOT_REQUIRED; do
+    _EXEC_PRE_SNAPSHOT[$key]="${!key:-unknown}"
+  done
+}
+
+# 操作前/后对比表：前=执行前检测，后=验收重新检测；关键项未验收明确标出
+_exec_compare_table() {
+  echo "操作前/后对比（真实检测填充，unknown=读不到不猜）："
+  local row label key pre post verdict
+  for row in "时区|D_TIMEZONE" "时间同步|D_TIMESYNC" "日志上限|D_JOURNAL_LIMIT" \
+    "Swap MB|D_SWAP_MB" "ZRAM|D_ZRAM" "拥塞控制|D_BBR" "SSH端口|D_SSH_PORTS" \
+    "SSH密码登录|D_SSH_PASSWORD" "SSH公钥登录|D_SSH_PUBKEY" "防火墙|D_FW" \
+    "Fail2ban|D_FAIL2BAN" "缺失基础包|D_PKG_MISSING" "磁盘已用%|D_DISK_USED_PCT" \
+    "失败服务|D_FAILED_SERVICES" "待重启|D_REBOOT_REQUIRED"; do
+    label="${row%%|*}"; key="${row##*|}"
+    pre="${_EXEC_PRE_SNAPSHOT[$key]:-unknown}"; post="${!key:-unknown}"
+    if [ "$pre" = "unknown" ] || [ "$post" = "unknown" ]; then verdict="未验收（证据不足）"
+    elif [ "$pre" = "$post" ]; then verdict="无变化"
+    else verdict="已变化"; fi
+    echo "  $label：$pre -> $post [$verdict]"
+  done
+  # 关键项目未验收明确结果
+  local i key2 state
+  for i in "${!_EXEC_RESULT_STATES[@]}"; do
+    key2="${_EXEC_RESULT_KEYS[$i]}"; state="${_EXEC_RESULT_STATES[$i]}"
+    case "$key2" in
+      ssh-password-off|ssh-port|ufw)
+        case "$state" in
+          success_verified|already_ok) ;;
+          *) echo "  关键项目未验收：$key2 结果为 $(_exec_state_label "$state")，不算验收通过，需按下一步核对。" ;;
+        esac ;;
+    esac
+  done
+}
+
 # 一条龙：检测 -> 计划（五步摘要）-> 预检 -> 按计划执行 -> 验收交接。
 # 普通 apply 整体确认一次；optional 单独问；危险项逐个确认；
 # 失败按三分类决定继续问法，恢复未确认直接暂停后续危险项。
@@ -2072,6 +2284,10 @@ run_oneclick() {
   if ! exec_preflight; then
     echo "预检未通过：上面只是方案预览，没有执行任何修改。"
     return 1
+  fi
+  _exec_snapshot_pre
+  if declare -F baseline_save >/dev/null 2>&1; then
+    baseline_save pre >/dev/null 2>&1 || echo "警告：操作前基线保存失败，对比表仍用本次检测快照。"
   fi
   for i in "${!_EXEC_PLAN_KEYS[@]}"; do
     state="${_EXEC_PLAN_STATES[$i]}"; key="${_EXEC_PLAN_KEYS[$i]}"
@@ -2227,7 +2443,7 @@ _exec_handover_table() {
       apt_count=$(printf '%s\n' "$preview" | awk '$1=="Inst"{n++} END{print n+0}')
     fi
   fi
-  echo "验收交接表（十项逐项状态）："
+  if declare -F ui_section >/dev/null 2>&1; then ui_section "验收交接表（十项逐项状态）"; else echo "验收交接表（十项逐项状态）："; fi
   # 1 APT 待升级/待重启
   if [ "$apt_count" = "unknown" ]; then
     echo "  1. APT 待升级/待重启：[无法确认] 升级预览读不到；待重启标记 $(_d D_REBOOT_REQUIRED unknown)"
@@ -2324,7 +2540,9 @@ _exec_oneclick_finish() {
   echo ""
   _exec_handover_table
   echo ""
-  echo "---- 交接单 ----"
+  _exec_compare_table
+  echo ""
+  if declare -F ui_section >/dev/null 2>&1; then ui_section "---- 交接单 ----"; else echo "---- 交接单 ----"; fi
   echo "这次每一步的结果："
   for line in "${_EXEC_RESULTS[@]}"; do
     echo "  - $line"
@@ -2350,9 +2568,9 @@ _exec_oneclick_finish() {
     echo "结论：初始化基本完成，但有 ${needs_user} 项需要你处理（见下面下一步），"
     echo "处理完重跑一条龙即可，已完成的项不会重复做。"
   else
-    echo "结论：初始化全部完成（已合适、可选跳过、本机不适用的项都不算未完成）。"
+    if declare -F ui_success >/dev/null 2>&1; then ui_success "结论：初始化全部完成（已合适、可选跳过、本机不适用的项都不算未完成）。"; else echo "结论：初始化全部完成（已合适、可选跳过、本机不适用的项都不算未完成）。"; fi
   fi
-  echo "下一步推荐："
+  if declare -F ui_success >/dev/null 2>&1; then ui_success "下一步推荐："; else echo "下一步推荐："; fi
   _exec_next_steps
   dir=$(state_dir)
   echo "备份都在：$dir/backups（每次修改前的原文件，manifest.tsv 有清单）"
@@ -2363,12 +2581,12 @@ _exec_oneclick_finish() {
     echo "  警告：本次有 SSH 安全网未验证存在/取消未确认，先确认 SSH 登录与 timer 状态再关窗口；"
   fi
   echo "  每一步完成时也打印了单独的撤销方法，记录在 history.log 里。"
-  if baseline_save && [ -s "$dir/baseline.txt" ]; then
-    echo "基线已保存，以后对比状态变化有据可查。"
+  if baseline_save post && [ -s "$dir/baseline.txt" ]; then
+    echo "基线已保存（操作前 pre 与操作后 post 两份带时间戳和校验和），以后对比有据可查。"
   else
-    echo "警告：基线保存失败（$dir/baseline.txt 没写成），这次没有基线可对比；"
+    echo "警告：操作后基线保存失败（$dir/baseline.txt 没写成），这次没有 post 基线可对比；"
     echo "上面的交接单和 history.log 仍可查，修好状态目录权限后重跑一条龙即可补上。"
-    history_append "oneclick" "warn" "baseline_save 失败，未保存基线" || true
+    _exec_hist "oneclick" "warn" "baseline_save 失败，未保存基线"
   fi
-  history_append "oneclick" "finish" "一条龙结束：完成/已符合 ${n_ok} 项，跳过 ${n_skip} 项，需要你处理 ${needs_user} 项，无法判断 ${cannot_judge} 项" || true
+  _exec_hist "oneclick" "finish" "一条龙结束：完成/已符合 ${n_ok} 项，跳过 ${n_skip} 项，需要你处理 ${needs_user} 项，无法判断 ${cannot_judge} 项"
 }

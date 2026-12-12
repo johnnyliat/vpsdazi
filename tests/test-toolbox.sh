@@ -4,6 +4,7 @@
 # 工具箱测试：catalog 22 列 schema、五工具锁定表、tool_run 分发、
 # 适配器校验不符中止、非 tty 拒绝。独立可运行，不真跑五工具本身。
 set -u
+export VPSDAZI_TEST_MODE=1
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CATALOG="$ROOT/catalog/tools.tsv"
@@ -32,7 +33,7 @@ if awk -F'\t' '!/^#/ {if (seen[$1]++) exit 1}' "$CATALOG"; then
 else
   bad "工具 ID 唯一"
 fi
-if awk -F'\t' '!/^#/ && $16!="enabled" && $16!="reviewed" && $16!="reference" && $16!="disabled" {exit 1}' "$CATALOG"; then
+if awk -F'\t' '!/^#/ && $16!="enabled" && $16!="reviewed" && $16!="restricted" && $16!="reviewed-closed" && $16!="reference" && $16!="disabled" {exit 1}' "$CATALOG"; then
   ok "execution_status 全部合法"
 else
   bad "execution_status 全部合法"
@@ -71,11 +72,11 @@ done
 export VPSDAZI_HOME="$ROOT"
 export CATALOG_FILE="$CATALOG"
 
-for id in xui ipquality tcpquality nodequality tcpfit; do
+for id in xui ipquality tcpquality nodequality tcpfit netquality hardwarequality; do
   status=$(awk -F'\t' -v id="$id" '$1==id {print $16}' "$CATALOG")
   commit=$(tool_lock_field "$id" commit)
   sha=$(tool_lock_field "$id" sha256)
-  if [ "$status" = "reviewed" ]; then
+  if [ "$status" = "reviewed" ] || [ "$status" = "restricted" ]; then
     case "$commit" in
       *[!0-9a-f]*|'') bad "五工具锁定 commit：$id" ;;
       *) if [ "${#commit}" -eq 40 ]; then ok "五工具锁定 commit：$id"; else bad "五工具锁定 commit：$id"; fi ;;
@@ -87,9 +88,23 @@ for id in xui ipquality tcpquality nodequality tcpfit; do
   elif [ "$status" = "reference" ]; then
     ok "五工具如实降级 reference：$id"
   else
-    bad "五工具状态应为 reviewed 或 reference：$id（实际 $status）"
+    bad "工具状态应为 reviewed/restricted/reference：$id（实际 $status）"
   fi
 done
+# A1 断言：每个 reviewed/restricted 外部工具必须有锁定条目
+# （脚本类查 tool_lock_field；nexttrace/speedtest 二进制查 tool_run_binary 锁定表）
+for id in $(awk -F'\t' '!/^#/ && $15=="external" && ($16=="reviewed" || $16=="restricted"){print $1}' "$CATALOG"); do
+  case "$id" in
+    nexttrace|speedtest)
+      if [ -n "$(tool_lock_binary "$id" x86_64)" ] && [ -n "$(tool_lock_binary "$id" aarch64)" ]; then ok "锁定条目齐全：$id"; else bad "锁定条目缺失：$id"; fi ;;
+    *)
+      if [ -n "$(tool_lock_field "$id" commit)" ] && [ -n "$(tool_lock_field "$id" sha256)" ]; then
+        ok "锁定条目齐全：$id"
+      else bad "锁定条目缺失：$id"; fi ;;
+  esac
+done
+if [ "$(tool_lock_field netquality args)" = "-p -L -n" ]; then ok "netquality 受限参数 -p -L -n"; else bad "netquality 受限参数"; fi
+if [ "$(tool_lock_field hardwarequality args)" = "-F -p -n" ]; then ok "hardwarequality 受限参数 -F -p -n"; else bad "hardwarequality 受限参数"; fi
 # 参数依据断言：ipquality 隐私是 -p 不是 -I；tcpquality 默认不测速不上传
 if [ "$(tool_lock_field ipquality args)" = "-p" ]; then ok "ipquality 默认参数 -p 隐私模式"; else bad "ipquality 默认参数 -p 隐私模式"; fi
 case "$(tool_lock_field tcpquality args)" in
@@ -123,8 +138,8 @@ detect_collect() {
 out=$(tool_run docker </dev/null 2>&1); rc=$?
 if [ "$rc" -eq 2 ]; then ok "reference 返回 2"; else bad "reference 返回 2（实际 $rc）"; fi
 case "$out" in
-  *"计划接入，尚未开放执行"*) ok "reference 说明计划接入" ;;
-  *) bad "reference 说明计划接入" ;;
+  *"未审候选"*) ok "reference 说明未审候选" ;;
+  *) bad "reference 说明未审候选" ;;
 esac
 
 out=$(tool_run dd-reinstall </dev/null 2>&1); rc=$?
@@ -141,7 +156,7 @@ out=$(tool_run apt-base </dev/null 2>&1); rc=$?
 if [ "$rc" -eq 2 ]; then ok "写入类单项非 tty 把关拒绝"; else bad "写入类单项非 tty 把关拒绝（实际 $rc）"; fi
 VPSDAZI_SYSROOT="$(mktemp -d)"; export VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT
 out=$(tool_run apt-base </dev/null 2>&1); rc=$?
-unset VPSDAZI_TEST_MODE VPSDAZI_SYSROOT
+unset VPSDAZI_SYSROOT; export VPSDAZI_TEST_MODE=1
 if [ "$rc" -eq 0 ]; then ok "enabled 分发 step 返回 0"; else bad "enabled 分发 step 返回 0（实际 $rc）"; fi
 case "$out" in
   *"STEP apt-base"*) ok "apt-base 分发到 step_apt_base" ;;
@@ -310,7 +325,7 @@ BIN=(bash "$ROOT/bin/vpsdazi")
 out=$("${BIN[@]}" toolbox)
 for name in 服务器状态与磁盘 "IP 信息与解锁" 线路延迟与测速 整机跑分与测评 "SSH 与安全防护" \
             面板与应用管理 内存与网络调优 "域名 DNS 与证书" 备份恢复与迁移 \
-            "11 服务器状态与磁盘" "19 备份恢复与迁移" "20 候选库" "21 高风险专区" \
+            "11 服务器状态与磁盘" "19 备份恢复与迁移" "20 候选库" "21 高风险" \
             "22 搜索" "23 我的收藏" "24 最近使用" "我的常用"; do
   case "$out" in *"$name"*) ok "工具箱总览含：$name" ;; *) bad "工具箱总览含：$name" ;; esac
 done
@@ -328,7 +343,7 @@ out=$("${BIN[@]}" toolbox 13)
 case "$out" in *线路延迟与测速*) ok "toolbox 13 与菜单编号一致" ;; *) bad "toolbox 13 与菜单编号一致" ;; esac
 out=$("${BIN[@]}" toolbox candidates)
 case "$out" in *unlock-media*dd-reinstall*) ok "候选库含计划接入与高风险" ;; *) bad "候选库含计划接入与高风险" ;; esac
-case "$out" in *计划接入*高风险隔离*) ok "候选库状态标注齐全" ;; *) bad "候选库状态标注齐全" ;; esac
+case "$out" in *未审候选*高风险隔离*) ok "候选库状态标注齐全" ;; *) bad "候选库状态标注齐全" ;; esac
 out=$("${BIN[@]}" toolbox 20)
 case "$out" in *dd-reinstall*) bad "toolbox 20 只列计划接入" ;; *) ok "toolbox 20 只列计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 21)
@@ -348,7 +363,7 @@ done
 
 # 中文搜索保留状态标注
 out=$("${BIN[@]}" toolbox search 三网)
-case "$out" in *tcpquality*已审核可执行*) ok "搜索三网带状态标注" ;; *) bad "搜索三网带状态标注" ;; esac
+case "$out" in *tcpquality*完整审核可执行*) ok "搜索三网带状态标注" ;; *) bad "搜索三网带状态标注" ;; esac
 out=$("${BIN[@]}" toolbox search 硬盘满)
 case "$out" in *ncdu*) ok "搜索硬盘满命中 ncdu" ;; *) bad "搜索硬盘满命中 ncdu" ;; esac
 
@@ -390,7 +405,7 @@ unset VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR
 
 # ---------- 运行前能力检查（表驱动，禁止/危险确认路径） ----------
 # 每个可执行工具都有检查表行且恢复路径不是无法确认
-for id in $(awk -F'\t' '!/^#/ && ($16=="enabled" || $16=="reviewed"){print $1}' "$CATALOG"); do
+for id in $(awk -F'\t' '!/^#/ && ($16=="enabled" || $16=="reviewed" || $16=="restricted"){print $1}' "$CATALOG"); do
   row=$(tool_cap_table "$id")
   case "$row" in
     *"|无法确认") bad "能力检查表覆盖：$id" ;;
@@ -444,13 +459,13 @@ tool_is_tty() { return 0; }
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { echo "DANGER-CONFIRM:$1"; return 1; }
 out=$(tool_capability_check nodequality 2>&1); rc=$?
-if [ "$rc" -eq 2 ]; then ok "NodeQuality 危险确认拒绝则取消"; else bad "NodeQuality 危险确认拒绝则取消（实际 $rc）"; fi
-case "$out" in *"入口脚本锁定，但二次下载动态依赖未完整审核"*) ok "NodeQuality 降级标签文案" ;; *) bad "NodeQuality 降级标签文案" ;; esac
-case "$out" in *"单独危险确认"*) ok "NodeQuality 单独危险确认" ;; *) bad "NodeQuality 单独危险确认" ;; esac
+if [ "$rc" -eq 0 ]; then ok "NodeQuality 能力检查只提示不重复确认（危险确认在执行层）"; else bad "NodeQuality 能力检查（实际 $rc）"; fi
+case "$out" in *"二次下载动态代码未完整审核"*) ok "NodeQuality 降级标签文案" ;; *) bad "NodeQuality 降级标签文案" ;; esac
+if grep -q '不要在重要业务机上运行' "$ROOT/core/toolbox.sh"; then ok "NodeQuality 执行层单独危险确认文案"; else bad "NodeQuality 单独危险确认"; fi
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { return 0; }
 out=$(tool_capability_check nodequality 2>&1); rc=$?
-if [ "$rc" -eq 0 ]; then ok "NodeQuality 危险确认放行"; else bad "NodeQuality 危险确认放行（实际 $rc）"; fi
+if [ "$rc" -eq 0 ]; then ok "NodeQuality 能力检查放行到执行层确认"; else bad "NodeQuality 能力检查放行（实际 $rc）"; fi
 # 已有业务冲突警告走危险确认
 D_PROTECT_MODE="yes"
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
@@ -468,15 +483,15 @@ export VPSDAZI_FIXTURE_DIR="$ROOT/tests/fixtures/debian13-new"
 export VPSDAZI_STATE_DIR="$TMP/wizard-state"
 mkdir -p "$VPSDAZI_STATE_DIR"
 out=$("${BIN[@]}" toolbox)
-for needle in "25 新机验收" "26 网络排查" "27 3x-ui 安装后检查" "入口脚本锁定，但二次下载动态依赖未完整审核"; do
+for needle in "25 新机验收" "26 网络排查" "27 3x-ui 安装后检查" "二次下载动态代码未完整审核"; do
   case "$out" in *"$needle"*) ok "工具箱总览含：$needle" ;; *) bad "工具箱总览含：$needle" ;; esac
 done
 out=$("${BIN[@]}" toolbox nodequality)
-case "$out" in *"入口脚本锁定，但二次下载动态依赖未完整审核"*) ok "NodeQuality 短版卡降级标签" ;; *) bad "NodeQuality 短版卡降级标签" ;; esac
-case "$out" in *"已审核固定版本可执行"*) bad "NodeQuality 短版卡不称完整审核" ;; *) ok "NodeQuality 短版卡不称完整审核" ;; esac
+case "$out" in *"二次下载动态代码未完整审核"*) ok "NodeQuality 短版卡降级标签" ;; *) bad "NodeQuality 短版卡降级标签" ;; esac
+case "$out" in *"完整审核可执行"*) bad "NodeQuality 短版卡不称完整审核" ;; *) ok "NodeQuality 短版卡不称完整审核" ;; esac
 out=$("${BIN[@]}" toolbox detail nodequality)
-case "$out" in *"入口脚本锁定，但二次下载动态依赖未完整审核"*"单独危险确认"*) ok "NodeQuality 详细卡降级标签" ;; *) bad "NodeQuality 详细卡降级标签" ;; esac
-case "$out" in *"已审核固定版本可执行"*) bad "NodeQuality 详细卡不称完整审核" ;; *) ok "NodeQuality 详细卡不称完整审核" ;; esac
+case "$out" in *"二次下载动态代码未完整审核"*"单独危险确认"*) ok "NodeQuality 详细卡降级标签" ;; *) bad "NodeQuality 详细卡降级标签" ;; esac
+case "$out" in *"完整审核可执行"*) bad "NodeQuality 详细卡不称完整审核" ;; *) ok "NodeQuality 详细卡不称完整审核" ;; esac
 
 # 向导逐步跳过（管道回车跳过每步，不执行工具）
 out=$(printf '\n\n\n\n' | "${BIN[@]}" wizard new)

@@ -72,6 +72,7 @@ make_fake apt-get <<'EOF'
 #!/bin/sh
 echo "apt-get $*" >> "$FAKE_LOG"
 [ -f "$FAKE_STATE/fail-apt-get" ] && exit 1
+while [ "$1" = "-o" ]; do shift 2; done
 case "$1" in
   update) [ -f "$FAKE_STATE/fail-apt-update" ] && exit 1 ;;
   -s)
@@ -535,7 +536,7 @@ reset_case
 D_PKG_MISSING="curl,wget"
 out=$(step_apt_base 2>&1); rc=$?
 assert_eq "0" "$rc" "apt 步安装缺失包成功"
-assert_file_contains "$FAKE_LOG" "apt-get install -y curl wget" "apt 只装缺失的包"
+assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 install -y curl wget" "apt 只装缺失的包"
 reset_case
 D_PKG_MISSING="curl"
 touch "$FAKE_STATE/fail-apt-update"
@@ -786,7 +787,7 @@ reset_case
 rm -f "$FAKEBIN/ufw"
 out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
 assert_eq "0" "$rc" "UFW 未装时先安装再启用"
-assert_file_contains "$FAKE_LOG" "apt-get install -y ufw" "UFW 缺失时 apt 安装"
+assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 install -y ufw" "UFW 缺失时 apt 安装"
 reset_case
 out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "2" "$rc" "UFW 危险确认回车取消"
@@ -830,7 +831,7 @@ out=$(
   PATH="$IDBIN:$PATH"
   export PATH
   # 普通项回车 / 公钥回车跳过 / 关密码 n / 改端口回车不改 / UFW y / Fail2ban y
-  printf '\n\nn\n\ny\ny\n' | run_oneclick 2>&1
+  printf '\n\nn\n\ny\nverified\ny\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "一条龙全流程成功"
 assert_contains "$out" "测试模式" "一条龙打印测试模式横幅"
@@ -872,7 +873,7 @@ assert_eq "0" "$rc" "APT 升级确认后成功"
 assert_contains "$out" "2 个已有软件包可以升级" "APT 升级预览数量"
 assert_contains "$out" "openssl" "APT 升级预览清单摘要"
 assert_file_contains "$FAKE_LOG" "apt-get -s upgrade" "APT 升级先模拟预览"
-assert_file_contains "$FAKE_LOG" "apt-get upgrade -y" "APT 升级用 apt-get upgrade"
+assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 upgrade -y" "APT 升级用 apt-get upgrade"
 if grep -q "dist-upgrade\|full-upgrade" "$FAKE_LOG"; then not_ok "APT 升级不用 dist-upgrade"; else ok "APT 升级不用 dist-upgrade"; fi
 assert_contains "$out" "没有检测到「待重启」" "APT 升级后提示待重启状态（无）"
 reset_case
@@ -886,7 +887,7 @@ reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 out=$(printf '\n' | step_apt_upgrade 2>&1); rc=$?
 assert_eq "2" "$rc" "APT 升级回车取消"
-if grep -q "apt-get upgrade -y" "$FAKE_LOG"; then not_ok "APT 升级取消不执行"; else ok "APT 升级取消不执行"; fi
+if grep -q "apt-get -o DPkg::Lock::Timeout=60 upgrade -y" "$FAKE_LOG"; then not_ok "APT 升级取消不执行"; else ok "APT 升级取消不执行"; fi
 reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 D_PROTECT_MODE=yes
@@ -1021,8 +1022,8 @@ mkdir -p "$WORK/fakehome/.local/lib/vpsdazi/current/bin"
 printf '#!/bin/sh\nexit 0\n' > "$WORK/fakehome/.local/lib/vpsdazi/current/bin/vpsdazi"
 chmod +x "$WORK/fakehome/.local/lib/vpsdazi/current/bin/vpsdazi"
 out=$(HOME="$WORK/fakehome" VPSDAZI_HOME="$WORK/fakehome/.local/lib/vpsdazi/current" _exec_sudo_hint 2>&1)
-assert_contains "$out" "sudo $WORK/fakehome/.local/lib/vpsdazi/current/bin/vpsdazi check" "sudo 提示给完整路径可复制命令"
-assert_contains "$out" "普通用户自己就能改" "sudo 提示警告家目录代码风险"
+assert_contains "$out" "不要 sudo 家目录" "sudo 提示拒绝家目录代码"
+assert_contains "$out" "普通用户可改" "sudo 提示警告家目录代码风险"
 assert_contains "$out" "install.sh | sudo bash" "sudo 提示推荐系统级安装一行命令"
 case "$out" in *"sudo vpsdazi check"*) not_ok "sudo 提示不只给裸 sudo vpsdazi" ;; *) ok "sudo 提示不只给裸 sudo vpsdazi" ;; esac
 
@@ -1068,11 +1069,21 @@ out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
 assert_contains "$out" "验证不存在" "SSH timer 验证失败明说无安全网"
 assert_contains "$out" "手动恢复命令" "SSH timer 验证失败给手动恢复"
 reset_case
-D_FW=ufw-active; D_SSH_SOCKET=yes
+D_FW=ufw-active; D_SSH_SOCKET=no
 out=$(printf '2222\ny\n\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "0" "$rc" "改端口保留安全网成功"
 assert_file_contains "$FAKE_LOG" "ufw delete allow 2222/tcp" "超时恢复范围含防火墙撤销"
+# socket 激活时限时恢复范围含 try-restart（改端口本身在 socket 模式已拦截，
+# 这里直接验 timed restore 构造）
+reset_case
+D_SSH_SOCKET=yes
+out=$(printf 'verified\n' | _exec_ssh_timed_restore "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" none ssh-port "ufw delete allow 2222/tcp" 2>&1)
 assert_file_contains "$FAKE_LOG" "try-restart ssh.socket" "超时恢复范围含 socket 激活状态"
+reset_case
+D_FW=ufw-active; D_SSH_SOCKET=yes
+out=$(printf '2222\n' | step_ssh_port 2>&1); rc=$?
+assert_eq "2" "$rc" "ssh.socket 改端口明确不支持"
+assert_contains "$out" "ssh.socket" "ssh.socket 不支持说明"
 
 reset_case
 out=$(

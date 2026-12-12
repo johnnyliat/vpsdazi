@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# VPS 搭子 vpsdazi 1.2.1 一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 1.3.0 公共预览一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
-# 好处：小白不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
+# 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
 #       更新敲 vpsdazi update（或重跑这一行），日常使用不用重跑安装命令。
 # 代价：需要联网下载；会写入安装目录（root 装到 /usr/local，普通用户装到 ~/.local）。
 #       只装搭子本身，不改服务器配置；旧版本保留，可用 --rollback 切回。
@@ -17,13 +17,13 @@
 #     传输篡改和内容与发布版本不一致。
 #   - 这不能防仓库账号本身被盗：如果攻击者能改仓库，也能改 install.sh 里
 #     的 commit 号和 MANIFEST。真正的签名验证（如 minisign/GPG）是后续项，
-#     1.2.1 尚未提供，不要把校验和当成签名。
+#     1.3.0 尚未提供，不要把校验和当成签名。
 #   - install.sh 自身不在 MANIFEST 内（避免自引用：填入清单会改变自身哈希）。
 #     它的可信度来自用户获取它的那条通道（HTTPS 到 GitHub 官方域名）。
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="1.2.1"
+VPSDAZI_RELEASE_VERSION="1.3.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
 VPSDAZI_PIN_COMMIT="9ea9dd8c3ae2ab188ccc6fa7850106c9e0badf4e"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
@@ -202,7 +202,7 @@ while IFS=' ' read -r rel hash extra; do
   case "$rel" in
     ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
     __MANIFEST__)
-      die "校验清单（MANIFEST）仍是占位符，尚未填入，停止安装，没有改动现有安装。正式版发布前须用 scripts/gen-manifest.sh 生成并填入。" ;;
+      die "校验清单（MANIFEST）仍是占位符，尚未填入，停止安装，没有改动现有安装。发布前须用 scripts/gen-manifest.sh 生成并填入。" ;;
   esac
   if [ -n "${extra:-}" ] || [ -z "${hash:-}" ]; then
     die "校验清单（MANIFEST）有一行格式不对：$rel，停止安装，没有改动现有安装。"
@@ -223,7 +223,7 @@ done <<EOF
 $MANIFEST_TEXT
 EOF
 if [ "$manifest_count" -eq 0 ]; then
-  die "校验清单（MANIFEST）为空，尚未填入，停止安装，没有改动现有安装。正式版发布前须用 scripts/gen-manifest.sh 生成并填入。"
+  die "校验清单（MANIFEST）为空，尚未填入，停止安装，没有改动现有安装。发布前须用 scripts/gen-manifest.sh 生成并填入。"
 fi
 
 pin_is_valid=0
@@ -252,7 +252,7 @@ echo "提示：已忽略 VPSDAZI_TARBALL_URL（非测试模式不接受环境变
 fi
 fi
 if [ -z "$USE_SOURCE_DIR" ] && [ -z "$USE_TARBALL_URL" ] && [ "$pin_is_valid" -eq 0 ]; then
-die "固定提交号尚未填入（VPSDAZI_PIN_COMMIT 仍是占位或格式不对），停止安装，没有改动现有安装。正式版发布前须填入发布 commit 的完整 40 位 SHA。"
+die "固定提交号尚未填入（VPSDAZI_PIN_COMMIT 仍是占位或格式不对），停止安装，没有改动现有安装。发布前须填入发布 commit 的完整 40 位 SHA。"
 fi
 
 # ---- 现有安装状态（只读探测，失败不继续） ----
@@ -388,7 +388,7 @@ EOF
 
 # 复制清单覆盖范围到版本目录下的临时 staging 再验：staging 与
 # current 完全隔离，校验失败只删 staging，旧版不受影响；
-# 验过才进入正式版本目录并切换。来源目录里的 tests/ 等未登记
+# 验过才进入版本目录并切换。来源目录里的 tests/ 等未登记
 # 内容不会被复制进来。
 mkdir -p "$LIB_DIR/versions" "$BIN_DIR"
 STAGING="$LIB_DIR/versions/.tmp-$VPSDAZI_RELEASE_VERSION.$$"
@@ -454,7 +454,7 @@ print_path_hints() {
       ;;
   esac
   if [ "$BIN_DIR" != "/usr/local/bin" ]; then
-    echo "需要管理员权限时敲：sudo $BIN_LINK"
+    echo "需要管理员权限时：用 root 重跑一行安装装到 /usr/local 后敲 sudo vpsdazi（不要 sudo 家目录脚本）。"
   fi
 }
 

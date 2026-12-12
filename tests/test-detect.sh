@@ -6,6 +6,7 @@
 # detect 在真机上探 docker/nginx/x-ui 是正确行为，错的是测试隔离。
 # 运行：bash tests/test-detect.sh；打印通过/失败数，失败退出码非 0。
 set -u
+export VPSDAZI_TEST_MODE=1
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck source=core/detect.sh disable=SC1091
 . core/detect.sh

@@ -2,7 +2,7 @@
 
 论坛发现、上游核实、实机测试决定能否一键执行。星数只记进选型记录，不当安全评级。
 
-一个问题优先推荐一个工具；功能明显不同的可以并存，例如 TcpQuality 看三网回程、MTR 看指定目标延迟丢包。重复功能的候选和淘汰理由留在这里，不给小白一排执行按钮。
+一个问题优先推荐一个工具；功能明显不同的可以并存，例如 TcpQuality 看三网回程、MTR 看指定目标延迟丢包。重复功能的候选和淘汰理由留在这里，不给用户一排执行按钮。
 
 每个工具一张说明卡，字段必须齐全：做什么、好处、坏处和代价、适合、不适合、影响（改系统/联网/上传/流量/重启）、结果不能说明什么、来源、执行状态、风险、审核日期。拿不准的说法不写，写无法确认。
 
@@ -13,20 +13,23 @@
 - `grade`（A/B/C）是选型记录：当初为什么收录、优先到什么程度。它不出现在说明卡上，不作「已审核」宣传。过去 B 级容易被读成「已审核可执行」，这是误导，已改。
 - `type` 是来源类型：`internal` 内置（搭子自己的步骤、只读检查、发行版软件包工具），`external` 第三方脚本。
 - `execution_status` 是能不能通过搭子执行，说明卡以它为准：
-  - `enabled` 内置可执行：内置单项步骤、只读检查，以及 htop、ncdu、mtr、iperf3、rsync、vnstat 等发行版包工具（缺包时确认后安装再运行）。
-  - `reviewed` 已审核固定版本可执行：第三方工具锁定审核过的 commit，下载后校验校验和，对不上中止；执行前说明影响并确认。
-  - `reference` 计划接入，尚未开放执行：只能看说明卡。收录不等于已审核。
-  - `disabled` 高风险隔离，不提供执行：DD 重装、换内核。
+  - `enabled` 内置能力可执行（21 个）：内置单项步骤、只读检查，以及 htop、ncdu、mtr、iperf3、rsync、vnstat 等发行版包工具。
+  - `reviewed` 第三方完整审核可执行（6 个）：锁定 commit/资产，下载校验，对不上中止。
+  - `restricted` 第三方受限可执行（3 个，NodeQuality/NetQuality/HardwareQuality）：入口锁定，二次下载动态代码未完整审核，受限参数+单独危险确认。
+  - `reviewed-closed` 已审未开放（1 个，流媒体解锁）：审核后决定不开放。
+  - `reference` 未审候选（9 个）：只能看说明卡。收录不等于已审核。
+  - `disabled` 高风险隔离（2 个）：DD 重装、换内核。
+  合计目录 42 条，可执行 30（内置 21 + 第三方 9）。
 - `risk` 标风险等级，`reviewed` 标审核日期。没审核的写未审核，不编日期；拿不到真实锁定值（commit 与校验和）的工具降为 `reference`，绝不编造 hash。
 
 ## 我的常用五工具（锁定执行）
 
-固定在工具箱「我的常用」，顺序固定 `1` xui、`2` ipquality、`3` tcpquality、`4` nodequality、`5` tcpfit，不被 stars 或 priority 调位；均为 `external` + `reviewed`（nodequality 为降级标签，见下；锁定信息以程序内记录为准，审核日期见说明卡）：
+固定在工具箱「我的常用」，顺序固定 `1` xui、`2` ipquality、`3` tcpquality、`4` nodequality、`5` tcpfit，不被 stars 或 priority 调位；xui/ipquality/tcpquality/tcpfit 为 `reviewed`，nodequality 为 `restricted` 受限（见下；锁定信息以程序内记录为准，审核日期见说明卡）：
 
 - xui（3x-ui 管理，风险中）：已安装时做状态检查和数据库备份并给安全提醒；未安装时危险确认后跑锁定版本的官方安装脚本。面板是管理入口，安装后必须改默认凭据、限制来源。
 - ipquality（IP 信誉，风险低）：默认隐私模式运行，只查 IP 信息与信誉，结果不能证明 IP「干净」到什么程度，解读看说明卡。
 - tcpquality（三网回程，风险中）：默认仅查线路不测速；测速耗流量，单独确认。单次结果不能代表全天线路。
-- nodequality（综合测评，风险中）：入口脚本锁定，但二次下载动态依赖未完整审核，不称完整审核；整机测评耗流量和时间，结果上传生成在线报告，运行前单独危险确认。说明卡与运行页都按这个降级标签写，不与完整锁定审核的工具混称。
+- nodequality（综合测评，风险中，受限）：入口锁定，二次下载动态代码未完整审核（含 main 分支代码），不称完整审核；整机测评耗流量和时间，结果上传生成在线报告，运行前单独危险确认。说明卡与运行页都按这个降级标签写，不与完整锁定审核的工具混称。
 - tcpfit（进阶调优，风险高）：会改网络参数，危险确认；不和内置 BBR 叠加乱调，有明确瓶颈再用。
 
 上游有新版本时不自动跟进：先复核、更新锁定值和审核日期，再开放新版本。复核不过或上游不可达，降为计划接入。
@@ -37,9 +40,9 @@
 
 - 常用 `1-5`：ipquality、tcpquality、nodequality、xui、tcpfit。
 - `11` 服务器状态与磁盘：概览、htop、ncdu、失败服务、端口监听、基础包、软件源诊断、时区、日志限额。
-- `12` IP 信息与解锁：IP 信誉、流媒体解锁（计划接入）。
-- `13` 线路延迟与测速：三网回程、MTR、iperf3、vnstat，NextTrace/Speedtest 计划接入。
-- `14` 整机跑分与测评：NodeQuality（降级标签见上），YABS/ecs 计划接入。
+- `12` IP 信息与解锁：IP 信誉；流媒体解锁已审未开放。
+- `13` 线路延迟与测速：TcpQuality、NetQuality（受限）、NextTrace、Speedtest、MTR、iperf3、vnstat。
+- `14` 整机跑分与测评：NodeQuality/HardwareQuality（受限），YABS/ecs 未审候选。
 - `15` SSH 与安全防护：SSH 公钥、防火墙检查、Fail2ban。
 - `16` 面板与应用管理：3x-ui 管理中心（只收这一条面板线，含安装、状态、安全、备份、恢复、更新检查）；Docker/Caddy/哪吒计划接入。
 - `17` 内存与网络调优：Swap/ZRAM、BBR、tcpfit；WARP 计划接入，不默认、不当加速开关。
@@ -57,7 +60,7 @@
 - NodeScripts（nodescripts.net）：集中整理并标需要 Root 和风险等级、给来源。学风险标注和来源展示；页面全量清单无法确认的，不编。
 - bandwh VPS 脚本大全（bandwh.com/tools/vps）：分类对照全，风险提示写在前面，例如 DD 会格式化、测速耗流量。学对照和淘汰理由。
 - spiritLHLS/one-click-installation-script：修复类单项入口思路好。但作者警告多处勿在生产用、网络修复可能重装，所以只改造成内置只读诊断，不代执行。
-- MeowVPS（meowvps.com/blog/script）：给小白的测试方法论，结果怎么看、晚高峰复测、没数据不等于藏路由、没经验别乱调 TCP。学结果解读和误诊防范，写进说明卡。
+- MeowVPS（meowvps.com/blog/script）：面向新手的测试方法论，结果怎么看、晚高峰复测、没数据不等于藏路由、没经验别乱调 TCP。学结果解读和误诊防范，写进说明卡。
 
 ## 去重抉择
 
@@ -79,9 +82,9 @@
 
 逐项来源核对见 [tool-source-audit.md](tool-source-audit.md)：NodeSeek 四帖（528874、183694、788832、724033 曼波保姆级初始化 v2）、meowvps.com/blog/script、github sky22333 issue18、nodescripts.net、bandwh.com/tools/vps、spiritLHLS/one-click-installation-script、BeacherZ/vps99.sh、BeacherZ/key.sh、kejilion/sh，每条记用途、与现有重复、选型决定（正式目录/候选库/不收录）、不收录原因、审核日期与核实状态。
 
-与 catalog 现状对齐（2026-12-12）：`catalog/tools.tsv` 共 39 条 = 25 可执行（20 内置 `enabled` + 5 已审核外部 `reviewed`，正式目录）+ 12 候选（`reference`，候选库，未审核）+ 2 高风险隔离（`disabled`，DD 重装与换内核，只留说明不提供执行，按不收录计）。不收录项只留台账选型记录，理由包括高风险隔离、游戏/云厂商专属、重复选优、未审核、默认密码、上游已归档、与安全定位冲突。
+与 catalog 现状对齐（1.3.0）：`catalog/tools.tsv` 共 42 条 = 内置 21 + 第三方完整审核 6 + 第三方受限 3（可执行合计 30）+ 已审未开放 1 + 未审候选 9 + 高风险隔离 2。不收录项只留台账选型记录，理由包括高风险隔离、游戏/云厂商专属、重复选优、未审核、默认密码、上游已归档、与安全定位冲突。
 
-注意：台账条目依据本地草稿与审查包整理，来源原文未逐项核实的已在台账标「未核实」，不宣布任何来源已收齐；流媒体解锁首选（草稿 check.unlock.media 与 catalog 现有上游 lmc999）待对齐，见台账「未核实与待对齐项」。
+注意：台账按 11 来源整理，逐项核实状态见台账；未核实原文的如实标注，不宣布任何来源已收齐。
 
 ## 推荐排序机制
 

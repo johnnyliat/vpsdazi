@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 1.2.1 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 1.3.0 公共预览：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 常用VPS工具箱五工具锁定版本可执行，其余说明卡；VPS故障排查；操作记录与恢复。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
 
-VPSDAZI_VERSION="1.2.1"
+VPSDAZI_VERSION="1.3.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -29,6 +29,35 @@ else
 fi
 export VPSDAZI_HOME VPSDAZI_VERSION
 
+# A5：root 不运行非 root 属主/他人可写的代码（sudo ~/.local/bin/vpsdazi
+# 等于让普通用户可改的脚本以 root 执行）。TEST_MODE 隔离测试除外。
+# --help/--version 只读展示不拦截。
+case "${1:-}" in
+  --help|-h|help|--version|-V|version) ;;
+  *)
+    if [ "$(id -u 2>/dev/null || echo 1000)" = "0" ] && [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then
+      _owner=$(stat -c %u "$VPSDAZI_HOME" 2>/dev/null || echo unknown)
+      _perm=$(stat -c %a "$VPSDAZI_HOME" 2>/dev/null || echo unknown)
+      _grp=$(stat -c %g "$VPSDAZI_HOME" 2>/dev/null || echo unknown)
+      _bad=""
+      [ "$_owner" != "0" ] && _bad="属主不是 root（uid=$_owner）"
+      case "$_perm" in
+        *[2367]) _bad="${_bad:+$_bad；}其他人可写（权限 $_perm）" ;;
+      esac
+      case "$_perm" in
+        ?[2367]?)
+          [ "$_grp" != "0" ] && _bad="${_bad:+$_bad；}非 root 组可写（权限 $_perm）" ;;
+      esac
+      if [ -n "$_bad" ]; then
+        echo "拒绝以 root 运行：程序目录 $VPSDAZI_HOME $_bad。" >&2
+        echo "不要 sudo 家目录里的脚本。用 root 重跑一行安装装到 /usr/local，再敲 sudo vpsdazi；" >&2
+        echo "或不用 sudo、直接敲 vpsdazi 以普通用户查看。" >&2
+        exit 2
+      fi
+    fi
+    ;;
+esac
+
 # shellcheck source=core/detect.sh
 . "$VPSDAZI_HOME/core/detect.sh"
 # shellcheck source=core/state.sh
@@ -48,7 +77,7 @@ usage() {
   cat <<'EOF'
 VPS 搭子 · vpsdazi
 给 Debian / Ubuntu 用户的新机配置与日常维护工具。
-目标：小白跟着走，就能把机器配到老手认可的状态，还能看懂结果。
+目标：第一次用也能跟着走，把机器配到老手认可的状态，还能看懂结果。
 
 用法：
   vpsdazi              日常启动：打开中文菜单（进入菜单不会修改系统；不用重跑安装命令）
@@ -76,7 +105,7 @@ VPS 搭子 · vpsdazi
   vpsdazi --version    显示版本
 
 执行修改需要 root 和交互终端；危险操作（SSH、防火墙等）单独确认，默认不选。
-Debian 12/13 正式支持一条龙执行；Ubuntu 先体检、方案和工具箱，写入待真机实测。
+Debian 12/13 支持一条龙执行；Ubuntu 先体检、方案和工具箱，写入待真机实测。
 EOF
 }
 
@@ -91,7 +120,7 @@ menu_tool_card() {
   fi
   ui_tool_card "$id"
   while true; do
-    if [ "$status" = "enabled" ] || [ "$status" = "reviewed" ]; then
+    if [ "$status" = "enabled" ] || [ "$status" = "reviewed" ] || [ "$status" = "restricted" ]; then
       printf "1 开始　2 详细说明　0 返回："
     else
       printf "2 详细说明　0 返回（这个工具不能通过搭子执行）："
@@ -99,7 +128,7 @@ menu_tool_card() {
     if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
       1)
-        if [ "$status" = "enabled" ] || [ "$status" = "reviewed" ]; then
+        if [ "$status" = "enabled" ] || [ "$status" = "reviewed" ] || [ "$status" = "restricted" ]; then
           tool_run "$id" || true
           return 0
         fi
@@ -168,7 +197,7 @@ menu_toolbox_home() {
   ui_menu_item 1 "安装/管理 3x-ui（xui）"
   ui_menu_item 2 "查 IP 信誉（ipquality）"
   ui_menu_item 3 "测三网线路（tcpquality）"
-  ui_menu_item 4 "综合测评（nodequality，入口锁定、二次下载未完整审核）"
+  ui_menu_item 4 "综合测评（nodequality，受限·动态未审）"
   ui_menu_item 5 "进阶调优（tcpfit，改网络参数，慎用）"
   echo ""
   ui_section "按用途找"
@@ -177,12 +206,11 @@ menu_toolbox_home() {
     ui_menu_item $((10 + 10#$cat)) "$(ui_category_name "$cat")" "$(ui_category_short "$cat")"
   done
   echo ""
-  echo "  20 候选库（计划接入，只看说明）  21 高风险专区（隔离，只看说明）"
-  echo "  22 搜索工具                      23 我的收藏    24 最近使用"
+  ui_section "按任务检查"
+  echo "  25 新机验收  26 网络排查  27 3x-ui 安装后检查"
   echo ""
-  ui_section "任务向导（逐步确认、可跳过）"
-  echo "  25 新机验收    26 网络排查    27 3x-ui 安装后检查"
-  echo "  0 返回"
+  echo "  20 候选库  21 高风险  22 搜索  23 收藏  24 最近  0 返回"
+  echo "场景直达：刚买查IP选 2 · 晚上卡选 3 · 机器异常回首页选 3 排查"
   echo "也可直接输入工具ID看说明卡，run <ID> 运行工具。"
 }
 
@@ -194,7 +222,7 @@ menu_toolbox() {
     if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
       0|"") return 0 ;;
-      1) tool_run xui || true ;;
+      1) tool_run xui || true; ui_pause ;;
       2) menu_tool_card ipquality ;;
       3) menu_tool_card tcpquality ;;
       4) menu_tool_card nodequality ;;
@@ -209,9 +237,9 @@ menu_toolbox() {
         ;;
       23) menu_toolbox_pick saved fav ;;
       24) menu_toolbox_pick saved recent ;;
-      25) tool_wizard new || true ;;
-      26) tool_wizard network || true ;;
-      27) tool_wizard xui || true ;;
+      25) tool_wizard new || true; ui_pause ;;
+      26) tool_wizard network || true; ui_pause ;;
+      27) tool_wizard xui || true; ui_pause ;;
       run\ *) tool_run "${input#run }" || true ;;
       ports) ui_ports ;;
       *)
@@ -238,8 +266,8 @@ menu_diagnose() {
     if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
       0|"") return 0 ;;
-      1) diagnose slow ;; 2) diagnose disk ;; 3) diagnose panel ;; 4) diagnose line ;;
-      5) diagnose ssh ;; 6) diagnose ipv6 ;; 7) diagnose reboot ;; 8) diagnose oom ;;
+      1) diagnose slow; ui_pause ;; 2) diagnose disk; ui_pause ;; 3) diagnose panel; ui_pause ;; 4) diagnose line; ui_pause ;;
+      5) diagnose ssh; ui_pause ;; 6) diagnose ipv6; ui_pause ;; 7) diagnose reboot; ui_pause ;; 8) diagnose oom; ui_pause ;;
       *) echo "没看懂「$input」，输入 1-8 选择，0 返回。" ;;
     esac
     echo "继续输入数字，0 返回。"
@@ -256,10 +284,10 @@ menu_main() {
     printf "请选择 [0-4，h 详细说明，r 重新检查]："
     if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
-      1) run_oneclick ;;
-      2) menu_toolbox ;;
+      1) run_oneclick; VPSDAZI_HOME_RECHECK=1 ;;
+      2) menu_toolbox; VPSDAZI_HOME_RECHECK=1 ;;
       3) menu_diagnose ;;
-      4) ui_history_menu ;;
+      4) ui_history_menu; VPSDAZI_HOME_RECHECK=1 ;;
       h|H) ui_home_detail ;;
       r|R) VPSDAZI_HOME_RECHECK=1 ;;
       0) echo "再见。"; return 0 ;;
@@ -280,7 +308,7 @@ cmd_update() {
     return 1
   fi
   command -v curl >/dev/null 2>&1 || { echo "缺少 curl，无法检查更新。"; return 1; }
-  local tmp newver
+  local tmp newver pin
   tmp=$(mktemp -d) || return 1
   echo "正在检查新版本（只下载安装器看版本号，不改系统）……"
   if ! curl -fsSL --max-time 30 "https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh" -o "$tmp/install.sh"; then
@@ -294,14 +322,16 @@ cmd_update() {
     rm -rf "$tmp"
     return 1
   fi
-  echo "当前版本：$VPSDAZI_VERSION；最新正式版：$newver。"
+  pin=$(sed -n 's/^VPSDAZI_PIN_COMMIT="\(.*\)"/\1/p' "$tmp/install.sh" | head -n1)
+  echo "当前版本：$VPSDAZI_VERSION；目标版本：$newver（公共预览）。"
+  echo "目标固定 commit：${pin:-无法确认}（安装器将下载该 commit 并逐文件校验；清单在安装器内，防不了仓库账号被盗，无签名）。"
   if [ "$newver" = "$VPSDAZI_VERSION" ]; then
-    echo "已经是最新正式版，不用更新。"
+    echo "已经是目标版本，不用更新。"
     rm -rf "$tmp"
     return 0
   fi
   echo "更新会下载固定版本并逐文件校验和验证，装到新版本目录后切换，旧版本保留可回退（install.sh --rollback）。"
-  if confirm_yes "现在更新到 $newver 吗？"; then
+  if confirm_yes "确认目标 commit ${pin:-无法确认} 无误，现在更新到 $newver 吗？"; then
     bash "$tmp/install.sh" --no-run
     local rc=$?
     rm -rf "$tmp"

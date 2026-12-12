@@ -1,13 +1,14 @@
 # shellcheck shell=bash
 # 本地状态：收藏、最近使用、变更记录、备份、基线。
-# 只写状态目录，绝不写系统配置。可用 VPSDAZI_STATE_DIR 指定（测试时用临时目录）。
+# 只写状态目录，绝不写系统配置。VPSDAZI_STATE_DIR 仅 VPSDAZI_TEST_MODE=1 时生效
+# （测试临时目录）；生产忽略该变量，防把状态/备份引到任意路径。
 # 所有写入都加锁（flock 优先，无 flock 用 mkdir 锁），文件更新走临时文件+mv 原子替换。
 
 # 状态目录位置：环境变量优先；root 无覆盖用 /var/lib/vpsdazi；
 # 普通用户用 XDG_STATE_HOME/vpsdazi 或 ~/.local/state/vpsdazi。
 # 这里只算路径不建目录，真正写入前由 state_ensure_dir 建好并设 700。
 state_dir() {
-  if [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
     echo "$VPSDAZI_STATE_DIR"
   elif [ "$(id -u 2>/dev/null || echo 1000)" = "0" ]; then
     echo "/var/lib/vpsdazi"
@@ -215,14 +216,18 @@ backup_file() {
   echo "$dest"
 }
 
-# 把当前检测结果的关键字段存成基线，方便以后对比「当时是什么样」。
+# 把当前检测结果的关键字段存成基线。$1=pre|post（默认 post）：
+# 存 baseline-<label>-<时间戳>.txt + 同名 .sha256 校验和，并更新
+# baseline.txt 为最近一份（兼容旧读取）。保存后复算校验和验证。
 # 调用方要先跑过 detect_collect；没检测到的字段写 unknown，不编造。
 baseline_save() {
-  local dir tmp key
+  local label="${1:-post}" dir tmp key ts dest sha
+  case "$label" in pre|post) ;; *) label="post" ;; esac
   dir=$(state_ensure_dir) || return 1
   tmp=$(mktemp "$dir/.baseline.XXXXXX") || return 1
   {
     printf 'saved_at=%s\n' "$(_state_now)"
+    printf 'label=%s\n' "$label"
     for key in D_OS_ID D_OS_VERSION D_OS_PRETTY D_ARCH D_KERNEL D_VIRT \
       D_CPU D_MEM_MB D_DISK_TOTAL D_DISK_USED_PCT D_SWAP_MB D_ZRAM \
       D_SSH_PORTS D_SSH_PORTS_CONFIDENCE D_SSH_PASSWORD D_SSH_PUBKEY \
@@ -232,14 +237,27 @@ baseline_save() {
     done
   } > "$tmp"
   chmod 600 "$tmp" 2>/dev/null
+  ts=$(date '+%Y%m%d-%H%M%S')
+  dest="$dir/baseline-${label}-${ts}.txt"
+  [ -e "$dest" ] && dest="$dir/baseline-${label}-${ts}-$$.txt"
   _state_lock || { rm -f "$tmp"; return 1; }
-  if ! mv "$tmp" "$dir/baseline.txt"; then
-    rm -f "$tmp"
-    _state_unlock
-    return 1
+  if ! mv "$tmp" "$dest"; then
+    rm -f "$tmp"; _state_unlock; return 1
   fi
+  sha=$(_state_sha256 "$dest")
+  if [ "$sha" = "none" ] || ! printf '%s  %s\n' "$sha" "$(basename "$dest")" > "$dest.sha256"; then
+    _state_unlock; return 1
+  fi
+  chmod 600 "$dest.sha256" 2>/dev/null
+  if [ "$(_state_sha256 "$dest")" != "$sha" ]; then
+    _state_unlock; return 1
+  fi
+  if ! cp "$dest" "$dir/.baseline-latest.$$" || ! mv "$dir/.baseline-latest.$$" "$dir/baseline.txt"; then
+    rm -f "$dir/.baseline-latest.$$"; _state_unlock; return 1
+  fi
+  chmod 600 "$dir/baseline.txt" 2>/dev/null
   _state_unlock
-  echo "基线已保存：$dir/baseline.txt"
+  echo "基线已保存（$label）：$dest（sha256 $sha）"
 }
 
 baseline_show() {

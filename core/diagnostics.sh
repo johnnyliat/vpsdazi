@@ -4,10 +4,21 @@
 # 线索不等于根因：证据不足明说无法确认，不下过度确定的结论。
 
 diag_print() {
-  echo "发现的线索：$1"
+  if declare -F ui_section >/dev/null 2>&1; then ui_section "发现的线索：$1"; else echo "发现的线索：$1"; fi
   echo "可能原因：$2"
-  echo "要不要管：$3"
-  echo "下一步：$4"
+  if declare -F ui_notice >/dev/null 2>&1; then ui_notice "要不要管：$3"; else echo "要不要管：$3"; fi
+  if declare -F ui_success >/dev/null 2>&1; then ui_success "下一步：$4"; else echo "下一步：$4"; fi
+}
+# 排查结尾直达推荐工具：交互终端确认后打开说明卡/工具，非交互只提示
+diag_recommend() {
+  local tool="$1" label="$2"
+  [ -n "$tool" ] || return 0
+  echo "推荐工具：$label（$tool）"
+  if [ -t 0 ] && [ -t 1 ] && declare -F confirm_yes >/dev/null 2>&1 && declare -F tool_run >/dev/null 2>&1; then
+    if confirm_yes "现在打开 $label 吗？"; then tool_run "$tool" || true; fi
+  else
+    echo "打开方式：vpsdazi run $tool（或工具箱里选它）"
+  fi
 }
 
 diagnose() {
@@ -58,8 +69,8 @@ diagnose() {
     line|线路慢|晚上慢)
       echo "== 线路变慢 =="
       echo "排查顺序：到指定目标延迟 → 丢包 → 路由路径 → 三网回程"
-      diag_print "本机拥塞控制 ${D_BBR:-unknown}（内核支持 BBR：${D_BBR_AVAILABLE:-unknown}），DNS ${D_DNS:-unknown}；本机检查不做外网测速，没有线路实测数据" \
-        "本机参数正常不等于线路好；晚上慢常见于高峰拥塞，也可能是回程绕路或目标站本身慢。没有多时段实测，定不了根因" \
+      diag_print "本机拥塞控制 ${D_BBR:-unknown}（内核支持 BBR：${D_BBR_AVAILABLE:-unknown}），DNS ${D_DNS:-unknown}，IPv6 全局 ${ipv6_global}/路由 ${ipv6_route}，gai.conf IPv4 优先 ${D_GAI_IPV4_PREF:-unknown}；本机检查不做外网测速，没有线路实测数据" \
+        "本机参数正常不等于线路好；晚上慢常见于高峰拥塞，也可能是回程绕路或目标站本身慢。双栈机器若 IPv6 有地址没路由、程序却优先走 IPv6，会先等超时再回退 IPv4，看起来像卡顿；方向是查 gai.conf 地址选择（precedence ::ffff:0:0/96 100 让 IPv4 优先），搭子只给线索不自动改。没有多时段实测，定不了根因" \
         "持续多时段都慢，才值得考虑换线路或调优；先测再改，单次测试不能代表全天" \
         "工具箱 13「线路延迟与测速」先用 tcpquality 仅查线路模式看三网回程（或跑 26 网络排查向导），再决定要不要测速或用 tcpfit"
       ;;
@@ -111,5 +122,15 @@ diagnose() {
       echo "也可以直接运行 vpsdazi 选 3 按菜单排查。"
       return 2
       ;;
+  esac
+  case "$symptom" in
+    slow|变慢|机器变慢) diag_recommend overview "本机概览" ;;
+    disk|硬盘满|磁盘满) diag_recommend ncdu "查大目录 ncdu" ;;
+    panel|面板打不开|3x-ui) diag_recommend xui "3x-ui 管理中心" ;;
+    line|线路慢|晚上慢) diag_recommend tcpquality "测三网线路" ;;
+    ssh|SSH登不上|登录) diag_recommend firewall-check "防火墙检查" ;;
+    ipv6|IPv6不通) diag_recommend nat-ipv6 "NAT/IPv6 诊断" ;;
+    reboot|重启后|服务没起来) diag_recommend failed-services "失败服务" ;;
+    oom|OOM|被杀) diag_recommend overview "本机概览" ;;
   esac
 }
