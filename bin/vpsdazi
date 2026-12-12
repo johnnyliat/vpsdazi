@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
+# V0.1 只读预览：体检、方案、工具说明、症状排查、变更记录。
+# 不修改系统、不安装软件、不联网上传。普通查看不要求 root。
+set -u
+
+VPSDAZI_VERSION="0.1.0"
+# 找到程序所在目录，支持从仓库直接运行和安装后运行
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+if [ -d "$SCRIPT_DIR/../core" ]; then
+  VPSDAZI_HOME=$(cd "$SCRIPT_DIR/.." && pwd)
+elif [ -d "/usr/share/vpsdazi/core" ]; then
+  VPSDAZI_HOME="/usr/share/vpsdazi"
+else
+  VPSDAZI_HOME="$SCRIPT_DIR"
+fi
+export VPSDAZI_HOME
+
+# shellcheck source=../core/detect.sh
+. "$VPSDAZI_HOME/core/detect.sh"
+# shellcheck source=../core/rules.sh
+. "$VPSDAZI_HOME/core/rules.sh"
+# shellcheck source=../core/state.sh
+. "$VPSDAZI_HOME/core/state.sh"
+# shellcheck source=../core/diagnostics.sh
+. "$VPSDAZI_HOME/core/diagnostics.sh"
+# shellcheck source=../core/ui.sh
+. "$VPSDAZI_HOME/core/ui.sh"
+
+usage() {
+  cat <<'EOF'
+VPS 搭子 · vpsdazi
+给 Debian / Ubuntu 用户的新机配置与日常维护工具。
+目标：小白跟着走，就能把机器配到老手认可的状态，还能看懂结果。
+
+用法：
+  vpsdazi              打开中文菜单（进入菜单不会修改系统）
+  vpsdazi status       只读看本机状态
+  vpsdazi check        新机一条龙 V0.1：只读体检和本机方案，只预览不执行
+  vpsdazi toolbox      精选工具箱三大类列表（V0.1 只看说明，不代执行）
+  vpsdazi toolbox 1    第一类开机调优；2 网络搭建（3x-ui 线）；3 VPS 更好用
+  vpsdazi toolbox <ID> 看某个工具的说明卡，例如 vpsdazi toolbox tcpquality
+  vpsdazi toolbox search <词>  搜索工具，例如 vpsdazi toolbox search 三网
+  vpsdazi toolbox fav <ID>     收藏工具（只写你自己的状态目录）
+  vpsdazi diagnose <症状>      按症状排查：slow disk panel line ssh ipv6 reboot oom
+  vpsdazi history      变更与恢复记录
+  vpsdazi --help       显示帮助
+  vpsdazi --version    显示版本
+
+V0.1 只读预览：不改系统、不装软件、不联网上传。Debian 12/13 优先，Ubuntu 待实测。
+EOF
+}
+
+menu_toolbox() {
+  echo "== 精选工具箱 =="
+  echo "  1 第一类 开机调优一条路（单项入口）"
+  echo "  2 第二类 网络搭建（只收 3x-ui 这一条线）"
+  echo "  3 第三类 VPS 更好用"
+  echo "  a 全部三大类　s 搜索　0 返回"
+  echo "输入数字选一类，或直接输入工具ID看说明卡："
+  local input
+  while IFS= read -r input; do
+    case "$input" in
+      0|"") return 0 ;;
+      1|2|3) ui_toolbox_group "$input" ;;
+      a|A) ui_toolbox_list ;;
+      s|S)
+        echo "输入搜索词，例如 三网："
+        local q; IFS= read -r q || return 0
+        ui_toolbox_search "$q"
+        ;;
+      *) ui_tool_card "$input" || true ;;
+    esac
+    echo "继续输入 1/2/3 选类、工具ID看说明卡，0 返回："
+  done
+}
+
+menu_diagnose() {
+  echo "== 按症状排查 =="
+  echo "不知道问题在哪，从症状进。只读检查，先定位再动手。"
+  echo "  1 机器变慢    2 硬盘空间不足  3 面板打不开  4 线路变慢"
+  echo "  5 SSH登不上   6 IPv6不通      7 重启后服务没起来  8 经常OOM"
+  echo "  0 返回"
+  local input
+  while IFS= read -r input; do
+    case "$input" in
+      0|"") return 0 ;;
+      1) diagnose slow ;; 2) diagnose disk ;; 3) diagnose panel ;; 4) diagnose line ;;
+      5) diagnose ssh ;; 6) diagnose ipv6 ;; 7) diagnose reboot ;; 8) diagnose oom ;;
+      *) echo "没看懂「$input」，输入 1-8 选择，0 返回。" ;;
+    esac
+    echo "继续输入数字，0 返回："
+  done
+}
+
+menu_main() {
+  # 只读菜单：管道输入也能选；无输入（EOF）立即退出，不写任何东西
+  ui_home
+  local input
+  while true; do
+    printf "请选择 [0-4]："
+    if ! IFS= read -r input; then echo ""; return 0; fi
+    case "$input" in
+      1) ui_check ;;
+      2) menu_toolbox ;;
+      3) menu_diagnose ;;
+      4) ui_history ;;
+      0) echo "再见。"; return 0 ;;
+      "") echo "输入数字选择：1 一条龙，2 工具箱，3 排查，4 记录，0 退出。" ;;
+      *) echo "没看懂「$input」。输入 1-4 选择，0 退出。" ;;
+    esac
+    echo ""
+    ui_home
+  done
+}
+
+main() {
+  local cmd="${1:-}"
+  case "$cmd" in
+    "") menu_main ;;
+    status) ui_status ;;
+    check) ui_check ;;
+    toolbox)
+      case "${2:-}" in
+        "") ui_toolbox_list ;;
+        1|2|3) ui_toolbox_group "$2" ;;
+        search) [ -n "${3:-}" ] || { echo "用法：vpsdazi toolbox search <词>"; return 2; }; ui_toolbox_search "$3" ;;
+        fav) [ -n "${3:-}" ] || { echo "用法：vpsdazi toolbox fav <工具ID>"; return 2; }
+             awk -F'\t' -v id="$3" '$1==id{f=1} END{exit !f}' "$CATALOG_FILE" || { echo "没找到工具：$3"; return 2; }
+             state_add_favorite "$3" ;;
+        *) ui_tool_card "$2" ;;
+      esac
+      ;;
+    diagnose) [ -n "${2:-}" ] || { echo "用法：vpsdazi diagnose <slow|disk|panel|line|ssh|ipv6|reboot|oom>"; return 2; }; diagnose "$2" ;;
+    history) ui_history ;;
+    --help|-h|help) usage ;;
+    --version|-V|version) echo "vpsdazi $VPSDAZI_VERSION" ;;
+    *) echo "不认识的命令：$cmd"; echo ""; usage; return 2 ;;
+  esac
+}
+
+main "$@"
