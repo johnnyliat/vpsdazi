@@ -48,7 +48,7 @@ for id in xui ipquality acme; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
   if [ "$st" = "reviewed" ]; then ok "我的常用 $id 完整审核可执行"; else bad "我的常用 $id 状态（实际 $st）"; fi
 done
-# 2.1.0 正式版：全部工具开放（restricted 单独确认 + 内置 enabled），
+# 2.2.0 正式版：全部工具开放（restricted 单独确认 + 内置 enabled），
 # 只有高风险 DD/换内核仍隔离 disabled；不再有待验收关闭状态。
 for id in tcpquality nodequality tcpfit warp unlock-media netquality hardwarequality yabs ecs docker caddy nezha ddns restic rclone; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
@@ -109,7 +109,7 @@ assert_contains "check --plan 七模块方案" "$out" "VPS新开机一条龙优�
 assert_not_contains "check --plan 无未配置旧词" "$out" "未配置"
 assert_contains "check --plan 建议时区" "$out" "Asia/Shanghai"
 assert_contains "check --plan 只读预览" "$out" "只读预览，未执行系统修改"
-assert_contains "check --plan UFW保留" "$out" "保留原规则"
+assert_contains "check --plan UFW如实" "$out" "只放行 SSH 实际端口"
 out=$(printf '' | "${BIN[@]}" check); assert_contains "check 管道只给方案不执行" "$out" "没有交互终端"
 
 # 5 场景：Ubuntu 旧机满盘 OOM
@@ -299,7 +299,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（2.1.0：一行安装、两功能、常用十个、八大分类）
+# 13 README 正式版一致（2.2.0：一行安装、两功能、常用十个、八大分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -342,11 +342,11 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "2.1.0" ]; then ok "正式版版本 2.1.0"; else bad "正式版版本 2.1.0（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "2.2.0" ]; then ok "正式版版本 2.2.0"; else bad "正式版版本 2.2.0（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
-# UI Logo 宽度降级与无色（2.1.0 直立字形，不斜体）
+# UI Logo 宽度降级与无色（2.2.0 直立字形，不斜体）
 for w in 80 60 40; do
   out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
   assert_contains "Logo ${w}列含品牌" "$out" "VPS 搭子"
@@ -355,7 +355,7 @@ out=$(COLUMNS=30 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
 assert_contains "Logo 窄屏纯文本" "$out" "VPSDAZI"
 case "$out" in *$'\033'*) bad "Logo 无色无转义" ;; *) ok "Logo 无色无转义" ;; esac
 for w in 80 60 52 51 40; do
-  over=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo' | LC_ALL=C.UTF-8 awk -v w="$w" 'length($0)>w && $0 !~ /搭子|工具箱|─/ {c++} END{print c+0}')
+  over=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo' | python3 -c 'import sys,unicodedata; w=int(sys.argv[1]); print(sum(1 for l in sys.stdin.read().splitlines() if "搭子" not in l and "工具箱" not in l and "─" not in l and sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in l)>w))' "$w")
   if [ "$over" = "0" ]; then ok "Logo ${w}列不溢出"; else bad "Logo ${w}列不溢出（$over 行超宽）"; fi
 done
 out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
@@ -371,7 +371,7 @@ unset VPSDAZI_STATE_DIR
 for w in 80 60 40; do
   out=$(printf '0\n' | COLUMNS=$w NO_COLOR=1 VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" VPSDAZI_STATE_DIR="$(mktemp -d)" "${BIN[@]}")
   home_lines=$(printf '%s\n' "$out" | sed -n '1,/\[0\] 退出/p' | wc -l)
-  over=$(printf '%s\n' "$out" | sed -n '1,/\[0\] 退出/p' | LC_ALL=C.UTF-8 awk -v w="$w" '{n=0; for(i=1;i<=length($0);i++){c=substr($0,i,1); n+=(c ~ /[ -~]/ || c=="─" || c=="●" || c=="○" || c=="█")?1:2} if(n>w) c2++} END{print c2+0}')
+  over=$(printf '%s\n' "$out" | sed -n '1,/\[0\] 退出/p' | python3 -c 'import sys,unicodedata; w=int(sys.argv[1]); print(sum(1 for l in sys.stdin.read().splitlines() if sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in l)>w))' "$w")
   if [ "$over" = "0" ]; then ok "首页 ${w}列无超宽"; else bad "首页 ${w}列无超宽（$over 行）"; fi
   if [ "$w" = "80" ]; then
     if [ "$home_lines" -ge 14 ] && [ "$home_lines" -le 20 ]; then ok "首页一屏行数 $home_lines"; else bad "首页一屏行数 $home_lines"; fi

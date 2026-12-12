@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 2.1.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 2.2.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
 
-VPSDAZI_VERSION="2.1.0"
+VPSDAZI_VERSION="2.2.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -70,89 +70,8 @@ VPS 搭子 · VPS新开机一条龙优化，精选常用VPS脚本合集
   vpsdazi doctor          程序自检
   vpsdazi update --check  查看发行入口
   vpsdazi --version       版本
-本版未完成远程写入验收；SSH/UFW 高风险修改、未审核动态工具暂不开放。
+SSH/UFW 等高风险修改会逐步确认并带安全网；未确认状态会暂停后续危险操作。
 EOF
-}
-
-# 工具卡片页：先看短版说明，再决定开始还是看详细。xui 从常用直达管理中心，
-# 从分类/搜索/收藏进来也走这里，选 1 开始即 tool_run xui。
-menu_tool_card() {
-  local id="$1" status input
-  status=$(ui_tool_status "$id")
-  if [ -z "$status" ]; then
-    echo "没找到工具：$id"
-    return 2
-  fi
-  ui_tool_card "$id"
-  while true; do
-    if [ "$status" = "enabled" ] || [ "$status" = "reviewed" ] || [ "$status" = "restricted" ]; then
-      printf "1 开始　2 详细说明　0 返回："
-    else
-      printf "2 详细说明　0 返回（这个工具不能通过搭子执行）："
-    fi
-    if ! IFS= read -r input; then echo ""; return 0; fi
-    case "$input" in
-      1)
-        if [ "$status" = "enabled" ] || [ "$status" = "reviewed" ] || [ "$status" = "restricted" ]; then
-          tool_run "$id" || true
-          return 0
-        fi
-        echo "这个工具尚未开放执行，只能看说明。选 2 看详细说明，0 返回。"
-        ;;
-      2) ui_tool_card_detail "$id" ;;
-      0|"") return 0 ;;
-      *) echo "没看懂「$input」，输入 1 开始、2 详细说明、0 返回。" ;;
-    esac
-  done
-}
-
-# 从编号列表里按数字取工具 ID；输入不是范围内数字时输出空
-menu_pick_id() {
-  local ids="$1" input="$2" n count
-  case "$input" in
-    ''|*[!0-9]*) return 0 ;;
-  esac
-  n=$((10#$input))
-  count=$(printf '%s\n' "$ids" | grep -c . || true)
-  if [ "$n" -ge 1 ] && [ "$n" -le "$count" ]; then
-    printf '%s\n' "$ids" | sed -n "${n}p"
-  fi
-}
-
-# 编号列表页共用循环：$1=列表类型(category/candidates/saved/search)
-# $2=参数（分类编号 / 候选模式 / fav|recent / 搜索词）。数字选工具进卡片，
-# 也可直接输入工具ID看卡、run <ID> 运行，0 返回上一层。
-menu_toolbox_pick() {
-  local kind="$1" arg="$2" ids input id
-  while true; do
-    case "$kind" in
-      category)   ui_toolbox_group "$arg"; ids=$(ui_category_tool_ids "$arg") ;;
-      candidates) ui_toolbox_candidates "$arg"; ids=$(ui_candidate_ids "$arg") ;;
-      saved)      ui_toolbox_saved "$arg"; ids=$(ui_saved_tool_ids "$arg") ;;
-      search)     ui_toolbox_search "$arg"; ids=$(ui_search_ids "$arg") ;;
-    esac
-    printf "输入数字选工具看说明卡（也可输入工具ID，run <ID> 运行），0 返回："
-    if ! IFS= read -r input; then echo ""; return 0; fi
-    case "$input" in
-      0|"") return 0 ;;
-      run\ *)
-        id="${input#run }"
-        tool_run "$id" || true
-        ;;
-      *)
-        # shellcheck disable=SC2086 # ids 为空格分隔列表，故意分词
-    id=$(menu_pick_id "$ids" "$input")
-        if [ -n "$id" ]; then
-          menu_tool_card "$id"
-        elif [ -n "$(ui_tool_status "$input")" ]; then
-          menu_tool_card "$input"
-        else
-          echo "没看懂「$input」。输入列表里的数字，或工具ID看说明卡，0 返回。"
-        fi
-        ;;
-    esac
-    echo ""
-  done
 }
 
 # Main menus: catalogue-backed, common positions are stable.
@@ -309,12 +228,25 @@ cmd_doctor() {
     if [ -f "$VPSDAZI_HOME/$f" ]; then echo "  文件 $f：存在"; else echo "  文件 $f：缺失（安装不完整，重跑一行安装修复）"; fi
   done
   echo "状态目录：$(state_dir)"
-  if [ -f "$(state_dir)/ssh-restore.state" ]; then
-    echo "SSH 自动恢复：待触发（请管理员核实定时任务，不随意取消）"
-    cat "$(state_dir)/ssh-restore.state"
+  _bdir="$(state_dir)/backups"
+  if [ -d "$_bdir" ]; then
+    _bcount=$(find "$_bdir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -c . || true)
+    _bsize=$(du -sm "$_bdir" 2>/dev/null | awk '{print $1}')
+    echo "配置备份：${_bcount:-0} 份，占用约 ${_bsize:-未知} MB（$_bdir）"
+    if [ "${_bcount:-0}" -gt 20 ] 2>/dev/null || { [ -n "${_bsize:-}" ] && [ "$_bsize" -gt 100 ] 2>/dev/null; }; then
+      echo "提示：备份偏多/偏大。搭子不会自动删；敲 vpsdazi history 可手动清理旧备份（保留最近 10 份，绝不删最近一份恢复点）。"
+    fi
   else
-    echo "SSH 自动恢复：无待触发"
+    echo "配置备份：暂无（$_bdir）"
   fi
+  _ssh_any=0
+  for _sf in "$(state_dir)"/ssh-restore*.state; do
+    [ -f "$_sf" ] || continue
+    _ssh_any=1
+    echo "SSH 自动恢复待触发（$_sf，请管理员核实定时任务，不随意取消）："
+    cat "$_sf"
+  done
+  [ "$_ssh_any" -eq 1 ] || echo "SSH 自动恢复：无待触发"
   if [ -e "$(state_dir)/.mutation.lock.d" ]; then
     echo "修改锁：有进程持有（或残留），并发修改会被拒绝"
   else
@@ -343,7 +275,7 @@ menu_main() {
       ui_prompt '请选择 [0-2]：'
       IFS= read -r input || return 0
       case "$(menu_number "$input" || echo invalid)" in
-        1) run_oneclick; _rc=$?; [ "$_rc" -eq 0 ] || ui_pause; break ;;
+        1) run_oneclick; ui_pause; break ;;
         2) menu_toolbox; break ;;
         0) echo "再见。"; return 0 ;;
         *) ui_notice '输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、0 退出。' ;;
@@ -351,15 +283,16 @@ menu_main() {
     done
   done
 }
-# 更新搭子本身：先下载新版安装器到临时目录，显示版本，你确认后才运行。
-# 安装器内部固定 commit 并逐文件校验和验证，不会悄悄替换正在运行的代码。
+# 更新搭子本身：update --check 只查看发行入口；真正更新重跑一行安装，
+# 安装器固定 commit 并逐文件校验，不悄悄替换正在运行的代码。
 cmd_update() {
   if [ "${1:-}" = '--check' ]; then
     echo "当前版本：$VPSDAZI_VERSION。请查看 GitHub Releases 中经过维护者核验的发行版。"
     echo 'https://github.com/johnnyliat/vpsdazi/releases'
     return 0
   fi
-  echo '本版禁止自动执行浮动 main 安装器。请下载并核验发行包，再运行包内 install.sh --local。'
+  echo "更新方式：重跑一行安装命令主动更新到固定版本；vpsdazi update --check 只查看发行入口，不会更新。"
+  echo 'bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)'
   return 2
 }
 main() {

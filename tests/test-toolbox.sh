@@ -58,7 +58,7 @@ for id in apt-base timezone-sync journal-limit swap-zram bbr ssh-key fail2ban \
     bad "enabled 内置：$id"
   fi
 done
-# 2.1.0 全部开放：除高风险隔离外无 reference/reviewed-closed 存量
+# 2.2.0 全部开放：除高风险隔离外无 reference/reviewed-closed 存量
 if awk -F'\t' '!/^#/ && ($16=="reference" || $16=="reviewed-closed") {exit 1}' "$CATALOG"; then
   ok "无待验收关闭存量（reference/reviewed-closed 为空）"
 else
@@ -397,7 +397,7 @@ case "$out" in *dd-reinstall*kernel-change*) ok "toolbox 21 高风险专区" ;; 
 
 # 短版卡与详细卡
 out=$("${BIN[@]}" toolbox tcpquality)
-for needle in 干什么 何时用 影响 执行状态 开始提示 线路延迟与测速; do
+for needle in 干什么 何时用 影响 执行状态 开始提示 网络检测与测速; do
   case "$out" in *"$needle"*) ok "短版卡含：$needle" ;; *) bad "短版卡含：$needle" ;; esac
 done
 case "$out" in *有什么好处*) bad "短版卡不堆详细字段" ;; *) ok "短版卡不堆详细字段" ;; esac
@@ -557,7 +557,7 @@ case "$out" in *"安装后检查"*"运行状态"*"备份提醒"*"检查走完"*)
 for sym in slow disk reboot oom; do
   out=$("${BIN[@]}" diagnose "$sym")
   case "$out" in *第三类*|*第一类*) bad "诊断 $sym 无旧三大类措辞" ;; *) ok "诊断 $sym 无旧三大类措辞" ;; esac
-  case "$out" in *"服务器状态与磁盘"*) ok "诊断 $sym 用九分类措辞" ;; *) bad "诊断 $sym 用九分类措辞" ;; esac
+  case "$out" in *"系统状态与磁盘"*) ok "诊断 $sym 用九分类措辞" ;; *) bad "诊断 $sym 用九分类措辞" ;; esac
 done
 unset VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR
 
@@ -852,6 +852,61 @@ for tid in overview firewall-check listeners failed-services apt-diagnose backup
   out=$(tool_run "$tid" </dev/null 2>&1); rc=$?
   if [ "$rc" -eq 0 ]; then ok "实际启动只读：$tid"; else bad "实际启动只读：$tid（rc=$rc）"; fi
 done
+
+
+# ---------- P1 acme 假成功 / 只读先显示后问装包 ----------
+ACME_TMP=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-acme-test.XXXXXX")
+mkdir -p "$ACME_TMP/home"
+cat > "$ACME_TMP/home/acme.sh" <<'FAKEACME'
+#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    --renew-all) echo "renew failed"; exit 1 ;;
+    --install-cert) echo "install failed"; exit 1 ;;
+    --issue) echo "issued"; exit 0 ;;
+    --list) echo "cert list"; exit 0 ;;
+  esac
+done
+exit 0
+FAKEACME
+chmod +x "$ACME_TMP/home/acme.sh"
+out=$(
+  # shellcheck disable=SC2329
+  tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329
+  id() { echo 0; }
+  ACME_HOME="$ACME_TMP/home" tool_acme <<'INPUT'
+3
+1
+example.com
+
+1
+0
+INPUT
+)
+case "$out" in *"续期没有全部成功"*) ok "P1 acme 续期失败不报完成" ;; *) bad "P1 acme 续期失败不报完成" ;; esac
+case "$out" in *"部署到 /etc/ssl/example.com 失败"*) ok "P1 acme 部署失败分开报告" ;; *) bad "P1 acme 部署失败分开报告" ;; esac
+case "$out" in *"证书已签发并部署"*) bad "P1 acme 部署失败不报已部署" ;; *) ok "P1 acme 部署失败不报已部署" ;; esac
+rm -rf "$ACME_TMP"
+# 只读缺 ss：先显示、回车不装
+out=$(
+  # shellcheck disable=SC2329
+  tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329
+  tool_cap_uid() { echo 0; }
+  # shellcheck disable=SC2329
+  tool_ensure_deps() { echo "DEPS_INSTALL_CALLED"; return 0; }
+  # shellcheck disable=SC2123 # 子 shell 里故意清空 PATH 模拟缺 ss
+  PATH="/nonexistent-vpsdazi"
+  printf '\n' | tool_readonly_offer_ss listeners
+  type tool_readonly_offer_ss >/dev/null && echo OFFER_HELPER_OK
+)
+case "$out" in *"上面是已有信息"*"不装包"*"OFFER_HELPER_OK"*) ok "P2 只读先显示后问装包 helper" ;; *) bad "P2 只读先显示后问装包 helper" ;; esac
+if grep -q "自动补 iproute2，选了就能看全" "$ROOT/core/toolbox.sh"; then bad "P2 只读不再先自动装包"; else ok "P2 只读不再先自动装包"; fi
+
+# 第二批：ddns 后台服务/acme 首次确认与泛域名提示
+if grep -q -- '-s install' "$ROOT/core/toolbox.sh" && grep -q '断开 SSH 就会停' "$ROOT/core/toolbox.sh" && grep -q 'ssh -L 9876' "$ROOT/core/toolbox.sh"; then ok "ddns后台服务与前台提示隧道"; else bad "ddns后台服务与前台提示隧道"; fi
+if grep -q '首次使用 acme.sh' "$ROOT/core/toolbox.sh" && grep -q '泛域名必须选 Cloudflare DNS' "$ROOT/core/toolbox.sh"; then ok "acme首次确认与泛域名提示"; else bad "acme首次确认与泛域名提示"; fi
 
 echo ""
 echo "test-toolbox：通过 $PASS，失败 $FAIL"

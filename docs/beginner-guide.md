@@ -11,7 +11,7 @@ sudo -i
 bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 ```
 
-非 root 运行会直接提示「[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i」并停止，不会先安装再报错。装好后敲 `vpsdazi` 打开菜单，更新敲 `vpsdazi update`。
+非 root 运行会直接提示「[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i」并停止，不会先安装再报错。装好后敲 `vpsdazi` 打开菜单，更新重跑一行安装命令；`vpsdazi update --check` 只查看发行入口，不会更新。
 
 ## 选 1：VPS新开机一条龙优化
 

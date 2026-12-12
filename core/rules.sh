@@ -169,7 +169,7 @@ plan_generate() {
     journal_big=yes
   fi
   if [ "$journal_limit" = "unset" ]; then
-    echo "suggest|系统日志|journal 没设上限（当前约 ${journal_mb} MB），建议按磁盘大小设上限（小盘 64M 起，大盘最高 512M），只写配置片段，不默认删旧日志"
+    echo "suggest|系统日志|journal 没设上限（当前约 ${journal_mb} MB），建议按磁盘大小设上限（小盘 64M 起，大盘最高 500M），只写配置片段，不默认删旧日志"
   elif [ "$journal_big" = "yes" ]; then
     echo "suggest|系统日志|journal 占用约 ${journal_mb} MB 偏大（当前上限 ${journal_limit}），建议确认上限是否生效并查大日志来源，只限额不盲删；3x-ui/Docker 日志另查"
   elif [ "$journal_limit" = "unknown" ]; then
@@ -348,6 +348,18 @@ plan_generate() {
   fi
 }
 
+# 日志上限分档唯一标准（li 定版，预览与执行共用）：<10G 64M / 10-20G 128M /
+# 20-40G 256M / 40G+ 500M。exec 的 _exec_journal_tier 调用本函数。
+journal_limit_mb_for_disk_gb() {
+  awk -v gb="${1:-}" 'BEGIN{
+    if (gb !~ /^[0-9]+(\.[0-9]+)?$/) exit
+    if (gb < 10) print 64
+    else if (gb < 20) print 128
+    else if (gb < 40) print 256
+    else print 500
+  }'
+}
+
 # ---------- 可执行计划（plan_actions）----------
 # plan_generate 是给人看的方案（suggest/ok/later，对外兼容不变）；
 # plan_actions 是给执行引擎的同一份判断，逐个可执行步骤给出状态：
@@ -447,10 +459,7 @@ plan_actions() {
     *M) disk_gb=0 ;;
   esac
   if [ -n "$disk_gb" ]; then
-    if [ "$disk_gb" -lt 20 ]; then limit_mb=64
-    elif [ "$disk_gb" -lt 50 ]; then limit_mb=128
-    elif [ "$disk_gb" -lt 100 ]; then limit_mb=256
-    else limit_mb=512; fi
+    limit_mb=$(journal_limit_mb_for_disk_gb "$disk_gb")
   fi
   case "$journal_limit" in
     *G) current_mb=$(printf '%s' "$journal_limit" | sed 's/[^0-9.]//g' | awk '{printf "%d", $1*1024}') ;;

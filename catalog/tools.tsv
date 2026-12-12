@@ -1,13 +1,13 @@
 # id	category	name	upstream	grade	cost	desc	cannot	keywords	benefit	downside	suitable	not_suitable	effects	type	execution_status	risk	reviewed	priority	sort_basis	stars_checked_at	community_checked_at
-#category	01	服务器状态与磁盘	1
+#category	01	系统状态与磁盘	1
 #category	02	IP 信息与解锁	2
-#category	03	线路延迟与测速	3
-#category	04	整机跑分与测评	4
+#category	03	网络检测与测速	3
+#category	04	整机与硬件测评	4
 #category	05	SSH 与安全防护	5
-#category	06	面板与应用管理	6
+#category	06	面板与应用安装	6
 #category	07	内存与网络调优	7
-#category	08	域名 DNS 与证书	8
-#category	09	备份恢复与迁移	9
+#category	08	域名与 TLS 证书	8
+#category	09	备份与数据迁移	9
 #category	10	高风险专区	10
 overview	01	本机概览	内置	A	不联网	一屏看清这台 VPS 的系统版本、CPU、内存、硬盘和运行状态，不用自己敲一串命令	不能测线路和 IP 信誉	状态 概览 健康 机器	看系统、CPU、内存和硬盘	只能看本机，不能测外网	刚买机器先看配置，或日常检查机器是否正常	想测线路或IP信誉时	不改系统/不联网/不上传/不耗流量/不重启	internal	enabled	低	2026-12-12	10	本类首选：先适用安全，再按任务匹配/易用人工审核；社区与stars资料不足未计分	资料不足	资料不足
 htop	01	htop	发行版软件包	A	不联网	实时看哪个程序最占 CPU 和内存，机器卡顿时先打开它找元凶	不能解释业务为什么慢	进程 cpu 内存 卡	看哪个程序最占 CPU 和内存	需要装软件包时要联网下载	机器变慢、CPU 或内存被占满时	想查硬盘或线路时	缺包时自动联网安装/运行不改配置/不上传/不重启	internal	enabled	低	2026-12-12	30	更多选择：同类任务次选，先适用安全再排名；社区与stars资料不足未计分	资料不足	资料不足

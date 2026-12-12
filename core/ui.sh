@@ -219,7 +219,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-2.1.0}"
+  echo "${VPSDAZI_VERSION:-2.2.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -319,7 +319,7 @@ ui_home_recommendation() {
   fi
   # 已有业务且没跑完过：先检查，不当新机直接配
   if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-    echo "推荐下一步：检测到已有业务，先选 1 只看体检和方案预览、核对已有业务再决定（危险项不自动接管）；机器有症状选 3 排查。"
+    echo "推荐下一步：检测到已有业务，先选 1 只看体检和方案预览、核对已有业务再决定（危险项不自动接管）；机器有症状用 vpsdazi doctor 排查，或选 2 找对应工具。"
     return 0
   fi
   if [ "$has_records" -eq 0 ]; then
@@ -368,6 +368,7 @@ ui_home() {
   echo ""
   ui_menu_item 0 '退出' ''
   echo ""
+  ui_paint '2' '急救：vpsdazi history（恢复备份）· vpsdazi doctor（排查）' 2
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
     ui_paint '1;33' '需要管理员的操作请先 sudo -i 切管理员，再运行 vpsdazi。' 2
   fi
@@ -377,37 +378,31 @@ ui_home_detail() {
   ui_title "详细说明（vpsdazi $(ui_version) 正式版）"
   [ -n "${_UI_HOME_DETAIL_COUNTS:-}" ] && echo "  检查细项：$_UI_HOME_DETAIL_COUNTS"
   echo ""
-  echo "  1 新机初始化（一条龙）"
-  echo "    做什么：先体检这台机器，给出本机方案，你确认后按顺序执行："
-  echo "            更新基础包、时区与时间同步、日志限额、Swap/ZRAM 内存兜底、"
-  echo "            BBR、SSH 公钥与加固、UFW 防火墙、Fail2ban，最后验收并给交接单。"
+  echo "  1 VPS新开机一条龙优化"
+  echo "    做什么：先体检这台机器，给出本机方案，你确认后按顺序执行七步："
+  echo "            更新软件源与组件、配置防火墙保安全、校正上海时间同步、"
+  echo "            限制日志防撑爆盘、内存网络性能优化、登录端口安全设置、"
+  echo "            防爆破守护登录口，最后给结果单。"
   echo "    好处：已经合适的项不折腾；改之前先备份，失败回滚该步。"
   echo "    代价：会改系统配置、可能联网装包；改 SSH 和防火墙有把自己关在门外的"
-  echo "            风险，所以危险项单独确认、默认不做，并留限时自动恢复。"
+  echo "            风险，所以危险项单独确认，并留限时自动恢复。"
   echo "    适合：刚买 VPS 的新手，或想把旧机器状态理清的人。"
-  echo "    说明：Debian 12/13 可执行一条龙；Ubuntu 先体检、看方案、用精选常用VPS脚本合集，"
-  echo "            一条龙写入待真机实测后再开放；其他系统只读体检。"
+  echo "    说明：Debian 12/13 可执行一条龙写入；Ubuntu 22.04/24.04 当前可体检、"
+  echo "            看方案、用精选常用VPS脚本合集，一条龙写入待真机实测后开放。"
   echo "  2 精选常用VPS脚本合集"
-  echo "    做什么：按用途找工具，每个工具一张说明卡：好处、坏处和代价、适合谁、"
-  echo "            会不会改系统/联网/上传/耗流量、结果不能说明什么。"
-  echo "    好处：不用到处复制来路不明的脚本；可执行的工具锁定审核版本并校验（NodeQuality 会上传报告并下载后续内容，运行前单独确认）。"
-  echo "    任务向导：脚本合集 25 新机验收、26 网络排查、27 3x-ui 安装后检查，逐步确认、可跳过。"
-  echo "    代价：标「计划接入」的现在只能看说明，不能通过搭子执行，收录不等于已审核。"
+  echo "    做什么：常用精选 1-10 直接选，更多工具按 11-18 八类找；每个工具先看"
+  echo "            说明：好处、坏处和代价、适合谁、会不会改系统/联网/上传/耗流量。"
+  echo "    好处：不用到处复制来路不明的脚本；可执行的工具锁定审核版本并校验"
+  echo "            （NodeQuality 会上传报告并下载后续内容，运行前单独确认）。"
+  echo "    代价：高风险的 DD 重装/换内核不在合集里一键执行；耗流量工具运行前确认。"
   echo "    适合：想查 IP、测三网线路、跑分、管 3x-ui、做备份的人。"
-  echo "  3 VPS故障排查"
-  echo "    做什么：机器慢、硬盘满、面板打不开、SSH 登不上等，按顺序查线索。"
-  echo "    好处：先分清线索和可能原因，再决定动不动，不乱改参数。"
-  echo "    代价：只读检查，不改系统；线索不等于根因，证据不足会明说无法确认。"
-  echo "    适合：不知道问题出在哪的人。"
-  echo "  4 操作记录与恢复"
-  echo "    做什么：中文数字菜单看上次初始化结果、历史记录、备份列表、配置变化，数字选备份恢复（先预览、危险确认、先备份现状、恢复后验证），还能导出脱敏报告。"
-  echo "    好处：改错有退路，备份位置和恢复步骤都写在明处。"
-  echo "    代价：只读展示；真正恢复前还会再确认，不会直接覆盖在线配置。"
-  echo "    适合：改过配置想确认或退回的人。"
+  echo ""
+  echo "  急救命令"
+  echo "    vpsdazi history（恢复备份）· vpsdazi doctor（排查）"
   echo ""
   echo "  已有业务时怎么办"
   echo "    普通项仍须整体确认；已有软件包升级先预览、单独危险确认；SSH/防火墙危险项"
-  echo "    逐个确认、默认不做；Docker 已发布端口、未知监听或 SSH 入口未确认时，"
+  echo "    逐个确认；Docker 已发布端口、未知监听或 SSH 入口未确认时，"
   echo "    防火墙不自动接管（只预览，先逐个确认业务端口）。"
   echo "  PATH 设置（普通用户装到 ~/.local 且敲 vpsdazi 找不到时）"
   echo "    先备份：cp ~/.bashrc ~/.bashrc.bak-vpsdazi（zsh 改 ~/.zshrc，fish 用 fish_add_path ~/.local/bin）"
@@ -417,7 +412,6 @@ ui_home_detail() {
   echo ""
   echo "原则：自动做该做的，不折腾已经好的；危险操作有保护，操作结束有解释。"
 }
-
 ui_status() {
   detect_collect
   ui_title "本机状态（本命令只查看，不修改系统）"
@@ -520,15 +514,15 @@ ui_category_name() {
   meta=$(awk -F'\t' -v c="$(ui_category_norm "${1:-}")" '$1=="#category" && $2==c{print $3; exit}' "$CATALOG_FILE" 2>/dev/null)
   if [ -n "$meta" ]; then echo "$meta"; return 0; fi
   case "$(ui_category_norm "${1:-}")" in
-    01) echo "服务器状态与磁盘" ;;
+    01) echo "系统状态与磁盘" ;;
     02) echo "IP 信息与解锁" ;;
-    03) echo "线路延迟与测速" ;;
-    04) echo "整机跑分与测评" ;;
+    03) echo "网络检测与测速" ;;
+    04) echo "整机与硬件测评" ;;
     05) echo "SSH 与安全防护" ;;
-    06) echo "面板与应用管理" ;;
+    06) echo "面板与应用安装" ;;
     07) echo "内存与网络调优" ;;
-    08) echo "域名 DNS 与证书" ;;
-    09) echo "备份恢复与迁移" ;;
+    08) echo "域名与 TLS 证书" ;;
+    09) echo "备份与数据迁移" ;;
     10) echo "高风险专区" ;;
     *) echo "未分类" ;;
   esac
@@ -931,7 +925,7 @@ ui_toolbox_list() {
     echo "  24 最近使用（暂无记录）"
   fi
   echo ""
-  echo "命令行：toolbox 1-9 分类 · toolbox <ID> 说明卡 · run <ID> 运行 · wizard new|network|xui 向导"
+  echo "命令行：toolbox 11-18 分类 · toolbox <ID> 说明卡 · run <ID> 运行 · wizard new|network|xui 向导"
 }
 
 # 搜索命中的工具 ID（每行一个，顺序与展示一致）
@@ -1007,9 +1001,40 @@ ui_history() {
   echo "    （见恢复指南 docs/recovery-guide.md）。卸载、恢复配置、删备份是三件分开的事。"
   echo ""
   echo "备份分三层：配置恢复、应用恢复（如 3x-ui 数据库）、异地备份。本机副本不是异地容灾，机器坏了本机备份也跟着没。"
+  # 备份占用与手动清理（保守版：只提示、手动确认才删，保留最近 10 份，
+  # 绝不删最近一份恢复点；不自动清理）
+  if [ -n "$dir" ] && [ -d "$dir/backups" ]; then
+    local _bcount _bsize
+    _bcount=$(find "$dir/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -c . || true)
+    _bsize=$(du -sm "$dir/backups" 2>/dev/null | awk '{print $1}')
+    echo ""
+    echo "配置备份占用：${_bcount:-0} 份，约 ${_bsize:-未知} MB（$dir/backups）"
+    if [ "${_bcount:-0}" -gt 20 ] 2>/dev/null || { [ -n "${_bsize:-}" ] && [ "$_bsize" -gt 100 ] 2>/dev/null; }; then
+      echo "提示：备份偏多/偏大。搭子不会自动删，你确认后才手动清理旧备份。"
+    fi
+    if [ -t 0 ] && [ "${_bcount:-0}" -gt 10 ] 2>/dev/null; then
+      printf '手动清理旧备份吗？只删最旧的、保留最近 10 份（最近一份恢复点绝不删）。[y 清理 / 回车不删]：'
+      local _ans; IFS= read -r _ans || _ans=""
+      case "$_ans" in
+        y|Y)
+          local _dirs _total _del _i=0 _d
+          _dirs=$(find "$dir/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
+          _total=$(printf '%s\n' "$_dirs" | grep -c . || true)
+          _del=$((_total - 10))
+          if [ "$_del" -gt 0 ]; then
+            printf '%s\n' "$_dirs" | while IFS= read -r _d; do
+              _i=$((_i + 1)); [ "$_i" -le "$_del" ] || break
+              case "$_d" in "$dir/backups"/*) rm -rf -- "$_d" && echo "已删旧备份：$(basename "$_d")" ;; esac
+            done
+            echo "清理完成：保留最近 10 份备份。"
+          fi ;;
+        *) echo "没有删除任何备份。" ;;
+      esac
+    fi
+  fi
 }
 
-# ---------- 操作记录与恢复：中文数字菜单（首页 4） ----------
+# ---------- 操作记录与恢复（内部函数，首页无此入口） ----------
 # ui_history 保留 CLI 只读兼容（vpsdazi history）；菜单版不让人研究
 # manifest.tsv：数字看结果/记录/备份/变化，数字选备份，先预览将覆盖什么，
 # 危险确认后先备份现状再恢复，恢复后逐文件验证。脱敏报告可导出到状态目录。
@@ -1390,41 +1415,37 @@ ui_hist_export_report() {
 
 ui_hist_ssh_restore() {
   echo "== SSH 限时自动恢复状态 =="
-  local f unit module armed deadline now remain
-  f="$(state_dir)/ssh-restore.state"
-  if [ ! -f "$f" ]; then
-    echo "当前没有待触发的 SSH 自动恢复（没有改 SSH，或已取消/已触发）。"
-    return 0
-  fi
-  unit=$(sed -n 's/^unit=//p' "$f" | head -n1)
-  module=$(sed -n 's/^module=//p' "$f" | head -n1)
-  armed=$(sed -n 's/^armed_at=//p' "$f" | head -n1)
-  deadline=$(sed -n 's/^deadline_epoch=//p' "$f" | head -n1)
-  now=$(date +%s)
-  remain="无法确认"
-  case "$deadline" in ''|*[!0-9]*) ;; *) remain="$((deadline - now)) 秒" ;; esac
-  echo "模块：${module:-无法确认}｜启动：${armed:-无法确认}｜剩余：$remain｜timer：${unit:-无法确认}.timer"
-  if [ -n "$unit" ] && command -v systemctl >/dev/null 2>&1; then
-    echo "timer 实际状态：$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)"
-  fi
-  echo "确认新登录方式可用后可取消；不取消则到时自动恢复旧配置。"
-  printf '输入 1 取消自动恢复（回车=保留）：'
-  local ans=""
-  IFS= read -r ans || ans=""
-  if [ "$ans" = "1" ]; then
-    if [ -n "$unit" ] && systemctl stop "${unit}.timer" >/dev/null 2>&1 \
-       && [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" != "active" ]; then
-      rm -f "$f"
-      echo "自动恢复已取消并验证 timer 已停，新配置保留。"
-    else
-      echo "取消失败或验证未通过，timer 可能还在；手动 systemctl stop ${unit}.timer" >&2
-      return 1
+  local f unit module armed deadline now remain any=0 ans=""
+  for f in "$(state_dir)"/ssh-restore*.state; do
+    [ -f "$f" ] || continue
+    any=1
+    unit=$(sed -n 's/^unit=//p' "$f" | head -n1)
+    module=$(sed -n 's/^module=//p' "$f" | head -n1)
+    armed=$(sed -n 's/^armed_at=//p' "$f" | head -n1)
+    deadline=$(sed -n 's/^deadline_epoch=//p' "$f" | head -n1)
+    now=$(date +%s); remain="无法确认"
+    case "$deadline" in ''|*[!0-9]*) ;; *) remain="$((deadline - now)) 秒" ;; esac
+    echo "模块：${module:-无法确认}｜启动：${armed:-无法确认}｜剩余：$remain｜timer：${unit:-无法确认}.timer（状态文件 $f）"
+    if [ -n "$unit" ] && command -v systemctl >/dev/null 2>&1; then
+      echo "timer 实际状态：$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)"
     fi
-  else
-    echo "保留自动恢复。"
-  fi
+    echo "确认新登录方式可用后可取消这一网；不取消则到时自动恢复旧配置。"
+    printf '输入 1 取消这一网自动恢复（回车=保留）：'
+    IFS= read -r ans || ans=""
+    if [ "$ans" = "1" ]; then
+      if [ -n "$unit" ] && systemctl stop "${unit}.timer" >/dev/null 2>&1 \
+         && [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" != "active" ]; then
+        rm -f "$f"
+        echo "这一网自动恢复已取消并验证 timer 已停，新配置保留。"
+      else
+        echo "取消失败或验证未通过，timer 可能还在；手动 systemctl stop ${unit}.timer" >&2
+      fi
+    else
+      echo "保留这一网自动恢复。"
+    fi
+  done
+  [ "$any" -eq 1 ] || echo "当前没有待触发的 SSH 自动恢复（没有改 SSH，或已取消/已触发）。"
 }
-
 ui_history_menu() {
   local choice rc
   while true; do

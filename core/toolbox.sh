@@ -412,6 +412,29 @@ tool_detect_refresh() {
   fi
 }
 
+# 只读结果已显示后，缺 ss 才问是否补装看完整信息；回车不装
+tool_readonly_offer_ss() {
+  local id="$1" ans
+  command -v ss >/dev/null 2>&1 && return 0
+  tool_is_tty || return 0
+  [ "$(tool_cap_uid)" = 0 ] || { echo "提示：本机缺 ss 命令，上面明细可能不全；装 iproute2 后可看完整监听信息。"; return 0; }
+  printf '上面是已有信息。缺 ss 命令明细不全，要现在补装 iproute2 再看一次吗？[y 装 / 回车不装]：'
+  IFS= read -r ans || return 0
+  case "$ans" in
+    y|Y|yes|YES)
+      if tool_ensure_deps "$id"; then
+        case "$id" in
+          overview) tool_readonly_overview ;;
+          firewall-check) tool_readonly_firewall ;;
+          listeners) tool_readonly_listeners ;;
+          nat-ipv6) tool_readonly_nat_ipv6 ;;
+        esac
+      fi
+      ;;
+    *) echo "不装包，上面结果就是已有信息的只读检查。" ;;
+  esac
+}
+
 tool_readonly_overview() {
   tool_detect_refresh
   echo "== 本机概览（只读）=="
@@ -786,7 +809,7 @@ tool_dep_spec() { # $1=id -> "命令:包名 ..."（命令缺失才装对应包�
     ipquality) echo "curl:curl jq:jq bc:bc nc:netcat-openbsd dig:dnsutils ip:iproute2" ;;
     unlock-media) echo "curl:curl uuidgen:uuid-runtime openssl:openssl grep:grep" ;;
     warp) echo "curl:curl wget:wget ping:iputils-ping ip:iproute2 systemctl:systemd" ;;
-    netquality) echo "curl:curl jq:jq bc:bc convert:imagemagick mtr:mtr iperf3:iperf3 stun:stun free:procps" ;;
+    netquality) echo "curl:curl jq:jq bc:bc convert:imagemagick mtr:mtr iperf3:iperf3 stun:stun-client free:procps" ;;
     hardwarequality) echo "curl:curl jq:jq bc:bc tar:tar dmidecode:dmidecode sensors:lm-sensors lspci:pciutils lscpu:util-linux smartctl:smartmontools fio:fio" ;;
     tcpquality|nodequality) echo "curl:curl wget:wget tar:tar mount:util-linux umount:util-linux chroot:coreutils" ;;
     tcpfit) echo "curl:curl wget:wget ip:iproute2 tc:iproute2 ss:iproute2 flock:util-linux ping:iputils-ping" ;;
@@ -1901,8 +1924,28 @@ tool_run_archive() {
   case "$id" in
     ddns) echo "ddns-go 已安装。Web 界面只绑本机 http://127.0.0.1:9876，远程 VPS 先在自己电脑开 SSH 隧道再打开："
            echo "  ssh -L 9876:127.0.0.1:9876 root@你的VPS地址"
-           echo "Ctrl-C 停；下次直接敲 ddns-go -l 127.0.0.1:9876 再打开。"
-           tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$? ;;
+           echo "  然后浏览器打开 http://127.0.0.1:9876"
+           if [ "$(id -u)" = 0 ] && command -v systemctl >/dev/null 2>&1; then
+             printf '装成后台常驻服务吗？开机自启、断开 SSH 也不停（ddns-go -s install）。[y 装 / 回车先前台运行]：'
+             IFS= read -r args || args=""
+             case "$args" in
+               y|Y)
+                 if "$bin" -s install -l 127.0.0.1:9876; then
+                   systemctl enable --now ddns-go 2>/dev/null || true
+                   echo "ddns-go 已装为后台服务并启动；用上面的 SSH 隧道打开界面配置。停服务：systemctl stop ddns-go"
+                   rc=0
+                 else
+                   echo "装后台服务失败，改前台运行；看上面报错。"
+                   echo "前台运行：Ctrl-C 或断开 SSH 就会停，停了就不再更新解析。"
+                   tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$?
+                 fi ;;
+               *) echo "前台运行：Ctrl-C 或断开 SSH 就会停，停了就不再更新解析；下次直接敲 ddns-go -l 127.0.0.1:9876。"
+                  tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$? ;;
+             esac
+           else
+             echo "前台运行：Ctrl-C 或断开 SSH 就会停，停了就不再更新解析；下次直接敲 ddns-go -l 127.0.0.1:9876。"
+             tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$?
+           fi ;;
     ecs) echo "融合怪 ECS 整机测评开始，耗时耗流量，不上传报告。"; tool_run_tty "$bin" -upload=false; rc=$? ;;
     nezha) echo "哪吒 Agent 已安装。先在你的哪吒面板添加服务器，再在下面原生配置编辑里填面板地址和密钥。"
            tool_run_tty "$bin" edit; rc=$?
@@ -1977,6 +2020,8 @@ tool_acme_home() { printf '%s\n' "${ACME_HOME:-$HOME/.acme.sh}"; }
 tool_acme_ensure() {
   local home; home=$(tool_acme_home)
   [ -x "$home/acme.sh" ] && return 0
+  tool_require_fn confirm_danger "首次安装 acme.sh" || return 1
+  confirm_danger "首次使用 acme.sh：将安装依赖并把 acme.sh 写到 $home，之后申请证书还会联网。确认继续吗？输入 y 继续。" || { echo "已取消，未安装 acme.sh。"; return 2; }
   tool_ensure_deps acme || return 1
   command -v curl >/dev/null 2>&1 || { echo "没有 curl，无法下载 acme.sh。" >&2; return 1; }
   local tmpdir script actual
@@ -2019,12 +2064,18 @@ tool_acme() {
     case "$choice" in
       0|"") return 0 ;;
       2) "$acme" --home "$home" --list ;;
-      3) "$acme" --home "$home" --renew-all --treat-skip-as-success; echo "续期完成（退出码 $?，2 表示未到期跳过）。" ;;
+      3) "$acme" --home "$home" --renew-all --treat-skip-as-success; local renew_rc=$?
+         if [ "$renew_rc" -eq 0 ]; then
+           echo "续期检查完成：到期证书已续期或未到期跳过。"
+         else
+           echo "续期没有全部成功（退出码 $renew_rc），看上面 acme.sh 的报错，不要当成已续期。"
+         fi ;;
       1)
         local domain email method webroot token
-        printf '域名（如 example.com）：'; IFS= read -r domain || continue
+        printf '域名（如 example.com；泛域名写 *.example.com，泛域名必须选 Cloudflare DNS 验证）：'; IFS= read -r domain || continue
         case "$domain" in ''|*[!A-Za-z0-9.*-]*|.*|*..*) echo "域名格式不对，已取消。"; continue ;; esac
         printf '邮箱（可选，回车跳过，证书通知用）：'; IFS= read -r email || email=""
+        case "$domain" in \*.*) echo "这是泛域名，必须选 [3] Cloudflare DNS 验证，独立模式/网站目录签不了泛域名。" ;; esac
         echo "验证方式：[1] 独立模式（80 端口空闲、域名已解析到本机） [2] 网站目录 [3] Cloudflare DNS"
         printf '请选择 [1]：'; IFS= read -r method || method=1
         if [ -n "$email" ]; then "$acme" --home "$home" --register-account --server letsencrypt -m "$email" >/dev/null 2>&1 || true; fi
@@ -2045,15 +2096,20 @@ tool_acme() {
           mkdir -p "$certdir" && chmod 700 "$certdir"
           local reload=""
           command -v nginx >/dev/null 2>&1 && reload="systemctl reload nginx"
+          local install_rc=1
           if [ -n "$reload" ]; then
-            "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem" --reloadcmd "$reload"
+            "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem" --reloadcmd "$reload"; install_rc=$?
           else
-            "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem"
+            "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem"; install_rc=$?
           fi
-          chmod 600 "$certdir/key.pem" 2>/dev/null || true
-          echo "证书已安装：$certdir/fullchain.pem 与 $certdir/key.pem，自动续期已开启。"
+          if [ "$install_rc" -ne 0 ] || [ ! -s "$certdir/fullchain.pem" ] || [ ! -s "$certdir/key.pem" ]; then
+            echo "证书已签发，但部署到 $certdir 失败（退出码 $install_rc），不要当成已安装；证书原件在 $home 里，看上面 acme.sh 报错后重试部署。"
+          else
+            chmod 600 "$certdir/key.pem" 2>/dev/null || true
+            echo "证书已签发并部署：$certdir/fullchain.pem 与 $certdir/key.pem；acme.sh 会按自己的续期任务自动续期并重新部署。"
+          fi
         else
-          echo "证书已申请，保存在 $home/$domain；以 root 运行可自动安装到 /etc/ssl/$domain。"
+          echo "证书已签发，保存在 $home/$domain，尚未部署；以 root 运行可部署到 /etc/ssl/$domain。"
         fi
         "$acme" --home "$home" --list
         ;;
@@ -2293,11 +2349,9 @@ EOF
       tool_capability_check "$id" "$@" || return 2
       case "$id" in
         overview|listeners|firewall-check|nat-ipv6)
-          # 缺 ss/ip 时在交互 root 下自动补 iproute2，选了就能看全；
-          # 非交互/非 root 不强装，照常只读降级显示。
-          if tool_is_tty && [ "$(tool_cap_uid)" = 0 ] && ! command -v ss >/dev/null 2>&1; then
-            tool_ensure_deps "$id" || true
-          fi ;;
+          # 只读检查不先装包：先用已有信息显示（见下方执行），缺 ss 时
+          # 在结果后问是否补装 iproute2 看完整信息，用户同意才装。
+          : ;;
       esac
       case "$id" in
         apt-base|timezone-sync|journal-limit|swap-zram|bbr|ssh-key|fail2ban)
@@ -2324,14 +2378,14 @@ EOF
         fail2ban)
           tool_require_fn step_fail2ban "Fail2ban 防护" || return 1
           step_fail2ban; return $? ;;
-        overview) tool_readonly_overview; return $? ;;
-        firewall-check) tool_readonly_firewall; return $? ;;
-        listeners) tool_readonly_listeners; return $? ;;
+        overview) tool_readonly_overview; tool_readonly_offer_ss "$id"; return 0 ;;
+        firewall-check) tool_readonly_firewall; tool_readonly_offer_ss "$id"; return 0 ;;
+        listeners) tool_readonly_listeners; tool_readonly_offer_ss "$id"; return 0 ;;
         failed-services) tool_readonly_failed; return $? ;;
         apt-diagnose) tool_readonly_apt_diagnose; return $? ;;
         dns-cert) tool_readonly_dns_cert "${1:-}"; return $? ;;
         backup-local) tool_backup_list; return $? ;;
-        nat-ipv6) tool_readonly_nat_ipv6; return $? ;;
+        nat-ipv6) tool_readonly_nat_ipv6; tool_readonly_offer_ss "$id"; return 0 ;;
         htop|ncdu|mtr|iperf3|rsync|vnstat)
           tool_run_pkg_tool "$id" "$@"; return $? ;;
         *)
