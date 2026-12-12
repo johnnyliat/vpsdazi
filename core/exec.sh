@@ -28,7 +28,7 @@ _exec_canonical_path() {
     realpath -m -- "$1" 2>/dev/null && return 0
   fi
   local p="$1" part out=""
-  local old_ifs="$IFS"; IFS='/'
+  local old_ifs="${IFS-$' \t\n'}"; IFS='/'
   # shellcheck disable=SC2206
   local -a parts=($p)
   IFS="$old_ifs"
@@ -215,6 +215,9 @@ _exec_write_file() {
     return 1
   fi
   if ! chmod "$mode" "$tmp" 2>/dev/null; then rm -f "$tmp"; echo "设置权限 $mode 失败，未写入 $path。" >&2; return 1; fi
+  # 保留原文件属主：root 改普通用户的 authorized_keys 后若属主变 root，
+  # sshd StrictModes 会拒绝全部密钥登录（真机实证锁死）。
+  if [ -e "$path" ]; then chown --reference="$path" "$tmp" 2>/dev/null || true; fi
   if ! mv "$tmp" "$path"; then
     rm -f "$tmp"
     return 1
@@ -705,8 +708,11 @@ step_apt_all() {
   else
     apt_summary="${apt_summary:+$apt_summary；}升级命令完成（原预览 ${_EXEC_UPGRADE_COUNT} 个）"
   fi
-  if [ -z "$missing_before" ] && { [ "$_EXEC_UPGRADE_COUNT" -eq 0 ] || [ -n "$upgrade_skip" ]; }; then
+  if [ -z "$missing_before" ] && [ "$_EXEC_UPGRADE_COUNT" -eq 0 ]; then
     _EXEC_STEP_STATE="already_ok"
+  elif [ -n "$upgrade_skip" ] && [ -z "$missing_before" ]; then
+    # 有待升级包被主动跳过，不是已符合
+    _EXEC_STEP_STATE="skipped"
   else
     _EXEC_STEP_STATE="success_verified"
   fi
@@ -786,6 +792,12 @@ step_timezone() {
   fi
   # 时区与同步分开报：时区已设但同步未确认时明说，不整项冒充验证通过；
   # NTP 不支持仅提示，不判失败、不回滚时区（li 定版：时区成功即过）
+  if [ "$tz" = "unknown" ]; then
+    # 时区无法确认不能被 NTP 成功洗成已验证
+    _EXEC_STEP_STATE="unknown"
+    _exec_detail "$notes"
+    return 2
+  fi
   if [ "$did" -eq 1 ] || [ "$tz" = "Asia/Shanghai" ]; then
     case "$notes" in
       *"时间已同步"*|*"NTP 时间同步已开启"*)
@@ -1201,6 +1213,11 @@ _exec_authorized_keys() {
   sysroot_path "$home/.ssh/authorized_keys"
 }
 
+_exec_fix_ak_owner() { # authorized_keys 属主必须是目标用户，否则 sshd 拒绝
+  local f tu; f=$(_exec_authorized_keys); tu=$(_exec_target_user)
+  case "$tu" in root|unknown|'') return 0 ;; esac
+  chown "$tu" "$(dirname "$f")" "$f" 2>/dev/null || true
+}
 _exec_pubkey_line_valid() {
   printf '%s' "$1" | grep -Eq '^(ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[[:space:]][A-Za-z0-9+/=]+([[:space:]].*)?$'
 }
@@ -1240,6 +1257,7 @@ _exec_ssh_chain_reset() {
   _EXEC_SSH_SYNTAX_OK="unknown"; _EXEC_SSH_EFFECTIVE_OK="unknown"
   _EXEC_SSH_LISTEN_OK="unknown"; _EXEC_SSH_SECOND_CONN="unknown"
   _EXEC_SSH_TIMER_VERIFIED="unknown"; _EXEC_SSH_TIMER_CANCELLED="unknown"
+  _EXEC_SSH_PEERS_BEFORE=""
 }
 
 # 实际监听检查：ss -tln 读监听端口集合。返回 0 预期端口全在听；
@@ -1262,7 +1280,7 @@ _exec_ssh_listen_check() {
       for (i=1; i<=NF; i++) if ($i ~ /:[0-9]+$/) { n=split($i,a,":"); print a[n]; break }
     }' | sort -un | paste -sd, -)
   [ -n "$ports" ] || return 1
-  local old_ifs="$IFS"
+  local old_ifs="${IFS-$' \t\n'}"
   IFS=','
   # shellcheck disable=SC2206
   local -a want_ports=($expected)
@@ -1314,6 +1332,20 @@ _EXEC_SAFETY_NET_UNVERIFIED=""
 _EXEC_SSH_TIMER_UNIT=""
 _EXEC_SSH_PEERS_BEFORE=""
 
+# UFW 精确放行核对：必须是入站 ALLOW 且来源 Anywhere（v4 或 v6），
+# ALLOW OUT / 指定来源 / LIMIT / 子串端口都不算新 SSH 入口已放行
+_exec_ufw_allow_in_anywhere() { # port
+  local _st; _st=$(LC_ALL=C ufw status numbered 2>/dev/null)
+  [ -n "$_st" ] || _st=$(LC_ALL=C ufw status 2>/dev/null)
+  # 更靠前的 DENY/REJECT 同端口会遮蔽 ALLOW，首匹配为准
+  local _deny_line _allow_line
+  _deny_line=$(printf '%s\n' "$_st" | grep -nE "(^|\][[:space:]]*)$1(/tcp)?[[:space:]]+(DENY|REJECT)" | head -1 | cut -d: -f1)
+  _allow_line=$(printf '%s\n' "$_st" | grep -nE "(^|\][[:space:]]*)$1(/tcp)?[[:space:]]+ALLOW( IN)?[[:space:]]+Anywhere( \(v6\))?[[:space:]]*$" | head -1 | cut -d: -f1)
+  [ -n "$_allow_line" ] || return 1
+  if [ -n "$_deny_line" ] && [ "$_deny_line" -lt "$_allow_line" ]; then return 1; fi
+  return 0
+}
+
 # 当前 SSH 已建立连接的对端集合（程序核对第二连接的证据之一）
 _exec_ssh_peers() {
   local ports="$1" out
@@ -1327,6 +1359,8 @@ _exec_ssh_peers() {
       if (lp!="" && index(ports, "," port ",") > 0) print pp }' | sort -u | paste -sd, -
 }
 _exec_ssh_snapshot_peers() {
+  # 只拍第一次：后续重拍会把新连接也拍进基线，证据永远不成立
+  [ -n "${_EXEC_SSH_PEERS_BEFORE:-}" ] && [ "$_EXEC_SSH_PEERS_BEFORE" != "unknown" ] && return 0
   case "${1:-}" in ''|unknown) _EXEC_SSH_PEERS_BEFORE="unknown"; return 0 ;; esac
   _EXEC_SSH_PEERS_BEFORE=$(_exec_ssh_peers "$1") || _EXEC_SSH_PEERS_BEFORE="unknown"
 }
@@ -1337,15 +1371,36 @@ _exec_ssh_second_conn_evidence() {
   case "$ports" in ''|unknown) echo unknown; return 0 ;; esac
   now=$(_exec_ssh_peers "$ports") || { echo unknown; return 0; }
   [ "$_EXEC_SSH_PEERS_BEFORE" = "unknown" ] && { echo unknown; return 0; }
-  local old_ifs="$IFS"; IFS=','
+  local old_ifs="${IFS-$' \t\n'}"; IFS=','
   # shellcheck disable=SC2206
   local -a arr=($now)
   IFS="$old_ifs"
+  # 防扫描器冒充：新连接源 IP 必须与现有会话同源（同一用户第二终端），
+  # 或与 SSH_CONNECTION 客户端 IP 一致；异源新连接不作证据
+  local _known_ips="" _bp _ip
+  IFS=','
+  # shellcheck disable=SC2206
+  local -a _barr=($_EXEC_SSH_PEERS_BEFORE)
+  IFS="$old_ifs"
+  for _bp in "${_barr[@]}"; do
+    _ip=$(printf '%s' "$_bp" | sed 's/:[0-9]*$//;s/^\[//;s/\]$//')
+    [ -n "$_ip" ] && _known_ips="${_known_ips:+$_known_ips,}$_ip"
+  done
+  if [ -n "${SSH_CONNECTION:-}" ]; then
+    _ip=$(printf '%s' "$SSH_CONNECTION" | awk '{print $1}')
+    [ -n "$_ip" ] && _known_ips="${_known_ips:+$_known_ips,}$_ip"
+  fi
+  [ -n "$_known_ips" ] || { echo unknown; return 0; }
   for p in "${arr[@]}"; do
     [ -n "$p" ] || continue
     case ",$_EXEC_SSH_PEERS_BEFORE," in
       *",$p,"*) ;;
-      *) echo yes; return 0 ;;
+      *)
+        _ip=$(printf '%s' "$p" | sed 's/:[0-9]*$//;s/^\[//;s/\]$//')
+        case ",$_known_ips," in
+          *",$_ip,"*) echo yes; return 0 ;;
+        esac
+        ;;
     esac
   done
   echo no
@@ -1437,7 +1492,7 @@ _exec_ssh_safety_net_arm() {
     _exec_hist "$module" "warn" "备份失败，中止修改，未注册恢复任务"
     return 1
   fi
-  unit="vpsdazi-ssh-restore-${module}-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')"
+  unit="vpsdazi-ssh-restore-${module}-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')-$$"
   if [ "$backup" = "none" ]; then
     restore_cmd="rm -f '$conf'"
   else
@@ -1454,7 +1509,7 @@ _exec_ssh_safety_net_arm() {
   else
     restore_cmd="$restore_cmd; if cmp -s '$backup' '$conf' && sshd -t 2>/dev/null; then _v=verified; else _v=unverified; fi"
   fi
-  restore_cmd="$restore_cmd; printf '%s|$module|timed-restore-fired|自动恢复已执行，核验结果：%s\\n' \"\$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')\" \"\$_v\" >> '$hist' 2>/dev/null || true; rm -f '$(_exec_ssh_state_file "$module")' 2>/dev/null || true"
+  restore_cmd="touch '$(_exec_ssh_state_file "$module").fired' 2>/dev/null; $restore_cmd; printf '%s|$module|timed-restore-fired|自动恢复已执行，核验结果：%s\\n' \"\$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')\" \"\$_v\" >> '$hist' 2>/dev/null || true; rm -f '$(_exec_ssh_state_file "$module")' 2>/dev/null || true"
   if ! systemd-run --on-active=10min --unit="$unit" /bin/sh -c "$restore_cmd" >/dev/null 2>&1; then
     echo "拒绝修改 SSH：自动恢复调度失败，修改尚未开始。手动恢复命令（供参考）：$restore_cmd"
     _EXEC_SAFETY_NET_UNVERIFIED="yes"
@@ -1493,11 +1548,22 @@ _exec_ssh_safety_net_cancel() {
   local module="${1:-ssh}" state unit
   unit=$(_exec_ssh_timer_get "$module")
   [ -n "$unit" ] || return 0
+  # 竞态：恢复 service 已在执行时取消 timer 无效，不能删状态假装取消
+  if [ -e "$(_exec_ssh_state_file "$module").fired" ] || [ "$(systemctl is-active "${unit}.service" 2>/dev/null | head -n1)" = "active" ]; then
+    _EXEC_SSH_TIMER_CANCELLED="no"; _EXEC_SAFETY_NET_UNVERIFIED="yes"
+    echo "警告：自动恢复已经触发/执行，取消来不及，新配置未保留；状态保留，恢复结果看 vpsdazi doctor / history。"
+    return 1
+  fi
   if systemctl stop "${unit}.timer" >/dev/null 2>&1; then
+    if [ "$(systemctl is-active "${unit}.service" 2>/dev/null | head -n1)" = "active" ]; then
+      _EXEC_SSH_TIMER_CANCELLED="no"; _EXEC_SAFETY_NET_UNVERIFIED="yes"
+      echo "警告：取消时自动恢复已触发，状态保留，恢复结果看 vpsdazi doctor / history。"
+      return 1
+    fi
     state=$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n 1)
     if [ "$state" != "active" ]; then
       _EXEC_SSH_TIMER_CANCELLED="yes"
-      rm -f "$(_exec_ssh_state_file "$module")" 2>/dev/null || true
+      rm -f "$(_exec_ssh_state_file "$module")" "$(_exec_ssh_state_file "$module").fired" 2>/dev/null || true
       _exec_safety_boot_maybe_remove
       _exec_hist "$module" "timed-restore-cancelled" "取消自动恢复并验证已停（$unit）"
       _exec_ssh_timer_set "$module" ""
@@ -1596,6 +1662,7 @@ step_ssh_pubkey() {
     _EXEC_STEP_FAIL_CLASS="restored"
     return 1
   fi
+  _exec_fix_ak_owner
   chmod 700 "$dir" 2>/dev/null
   echo "公钥已添加（格式已校验、文件已写入）。现在不要关这个窗口，"
   echo "另外开一个终端（第二条独立连接）试着用这把密钥登录一次。"
@@ -1791,7 +1858,29 @@ _exec_ssh_port_rollback() {
     reload_ok=yes
   fi
   if [ "$ufw_added" = "yes" ]; then
-    if ufw delete allow "$new_port/tcp" >/dev/null 2>&1; then
+    if [ "${_EXEC_SSH_FW_TYPE:-ufw}" = "iptables" ]; then
+      iptables -D INPUT -p tcp --dport "$new_port" -j ACCEPT >/dev/null 2>&1 || true
+      if iptables -C INPUT -p tcp --dport "$new_port" -j ACCEPT 2>/dev/null; then
+        _EXEC_STEP_FAIL_CLASS="partial"
+        echo "回滚未完全：iptables 新端口 $new_port 放行删不掉，请手动 iptables -D INPUT -p tcp --dport $new_port -j ACCEPT。"
+        _exec_hist "ssh-port" "rollback-partial" "iptables delete $new_port 失败"
+        return 0
+      fi
+      _exec_hist "ssh-port" "iptables-delete" "$new_port/tcp 回滚已撤销并验证"
+    elif [ "${_EXEC_SSH_FW_TYPE:-ufw}" = "nft" ]; then
+      # 按 handle 删除本次加的规则（带 comment 标记），删后验证不在
+      local _nh
+      _nh=$(LC_ALL=C nft -a list chain "${_EXEC_SSH_NFT_FAM:-inet}" "${_EXEC_SSH_NFT_TABLE:-}" "${_EXEC_SSH_NFT_CHAIN:-}" 2>/dev/null | awk -v c="vpsdazi-ssh-$new_port" '$0 ~ c {print $NF; exit}')
+      if [ -n "$_nh" ] && nft delete rule "${_EXEC_SSH_NFT_FAM}" "${_EXEC_SSH_NFT_TABLE}" "${_EXEC_SSH_NFT_CHAIN}" handle "$_nh" 2>/dev/null \
+         && ! LC_ALL=C nft list chain "${_EXEC_SSH_NFT_FAM}" "${_EXEC_SSH_NFT_TABLE}" "${_EXEC_SSH_NFT_CHAIN}" 2>/dev/null | grep -q "vpsdazi-ssh-$new_port"; then
+        _exec_hist "ssh-port" "nft-delete" "$new_port/tcp 回滚已撤销并验证"
+      else
+        _EXEC_STEP_FAIL_CLASS="partial"
+        echo "回滚未完全：nft 新端口 $new_port 放行规则删不掉，请手动 nft list ruleset 找到 comment vpsdazi-ssh-$new_port 删除。"
+        _exec_hist "ssh-port" "rollback-partial" "nft 放行规则删除失败"
+        return 0
+      fi
+    elif ufw delete allow "$new_port/tcp" >/dev/null 2>&1; then
       _exec_hist "ssh-port" "ufw-delete" "$new_port/tcp 回滚已撤销放行"
     else
       _EXEC_STEP_FAIL_CLASS="partial"
@@ -1808,8 +1897,24 @@ _exec_ssh_port_rollback() {
   fi
 }
 
-# ---------- 模块 6：SSH 端口（默认 2718，可自选，双监听） ----------
-# 询问是否改：默认不改（回车不改），选改默认 2718（y），输数字自选。新旧双监听绝不关旧端口；
+# ---------- 模块 6：SSH 端口（y=随机高位，可自选，双监听） ----------
+# 询问是否改：默认不改（回车不改），y=随机高位端口（避占用/常用，先显示再确认），
+# 输数字自选（如 2718）。随机避免所有人共用同一默认端口被批量扫描。
+# 全链路：生成避占用→显示记录→云提示→防火墙先放行→双监听→验证→切换→结果单/Fail2ban 同步。
+_exec_pick_ssh_port() {
+  local cand tries=0 raw
+  while [ "$tries" -lt 100 ]; do
+    tries=$((tries+1))
+    raw=$(od -An -tu2 -N2 /dev/urandom 2>/dev/null | tr -d ' ')
+    case "$raw" in ''|*[!0-9]*) continue ;; esac
+    cand=$((20000 + raw % 40000))
+    case ",$(_d D_LISTENERS unknown),$(_d D_SSH_PORTS unknown)," in *",$cand,"*) continue ;; esac
+    case "$cand" in 2096|2222|3000|3306|3389|5432|5900|6379|8000|8080|8443|8888|9000|9090|10000|27017) continue ;; esac
+    printf '%s' "$cand"; return 0
+  done
+  return 1
+}
+# 新旧双监听绝不关旧端口；
 # ssh.socket 激活时写 socket override 的 ListenStream 双监听；NAT 在场提示别改；
 # UFW 已启用时同步 ufw allow 新端口；10 分钟安全网先行，防失联。
 _EXEC_SSH_NEW_PORT=""
@@ -1817,17 +1922,12 @@ _EXEC_PERF_CHOICE=""
 step_ssh_port() {
   local old_ports new_port conf content backup p listen_rc ufw_added=no fw_active=no socket_mode=no
   new_port="${1:-${_EXEC_SSH_NEW_PORT:-}}"
-  _EXEC_SSH_SOCKET_UNIT=""
+  _EXEC_SSH_SOCKET_UNIT=""; _EXEC_SSH_FW_TYPE=ufw
   _exec_ssh_chain_reset
   old_ports=$(_d D_SSH_PORTS unknown)
   if [ "$old_ports" = "unknown" ] || [ -z "$old_ports" ]; then
     _EXEC_STEP_STATE="blocked"
     _exec_detail "无法确认 SSH 当前监听端口，不知道旧入口就不改，跳过防失联"
-    return 2
-  fi
-  if [ "$(_d D_NAT_STATE unknown)" = "present" ]; then
-    _EXEC_STEP_STATE="skipped"
-    _exec_detail "检测到 NAT：改 SSH 端口还要同步改转发/映射，别改，先确认映射再人工处理，跳过"
     return 2
   fi
   if [ "$(_d D_SSH_SOCKET unknown)" = "yes" ]; then
@@ -1845,11 +1945,18 @@ step_ssh_port() {
       _exec_detail "改 SSH 端口需要交互终端，跳过"
       return 2
     fi
-    printf '改 SSH 端口吗？回车=不改（默认），y=改到 2718，输入端口号=自选（当前 %s）：' "$old_ports"
+    local pick_port; pick_port=$(_exec_pick_ssh_port) || pick_port=""
+    if [ -n "$pick_port" ]; then
+      printf '改 SSH 端口吗？回车=不改（默认），y=改到随机端口 %s（记好这个数），输入端口号=自选如 2718（当前 %s）：' "$pick_port" "$old_ports"
+    else
+      printf '改 SSH 端口吗？回车=不改（默认），输入端口号=自选如 2718（当前 %s）：' "$old_ports"
+    fi
     IFS= read -r new_port || return 2
     case "$new_port" in
       '') new_port="n" ;;
-      y|Y|yes|YES) new_port=2718 ;;
+      y|Y|yes|YES)
+        if [ -n "$pick_port" ]; then new_port="$pick_port"; echo "已选随机新端口：$new_port（结果单和 Fail2ban 会同步这个端口）";
+        else _EXEC_STEP_STATE="skipped"; _exec_detail "随机端口生成失败，没有做任何修改，可自选端口重试"; return 2; fi ;;
     esac
     # 本步交互已明确选择（y/端口号）即完成确认，不再二次 confirm_danger
     # 陷阱：新手输过 y 再回车会误取消。只问一次。
@@ -1862,6 +1969,17 @@ step_ssh_port() {
       return 2
       ;;
   esac
+  if [ "$(_d D_NAT_STATE unknown)" = "present" ]; then
+    # NAT/云厂商映射下改端口要同步改映射；双监听保旧端口不锁死，
+    # 用户确认映射层已放行新端口才继续（Lightsail 等云防火墙同理）。
+    echo "检测到 NAT/云厂商地址映射：新端口 $new_port 还要在映射/云防火墙层放行，旧端口 $old_ports 会保留双监听不会锁死。"
+    printf '映射层已放行 %s 吗？输入 y 继续，回车取消不改：' "$new_port"
+    local _nat_ans; IFS= read -r _nat_ans || _nat_ans=""
+    case "$_nat_ans" in
+      y|Y) ;;
+      *) _EXEC_STEP_STATE="skipped"; _exec_detail "NAT 映射未确认放行 $new_port，未切换，SSH 保持 $old_ports"; return 2 ;;
+    esac
+  fi
   if ! _exec_is_number "$new_port" || [ "$new_port" -lt 1024 ] || [ "$new_port" -gt 65535 ]; then
     _EXEC_STEP_STATE="skipped"
     _exec_detail "端口不合法：$new_port（要 1024-65535），没有做任何修改"
@@ -1886,6 +2004,18 @@ step_ssh_port() {
     _exec_detail "SSH 端口不改，保持 $old_ports（跳过不算未验收）"
     return 2
   fi
+  # 云安全组在机器外，代码改不了：改前明确确认，未确认不切换。
+  # 本机防火墙放行在下面自动做并验证；云层没放行时新端口外面连不上。
+  if _exec_is_tty; then
+    echo "先放行，再切换：本机防火墙（UFW/iptables/nft）会自动放行 $new_port 并验证。"
+    echo "云服务器（阿里云/腾讯云/AWS/甲骨文等）还要先去云控制台安全组放行 $new_port，机器内改不了那一层；不是云服务器可直接确认。"
+    printf '云安全组已放行 %s 吗？输入 y 继续，回车取消不改：' "$new_port"
+    local cloud_ok=""; IFS= read -r cloud_ok || cloud_ok=""
+    case "$cloud_ok" in
+      y|Y|yes|YES) ;;
+      *) _EXEC_STEP_STATE="skipped"; _exec_detail "云安全组未确认放行 $new_port，未切换，SSH 保持 $old_ports"; return 2 ;;
+    esac
+  fi
   echo "防失联注释：旧端口 $old_ports 保留双监听，不要关当前窗口；新终端验证 $new_port 能登录后，再手动关旧端口；10 分钟安全网会自动恢复。"
   if [ "$(_d D_FW unknown)" = "ufw-active" ] || { command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; }; then
     fw_active=yes
@@ -1895,7 +2025,7 @@ step_ssh_port() {
   else
     conf=$(sysroot_path /etc/ssh/sshd_config.d/00-vpsdazi-port.conf)
   fi
-  _exec_ssh_snapshot_peers "$new_port"
+  _exec_ssh_snapshot_peers "${old_ports},${new_port}"
   local pre_backup="none" fw_undo_pre="" ufw_preexisting=no
   if ! _exec_backup_or_stop "$conf" "ssh-port"; then
     _EXEC_STEP_STATE="blocked"
@@ -1904,11 +2034,18 @@ step_ssh_port() {
   fi
   pre_backup="$_EXEC_BACKUP_RESULT"
   # 原有同端口放行规则不是本次新增，回退时绝不能删
-  if [ "$fw_active" = "yes" ] && LC_ALL=C ufw status 2>/dev/null | grep -Eq "^${new_port}(/tcp)?[[:space:]].*ALLOW"; then
+  if [ "$fw_active" = "yes" ] && _exec_ufw_allow_in_anywhere "$new_port"; then
     ufw_preexisting=yes
   fi
   if [ "$fw_active" = "yes" ] && [ "$ufw_preexisting" != "yes" ]; then
     fw_undo_pre="ufw delete allow $new_port/tcp 2>/dev/null || true"
+  fi
+  # iptables/nft 放行在安全网之后才加，撤销命令必须预先编进恢复任务
+  if [ "$fw_active" != "yes" ] && command -v iptables >/dev/null 2>&1 && LC_ALL=C iptables -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP' \
+     && ! iptables -C INPUT -p tcp --dport "$new_port" -j ACCEPT 2>/dev/null; then
+    fw_undo_pre="${fw_undo_pre:+$fw_undo_pre; }iptables -D INPUT -p tcp --dport $new_port -j ACCEPT 2>/dev/null || true"
+  elif [ "$fw_active" != "yes" ] && command -v nft >/dev/null 2>&1 && LC_ALL=C nft list ruleset 2>/dev/null | grep -Eq 'hook input.*policy drop'; then
+    fw_undo_pre="${fw_undo_pre:+$fw_undo_pre; }for _f in inet ip ip6; do for _t in \$(nft list tables \$_f 2>/dev/null | awk '{print \$3}'); do for _c in \$(nft list table \$_f \$_t 2>/dev/null | awk '/chain /{print \$2}'); do _h=\$(nft -a list chain \$_f \$_t \$_c 2>/dev/null | awk -v c=vpsdazi-ssh-$new_port '\$0 ~ c {print \$NF; exit}'); [ -n \"\$_h\" ] && nft delete rule \$_f \$_t \$_c handle \$_h 2>/dev/null; done; done; done"
   fi
   if [ "$socket_mode" = "yes" ]; then
     fw_undo_pre="${fw_undo_pre:+$fw_undo_pre; }systemctl daemon-reload 2>/dev/null || true; systemctl restart $_EXEC_SSH_SOCKET_UNIT 2>/dev/null || true"
@@ -1933,8 +2070,55 @@ step_ssh_port() {
       ufw_added=yes
       _exec_hist "ssh-port" "ufw-allow" "$new_port/tcp"
     fi
+    # 验证规则真生效（状态里有 ALLOW 行），不只看命令退出码
+    if _exec_ufw_allow_in_anywhere "$new_port"; then
+      echo "本机防火墙已放行并验证：UFW $new_port/tcp ALLOW。"
+    else
+      echo "UFW 放行后验证不到 $new_port 的 ALLOW 规则，这一步中止，SSH 配置未改。"
+      _exec_ssh_safety_net_cancel "ssh-port" || true
+      rm -f "$(_exec_ssh_state_file ssh-port)" "$(state_dir)/ssh-restore.state" 2>/dev/null || true
+      _EXEC_STEP_FAIL_CLASS="partial"
+      return 1
+    fi
+  elif command -v iptables >/dev/null 2>&1 && LC_ALL=C iptables -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP'; then
+    # 无 UFW 但 iptables 默认 DROP：先放行新端口并验证，再切换
+    echo "检测到 iptables 默认拒绝入站，先放行新端口 $new_port。"
+    if iptables -C INPUT -p tcp --dport "$new_port" -j ACCEPT 2>/dev/null; then
+      echo "iptables 已有 $new_port 放行规则，保留。"
+    elif iptables -I INPUT -p tcp --dport "$new_port" -j ACCEPT 2>/dev/null \
+      && iptables -C INPUT -p tcp --dport "$new_port" -j ACCEPT 2>/dev/null; then
+      ufw_added=yes; _EXEC_SSH_FW_TYPE=iptables
+      echo "本机防火墙已放行并验证：iptables $new_port/tcp ACCEPT（回退时同步删除）。"
+      _exec_hist "ssh-port" "iptables-allow" "$new_port/tcp"
+    else
+      echo "iptables 放行 $new_port 失败，这一步中止，SSH 配置未改。"
+      _exec_ssh_safety_net_cancel "ssh-port" || true
+      _EXEC_STEP_FAIL_CLASS="partial"
+      return 1
+    fi
+  elif command -v nft >/dev/null 2>&1 && LC_ALL=C nft list ruleset 2>/dev/null | grep -Eq 'hook input.*policy drop'; then
+    echo "检测到 nftables 入站默认 drop，先放行新端口 $new_port。"
+    local nft_fam nft_table nft_chain
+    nft_fam=$(LC_ALL=C nft list ruleset 2>/dev/null | awk '/^table /{t=$2} /hook input.*policy drop/{print t; exit}')
+    nft_table=$(LC_ALL=C nft list ruleset 2>/dev/null | awk '/^table /{t=$3} /hook input.*policy drop/{print t; exit}')
+    nft_chain=$(LC_ALL=C nft list ruleset 2>/dev/null | awk '/chain /{c=$2} /hook input.*policy drop/{print c; exit}')
+    if [ -n "$nft_fam" ] && [ -n "$nft_table" ] && [ -n "$nft_chain" ] \
+      && nft add rule "$nft_fam" "$nft_table" "$nft_chain" tcp dport "$new_port" accept comment "\"vpsdazi-ssh-$new_port\"" 2>/dev/null \
+      && LC_ALL=C nft list chain "$nft_fam" "$nft_table" "$nft_chain" 2>/dev/null | grep -q "dport $new_port accept"; then
+      ufw_added=yes; _EXEC_SSH_FW_TYPE=nft
+      _EXEC_SSH_NFT_FAM="$nft_fam"; _EXEC_SSH_NFT_TABLE="$nft_table"; _EXEC_SSH_NFT_CHAIN="$nft_chain"
+      echo "本机防火墙已放行并验证：nft $new_port/tcp accept（回退时自动删该规则）。"
+      _exec_hist "ssh-port" "nft-allow" "$new_port/tcp $nft_table $nft_chain"
+    else
+      echo "nft 放行 $new_port 失败或验证不到，这一步中止，SSH 配置未改。"
+      _exec_ssh_safety_net_cancel "ssh-port" || true
+      _EXEC_STEP_FAIL_CLASS="partial"
+      return 1
+    fi
+  else
+    echo "本机防火墙未启用默认拒绝，无需额外放行 $new_port（云安全组已在上面确认）。"
   fi
-  local old_ifs="$IFS"
+  local old_ifs="${IFS-$' \t\n'}"
   IFS=','
   # shellcheck disable=SC2206
   local -a olds=($old_ports)
@@ -1966,13 +2150,7 @@ ListenStream=
   fi
   if ! _exec_write_file "$conf" "ssh-port" 644 "$content"; then
     echo "写入 SSH 端口配置失败，没有生效。"
-    _exec_ssh_safety_net_cancel "ssh-port" || true
-    if [ "$ufw_added" = "yes" ] && ! ufw delete allow "$new_port/tcp" >/dev/null 2>&1; then
-      _EXEC_STEP_FAIL_CLASS="partial"
-      echo "UFW 新端口放行删不掉，请手动执行 ufw delete allow $new_port/tcp。"
-    else
-      _EXEC_STEP_FAIL_CLASS="restored"
-    fi
+    _exec_ssh_port_rollback "$conf" "$pre_backup" "$new_port" "$ufw_added"
     return 1
   fi
   backup="$_EXEC_LAST_BACKUP"
@@ -2097,7 +2275,7 @@ _exec_ufw_extra_listeners() {
     unknown|'') echo "unknown"; return 0 ;;
     none) echo "none"; return 0 ;;
   esac
-  local old_ifs="$IFS"
+  local old_ifs="${IFS-$' \t\n'}"
   IFS=','
   # shellcheck disable=SC2206
   local -a arr=($listeners)
@@ -2214,7 +2392,7 @@ _exec_ufw_timed_disable() {
   local unit state hist restore_cmd
   _EXEC_UFW_TIMER_UNIT=""
   if ! _exec_has_systemd_run; then return 2; fi
-  unit="vpsdazi-ufw-restore-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')"
+  unit="vpsdazi-ufw-restore-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')-$$"
   hist="$(state_dir)/history.log"
   restore_cmd="ufw disable; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$(state_dir)/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
   if ! systemd-run --on-active=10min --unit="$unit" /bin/sh -c "$restore_cmd" >/dev/null 2>&1; then
@@ -2285,7 +2463,7 @@ step_ufw() {
     _exec_detail "SSH 入口证据不完整（端口 $ports，置信度 $confidence），不开防火墙防锁死，跳过"
     return 2
   fi
-  local old_ifs="$IFS"
+  local old_ifs="${IFS-$' \t\n'}"
   IFS=','
   # shellcheck disable=SC2206
   local -a port_list=($ports)
@@ -2307,7 +2485,7 @@ step_ufw() {
   esac
   if [ "$was_active" -eq 1 ]; then
     local _rules _ipv6
-    _rules=$(LC_ALL=C ufw status 2>/dev/null | grep -E 'ALLOW|DENY|LIMIT' | head -20)
+    _rules=$(LC_ALL=C ufw status 2>/dev/null | grep -E 'ALLOW|DENY|LIMIT')
     _ipv6=$(sed -n 's/^IPV6=//p' "$(sysroot_path /etc/default/ufw)" 2>/dev/null | head -1)
     echo "现有 UFW 规则（保留入口）："; printf '%s\n' "${_rules:-无法读取}"
     echo "已保存规则文件（before/user/after 含 IPv6，启用状态下均可能生效）:"
@@ -2315,12 +2493,20 @@ step_ufw() {
     if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ] && [ "$_ipv6" = "no" ]; then
       _EXEC_STEP_STATE="unknown"
       _exec_detail "UFW 已启用但 IPV6=no 且本机有全局 IPv6，双栈未验收：IPv6 入站可能未受 UFW 管理，需人工改 /etc/default/ufw IPV6=yes 后重载"
-    elif printf '%s' "$_rules" | grep -qE '^(22|80|443)(/tcp)?[[:space:]]+ALLOW[[:space:]]+Anywhere[[:space:]]*$' && ! printf '%s' "$_rules" | grep -q "$ports"; then
-      _EXEC_STEP_STATE="unknown"
-      _exec_detail "UFW 已启用但规则与 SSH 端口 $ports 不匹配，已启用未验收/危险需人工核对，不当安全"
     else
-      _EXEC_STEP_STATE="already_ok"
-      _exec_detail "UFW 已开且规则含 SSH $ports（IPV6=${_ipv6:-unknown}），保持不关、不动现有规则；只放行实际需要，关掉不必要端口（80/443 不默认开放）"
+      # 精确核对每个 SSH 端口都有入站 ALLOW Anywhere；子串/OUT/指定来源不算
+      local _all_allow=1 _pp
+      for _pp in "${port_list[@]}"; do
+        _pp=$(printf '%s' "$_pp" | tr -d ' ')
+        _exec_ufw_allow_in_anywhere "$_pp" || _all_allow=0
+      done
+      if [ "$_all_allow" -eq 1 ]; then
+        _EXEC_STEP_STATE="already_ok"
+        _exec_detail "UFW 已开且 SSH $ports 入站放行已精确核对（IPV6=${_ipv6:-unknown}），保持不关、不动现有规则；只放行实际需要，关掉不必要端口（80/443 不默认开放）"
+      else
+        _EXEC_STEP_STATE="unknown"
+        _exec_detail "UFW 已启用但 SSH $ports 入站放行未精确核对通过（可能只有出站/指定来源/子串端口规则），已启用未验收，需人工核对，不当安全"
+      fi
     fi
     _exec_hist "ufw" "keep" "已启用只提示，不动规则"
     return 0
@@ -2400,7 +2586,7 @@ step_ufw() {
     return 1
   fi
   for p in "${allow_list[@]}"; do
-    if ! printf '%s\n' "$status_out" | grep -Eq "^${p}(/tcp)?[[:space:]].*ALLOW"; then
+    if ! printf '%s\n' "$status_out" | grep -Eq "^${p}(/tcp)?[[:space:]]+ALLOW( IN)?[[:space:]]+Anywhere( \(v6\))?[[:space:]]*$"; then
       _exec_ufw_rollback_disable
       _exec_detail "验证失败：UFW 规则里没有 $p 的放行，已关闭并验证防锁死（$_EXEC_STEP_FAIL_CLASS）"
       _exec_hist "ufw" "rollback" "规则缺 $p 放行，恢复结果：$_EXEC_STEP_FAIL_CLASS"
@@ -2411,7 +2597,7 @@ step_ufw() {
   D_FW="ufw-active"
   _EXEC_STEP_STATE="success_verified"
   _exec_hist "ufw" "enable" "只放行 SSH $ports，默认拒绝入站（不默认开放 80/443）"
-  _exec_detail "UFW 已启用：默认拒绝入站，只放行 SSH $ports，不默认开放 80/443（业务需要再 ufw allow 端口/tcp，云安全组是另一层）"
+  _exec_detail "UFW 已启用：默认拒绝入站，本次只新增放行 SSH $ports、不默认开放 80/443；启用前已保存的规则（上面已列出）会一并生效，业务需要再 ufw allow 端口/tcp，云安全组是另一层"
   if [ -n "${_EXEC_UFW_TIMER_UNIT:-}" ]; then
     echo "另外开一个终端新建 SSH 连接验证还能登录（现有连接不断不算验证）。"
     printf '新终端验证成功请输入 1（回车=不确认，10 分钟后自动关闭 UFW 还原）：'
@@ -2454,7 +2640,7 @@ step_fail2ban() {
     _exec_detail "无法确认 SSH 实际监听端口，Fail2ban 盯错端口没有意义，跳过"
     return 2
   fi
-  local old_ifs="$IFS"
+  local old_ifs="${IFS-$' \t\n'}"
   IFS=','
   # shellcheck disable=SC2206
   local -a port_list=($ports)
@@ -2558,7 +2744,7 @@ step_fail2ban() {
     session_ip=$(printf '%s' "$SSH_CONNECTION" | awk '{print $1}')
     printf '%s' "$session_ip" | grep -Eq '^[0-9a-fA-F.:]+$' || session_ip=""
   fi
-  content="# vpsdazi：SSH 防护（温和档：10 分钟内 5 次失败封 1 小时，白名单只含本机回环，动态 IP 不永久白名单）
+  content="# vpsdazi：SSH 防护（温和档：10 分钟内 5 次失败封 1 小时，白名单见 ignoreip，动态 IP 不永久白名单）
 [sshd]
 enabled = true
 port = $port_csv
@@ -2575,7 +2761,14 @@ ignoreip = ${f2b_ignoreip:-127.0.0.1/8 ::1}
     return 1
   fi
   backup="$_EXEC_LAST_BACKUP"
-  if ! systemctl enable --now fail2ban >/dev/null 2>&1 || ! fail2ban-client status sshd >/dev/null 2>&1; then
+  # 已运行服务 enable --now 不会 reload 新 jail，必须显式 reload/restart 并验 status
+  if [ "$was_active" -eq 1 ]; then
+    systemctl enable fail2ban >/dev/null 2>&1 || true
+    fail2ban-client reload sshd >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1 || true
+  else
+    systemctl enable --now fail2ban >/dev/null 2>&1 || true
+  fi
+  if [ "$(systemctl is-active fail2ban 2>/dev/null)" != "active" ] || ! fail2ban-client status sshd >/dev/null 2>&1; then
     _exec_restore_file "$conf" "$backup" "fail2ban"
     if [ "$was_active" -eq 0 ]; then
       systemctl stop fail2ban >/dev/null 2>&1 || true
@@ -2596,11 +2789,11 @@ ignoreip = ${f2b_ignoreip:-127.0.0.1/8 ::1}
   # shellcheck disable=SC2034 # D_* 检测字段供后续步骤读取
   D_FAIL2BAN="active"
   _EXEC_STEP_STATE="success_verified"
-  _exec_hist "fail2ban" "enable" "sshd jail 实际端口 $port_csv，backend=systemd，banaction=$banaction，maxretry=5 findtime=600 bantime=3600，白名单回环"
+  _exec_hist "fail2ban" "enable" "sshd jail 实际端口 $port_csv，backend=systemd，banaction=$banaction，maxretry=5 findtime=600 bantime=3600，白名单=${f2b_ignoreip:-127.0.0.1/8 ::1}"
   if [ -n "$session_ip" ]; then
-    _exec_detail "Fail2ban 已启用：盯 SSH 实际端口 $port_csv，backend=systemd，banaction=$banaction，10 分钟内 5 次失败封 1 小时；当前会话 IP $session_ip 不写进永久白名单（动态 IP 变了会留后门），白名单只含回环"
+    _exec_detail "Fail2ban 已启用：盯 SSH 实际端口 $port_csv，backend=systemd，banaction=$banaction，10 分钟内 5 次失败封 1 小时；当前会话 IP $session_ip 不写进永久白名单（动态 IP 变了会留后门），白名单 ${f2b_ignoreip:-127.0.0.1/8 ::1}"
   else
-    _exec_detail "Fail2ban 已启用：盯 SSH 实际端口 $port_csv，backend=systemd，banaction=$banaction，10 分钟内 5 次失败封 1 小时，白名单只含回环（查看 fail2ban-client status sshd）"
+    _exec_detail "Fail2ban 已启用：盯 SSH 实际端口 $port_csv，backend=systemd，banaction=$banaction，10 分钟内 5 次失败封 1 小时，白名单 ${f2b_ignoreip:-127.0.0.1/8 ::1}（查看 fail2ban-client status sshd）"
   fi
   return 0
 }
@@ -2608,7 +2801,7 @@ ignoreip = ${f2b_ignoreip:-127.0.0.1/8 ::1}
 # ---------- 一条龙编排（七模块极简） ----------
 # 先一屏方案表：七模块逐项 [n/7] 当前 / 建议 / 用途。
 # 再逐子项顺序执行，提示标所属模块 [n/7]（BBR 直接开不询问，
-# tcpfit 选了才运行原代码，SSH 回车不改、y 改 2718 可自选）。
+# tcpfit 选了才运行原代码，SSH 回车不改、y 随机高位可自选）。
 # 结束 [7/7] 验收结果单停住等回车。跳过是用户选择，不算未验收、不算需要处理。
 
 _EXEC_ANY_FAIL=0
@@ -2627,7 +2820,7 @@ _exec_run_step() {
   case "$rc" in
     0)
       state="${_EXEC_STEP_STATE:-unknown}"
-      case "$state" in success_verified|already_ok|unknown) ;; *) state="unknown" ;; esac
+      case "$state" in success_verified|already_ok|unknown|skipped) ;; *) state="unknown" ;; esac
       ;;
     2)
       state="${_EXEC_STEP_STATE:-skipped}"
@@ -2646,6 +2839,9 @@ _exec_run_step() {
       ;;
   esac
   [ "$rc" -ne 1 ] && _EXEC_LAST_FAIL_CLASS=""
+  # 无法确认/被拦截不是完成：结论屏说需要处理，退出码也必须非 0，
+  # 不能让脚本化调用误判成功（用户主动跳过 skipped 不算）。
+  case "$state" in unknown|blocked) _EXEC_ANY_FAIL=1 ;; esac
   _EXEC_LAST_STATE="$state"
   _exec_record_result "$name" "$state" "$key" "$planned" "$_EXEC_STEP_DETAIL"
   if [ -n "$_EXEC_IN_ONECLICK" ]; then
@@ -2768,7 +2964,7 @@ _exec_print_plan() {
   fi
   _exec_print_line "4. 限制日志防撑爆盘：当前 $_jcur，$_jnote，防止日志吃满小硬盘" 2
   _exec_print_line "5. 内存网络性能优化：Swap $(_d D_SWAP_MB unknown) MB / $(_d D_BBR unknown)；$performance" 2
-  _exec_print_line "6. 登录端口安全设置：SSH $ssh；选改默认 2718，验证防失联" 2
+  _exec_print_line "6. 登录端口安全设置：SSH $ssh；选改随机高位，验证防失联" 2
   _exec_print_line "7. 防爆破守护登录口：Fail2ban $f2b；限制反复试密码" 2
   # 风险线索不能被一屏方案吞掉：满盘/保护模式/已有业务单独一行提醒
   local _pct
@@ -2818,9 +3014,12 @@ _exec_nofile_apply() {
     [ -f "$f" ] || continue
     v=$(awk '$2=="hard" && $3=="nofile" && $4 ~ /^[0-9]+$/ {if($4>m)m=$4} END{print m+0}' "$f" 2>/dev/null)
     [ "${v:-0}" -gt "$pam" ] 2>/dev/null && pam="$v"
+    # unlimited/infinity 是最高档，绝不能当 0 去写 65535 把它降低
+    grep -Eq '^[[:space:]]*[^#].*[[:space:]]hard[[:space:]]+nofile[[:space:]]+(unlimited|infinity)' "$f" 2>/dev/null && pam=999999999
   done
   for f in "$(sysroot_path /etc/systemd/system.conf)" "$(sysroot_path /etc/systemd/system.conf.d)"/*.conf; do
     [ -f "$f" ] || continue
+    if sed -n 's/^[[:space:]]*DefaultLimitNOFILE=//p' "$f" | tail -n1 | grep -qiE 'infinity|unlimited'; then sysd=999999999; continue; fi
     v=$(sed -n 's/^[[:space:]]*DefaultLimitNOFILE=//p' "$f" | tail -n1 | cut -d: -f1 | tr -dc '0-9')
     [ "${v:-0}" -gt "$sysd" ] 2>/dev/null && sysd="$v"
   done
@@ -2859,7 +3058,7 @@ step_unattended_optional() {
   local conf20 conf50
   conf20=$(sysroot_path /etc/apt/apt.conf.d/20auto-upgrades)
   conf50=$(sysroot_path /etc/apt/apt.conf.d/52vpsdazi-unattended.conf)
-  if [ -f "$conf20" ] && grep -q '"1"' "$conf20" 2>/dev/null; then
+  if [ -f "$conf20" ] && grep -q 'Unattended-Upgrade "1"' "$conf20" 2>/dev/null; then
     _EXEC_STEP_STATE="already_ok"
     _exec_detail "自动安全更新已有配置开启，保留不覆盖"
     return 0
@@ -2970,11 +3169,12 @@ step_ssh_key_optional() {
           _exec_detail "写入 authorized_keys 失败，密码登录保持原样"
           return 1
         fi
+        _exec_fix_ak_owner
       fi
       ip=$(hostname -I 2>/dev/null | awk '{print $1}'); [ -n "$ip" ] || ip="你的VPS地址"
       port=$(_exec_ssh_ports_known); port="${port%%,*}"; [ -n "$port" ] || port="你的SSH端口（端口无法确认，先核对）"
       echo "密钥已生成：私钥在 /root/vpsdazi-key-$_kdate/id_ed25519（目录 700、私钥 600，说明在同目录 说明.txt）"
-      echo "在你自己电脑上下载私钥：scp -P $port root@$ip:/root/vpsdazi-key-$_kdate/id_ed25519 ./id_ed25519"
+      echo "把私钥下载到你自己电脑的桌面（显眼、好找）：scp -P $port root@$ip:/root/vpsdazi-key-$_kdate/id_ed25519 ./id_ed25519"
       echo "下载后先收紧权限（否则报 Permissions too open）：chmod 600 ./id_ed25519"
       echo "然后用它登录验证：ssh -i ./id_ed25519 -p $port root@$ip"
       echo "下载并验证成功后，删掉服务器上的私钥副本：rm -rf /root/vpsdazi-key-$_kdate"

@@ -75,9 +75,9 @@ tool_iperf3_state() { # enabled|active|listen -> yes/no/unknown
     esac; return 0
   fi
   case "$1" in
-    enabled) [ "$(systemctl is-enabled iperf3 2>/dev/null)" = enabled ] && echo yes || echo no ;;
-    active) [ "$(systemctl is-active iperf3 2>/dev/null)" = active ] && echo yes || echo no ;;
-    listen) if ss -nlt 2>/dev/null | grep -Eq ':5201[[:space:]]'; then echo yes; else echo no; fi ;;
+    enabled) _v=$(systemctl is-enabled iperf3 2>/dev/null); case "$_v" in enabled) echo yes ;; disabled|masked|static|indirect|generated|transient) echo no ;; *) echo unknown ;; esac ;;
+    active) _v=$(systemctl is-active iperf3 2>/dev/null); case "$_v" in active) echo yes ;; inactive|failed) echo no ;; *) echo unknown ;; esac ;;
+    listen) if ! command -v ss >/dev/null 2>&1; then echo unknown; elif _o=$(ss -nlt 2>/dev/null); then if printf '%s\n' "$_o" | grep -Eq ':5201[[:space:]]'; then echo yes; else echo no; fi; else echo unknown; fi ;;
   esac
 }
 TOOL_IPERF3_GUARD_ACTIVE=""
@@ -115,7 +115,7 @@ tool_iperf3_guard_end() {
       return 0
     fi
     systemctl disable --now iperf3 >/dev/null 2>&1 || true
-    if [ "$(tool_iperf3_state listen)" = yes ]; then
+    if [ "$(tool_iperf3_state listen)" = yes ] || [ "$(tool_iperf3_state active)" = yes ] || [ "$(tool_iperf3_state enabled)" = yes ]; then
       echo "警告：iperf3 本次新启后自动关闭未完全成功，5201 仍在监听（无鉴权，谁都能刷流量）。请手动执行 systemctl disable --now iperf3 后用 ss -nltp | grep 5201 复核。"
       tool_history iperf3-guard "关闭本次新启 iperf3 失败，5201 仍监听"
       return 1
@@ -124,7 +124,11 @@ tool_iperf3_guard_end() {
     tool_history iperf3-guard "stop+disable 本次新启 iperf3，5201 已关闭"
     return 0
   fi
-  echo "iperf3：未发现新启的守护服务，5201 未监听，无需清理。"
+  if [ "$now_l" = unknown ] || [ "$now_e" = unknown ] || [ "$now_a" = unknown ]; then
+    echo "iperf3：状态无法确认（enabled=$now_e active=$now_a listen=$now_l），不要当成 5201 未监听；手动 ss -nltp | grep 5201 复核。"
+    return 1
+  fi
+  echo "iperf3：未发现新启的守护服务，5201 未监听（已验证），无需清理。"
   return 0
 }
 
@@ -151,6 +155,9 @@ tool_run_tty() { # $@=命令；stdin 接 /dev/tty（可用时），返回其退�
   # 时捕获型信号自动恢复默认，上游仍能被 Ctrl-C 停掉），跑完恢复。
   # 实测发现不加时上游被 Ctrl-C 后搭子也跟着 SIGINT 退出、回不了菜单。
   local rc prior_int terminal_state
+  # TERM 缺失/unknown 时 htop/ncdu/mtr 直接报 Error opening terminal
+  # （真机实证）；给个通用值，真终端的 TERM 不动。
+  case "${TERM:-}" in ''|unknown|dumb) TERM=xterm-256color; export TERM ;; esac
   prior_int=$(trap -p INT)
   terminal_state=$(stty -g </dev/tty 2>/dev/null) || terminal_state=""
   trap ':' INT
@@ -331,6 +338,8 @@ tool_cap_running() {
     fi
     # 首跳就读不到父进程 = 候选已消失，不算在跑
     [ -n "${ppid:-}" ] || continue
+    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+    case "$cmdline" in *"vpsdazi run"*|*"vpsdazi-run"*) continue ;; esac
     if [ "$1" = "iperf3" ]; then
       cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
       case " $cmdline " in
@@ -1769,11 +1778,16 @@ tool_xui_center() {
       return 0
     fi
     if tool_xui_native_cmd >/dev/null 2>&1; then
+      echo "3x-ui 已安装。回车=原生 x-ui 菜单；输入 2=搭子管理中心（备份菜单 6 / 恢复菜单 7 在那里）"
+      printf '请选择 [回车原生 / 2 搭子管理中心]：'
+      local _xc; IFS= read -r _xc || _xc=""
+      if [ "$_xc" = "2" ]; then tool_xui_center_menu; return $?; fi
       tool_xui_native
       return $?
     fi
-    echo "已检测到 3x-ui，但原生管理命令不可用；请核查安装状态。本次不重装、不覆盖。" >&2
-    return 2
+    echo "已检测到 3x-ui，但原生管理命令不可用，退回搭子管理中心（状态/备份/恢复）。本次不重装、不覆盖。"
+    tool_xui_center_menu
+    return $?
   fi
   if ! tool_is_tty; then
     echo "本机未检测到 3x-ui。安装需要交互终端确认，当前不是交互终端，已拒绝执行。" >&2
@@ -1877,7 +1891,7 @@ tool_run_binary() {
   tool_ensure_deps "$id" || return 1
   command -v curl >/dev/null 2>&1 || { echo "没有 curl，未执行。" >&2; return 1; }
   local tmpdir file actual rc target=""
-  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || return 1
+  tmpdir=$(mktemp -d "$(tool_tmp_base "$id")/vpsdazi-tool.XXXXXX") || return 1
   file="$tmpdir/pkg"
   if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 "$url" -o "$file"; then echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; tool_history run "$id download-failed"; return 1; fi
   actual=$(tool_sha256_of "$file")
@@ -1924,6 +1938,80 @@ tool_interpret() {
                echo "下一步：重要服务实际登录验证一次再决定换不换出口。" ;;
     *) return 0 ;;
   esac
+}
+
+# 下载锁定二进制到指定路径并校验（nexttrace/speedtest 预装用）
+tool_fetch_locked_binary() { # $1=id $2=dest
+  local arch lock_line url sha
+  arch=$(uname -m 2>/dev/null || echo unknown)
+  lock_line=$(tool_lock_binary "$1" "$arch")
+  url=$(printf '%s' "$lock_line" | cut -f1); sha=$(printf '%s' "$lock_line" | cut -f2)
+  [ -n "$url" ] && [ -n "$sha" ] || return 1
+  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 "$url" -o "$2" || return 1
+  [ "$(tool_sha256_of "$2")" = "$sha" ] || return 1
+}
+
+# NetQuality 小内存适配（真机实证）：上游按可用内存/28MB 估算并发，
+# 但 nexttrace 单进程实际 RSS 约 52MB，442MB 机器 5 并发即 Swap 抖动
+# 十几分钟跑不完；延迟章 930 个 mtr 任务无超时包裹，死目标可久等。
+# 搭子侧修法（不改上游）：预装锁定 nexttrace/speedtest（免上游
+# curl|bash 与 apt 装 speedtest），nexttrace 并发信号量限流，
+# mtr 单次调用加超时上限。结果口径不变，只是不再无限等。
+# shellcheck disable=SC2016 # shim 脚本内容故意单引号不展开
+tool_netquality_shim() { # $1=tmpdir -> 输出 shim 目录
+  local tmpdir="$1" shim="$1/shim" real_nt real_mtr slots avail
+  mkdir -p "$shim" || return 1
+  real_mtr=$(command -v mtr 2>/dev/null) || return 1
+  if command -v nexttrace >/dev/null 2>&1; then
+    real_nt=$(command -v nexttrace)
+  else
+    tool_fetch_locked_binary nexttrace "$tmpdir/nexttrace-real" || return 1
+    chmod +x "$tmpdir/nexttrace-real" || return 1
+    real_nt="$tmpdir/nexttrace-real"
+  fi
+  if ! command -v speedtest >/dev/null 2>&1; then
+    # -L 低数据模式上游仍检查 speedtest 存在，缺失会自行安装；
+    # 预置锁定版到 shim，上游见已存在即跳过自装。
+    tool_fetch_locked_binary speedtest "$tmpdir/speedtest.tgz" || return 1
+    tar --no-same-owner -xzf "$tmpdir/speedtest.tgz" -C "$shim" speedtest 2>/dev/null || return 1
+    chmod +x "$shim/speedtest" || return 1
+  fi
+  avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
+  slots=2; [ "${avail:-0}" -ge 1024 ] && slots=4
+  {
+    printf '#!/bin/sh\n'
+    printf 'cap=30\ncase " $* " in *" -c 1 "*) cap=8 ;; esac\n'
+    printf 'exec timeout -s SIGKILL "$cap" %s "$@"\n' "$real_mtr"
+  } > "$shim/mtr" || return 1
+  # nexttrace v1.7.7 raw 头行格式已变（"A -> B, 30 hops max"），
+  # 上游 net.sh 以含 "traceroute to" 判成功，永不命中→每目标重试
+  # 10 次（真机实证单次 31s、整章十几分钟）。shim 做两件事：
+  # 头行补回标记词；--parallel-requests 并发探针（31s→7s 实测）。
+  {
+    printf '#!/bin/bash\n'
+    printf 'i=1\nwhile [ "$i" -le %s ]; do\n' "$slots"
+    printf '  exec 9>"%s/.nt-slot-$i"\n' "$tmpdir"
+    printf '  if flock -n 9; then\n'
+    printf '    %s --parallel-requests 16 --timeout 1000 "$@" | sed "s/ hops max,/ hops max traceroute to,/"\n' "$real_nt"
+    printf '    exit "${PIPESTATUS[0]}"\n  fi\n'
+    printf '  i=$((i+1))\ndone\nsleep 1\nexec "$0" "$@"\n'
+  } > "$shim/nexttrace" || return 1
+  chmod +x "$shim/mtr" "$shim/nexttrace" || return 1
+  printf '%s' "$shim"
+}
+
+# 大文件工具的临时目录必须落在磁盘：/tmp 常是 tmpfs（约半内存），
+# NodeQuality 的 BenchOs.tar.gz 有 298MB，442MB 机器 /tmp 仅 222M，
+# 下载写满失败（真机实证 rc=6/23）。这类工具改用状态目录下 tmp。
+tool_tmp_base() { # $1=id
+  # 全部第三方工具临时目录放状态目录（真实磁盘）：/tmp 常是小 tmpfs，
+  # 大二进制解包（nezha 46M 等）+ 被杀遗留会把 tmpfs 撑满致解包失败（真机实证）。
+  local dir; dir=$(state_ensure_dir 2>/dev/null) || { printf '%s' "${TMPDIR:-/tmp}"; return; }
+  mkdir -p "$dir/tmp" 2>/dev/null && chmod 700 "$dir/tmp" 2>/dev/null
+  # 清理自己遗留的旧临时目录（>1 天、严格命名、非软链接），防中断残留累积
+  find "$dir/tmp" -maxdepth 1 -name 'vpsdazi-tool.*' -type d -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || true
+  find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'vpsdazi-tool.*' -type d -user root -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || true
+  printf '%s' "$dir/tmp"
 }
 
 # 外部适配器通用流程：说明 -> 确认 -> 下载 -> 校验 -> 运行 -> 清理 -> 记录
@@ -2020,7 +2108,7 @@ tool_run_external() {
     return 1
   fi
   local tmpdir script actual rc
-  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || {
+  tmpdir=$(mktemp -d "$(tool_tmp_base "$id")/vpsdazi-tool.XXXXXX") || {
     echo "无法创建临时目录，未执行。" >&2; return 1; }
   script="$tmpdir/$path"
   if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 "$url" -o "$script"; then
@@ -2051,14 +2139,53 @@ tool_run_external() {
   # shellcheck disable=SC2206
   [ -n "$env_str" ] && run_env=($env_str)
   chmod 700 "$tmpdir" 2>/dev/null || true
+  # NetQuality 小内存限流 shim（见 tool_netquality_shim）；失败不拦，
+  # 退回原样运行并如实告知可能很慢。
+  local run_path="$PATH" shim=""
+  if [ "$id" = netquality ]; then
+    shim=$(tool_netquality_shim "$tmpdir") && run_path="$shim:$PATH" \
+      || echo "提醒：限流准备失败，按上游原样运行，小内存机器可能十几分钟。"
+  fi
+  # NodeQuality 下载 BenchOS(298MB) 的 curl 无重试，DNS 抖动即失败；
+  # shim 给 curl 加重试（只影响本次运行的 PATH）。
+  if [ "$id" = nodequality ]; then
+    local real_curl; real_curl=$(command -v curl 2>/dev/null)
+    if [ -n "$real_curl" ] && mkdir -p "$tmpdir/shim"; then
+      printf '#!/bin/sh\nexec %s --retry 5 --retry-all-errors --retry-delay 2 "$@"\n' "$real_curl" > "$tmpdir/shim/curl" \
+        && chmod +x "$tmpdir/shim/curl" && run_path="$tmpdir/shim:$PATH"
+    fi
+  fi
+  # WARP 上游先问语言（1 英文/2 中文），预置语言文件免问（官方
+  # select_language 读 /etc/wireguard/language，内容 C/E）；已有不覆盖。
+  if [ "$id" = warp ]; then
+    local lang_file
+    lang_file=$(tool_sysroot_path /etc/wireguard/language)
+    if [ ! -s "$lang_file" ]; then
+      mkdir -p "$(dirname "$lang_file")" 2>/dev/null \
+        && printf 'C\n' > "$lang_file" 2>/dev/null \
+        && echo "已预置 WARP 中文界面（/etc/wireguard/language），打开直接进菜单。"
+    fi
+  fi
   # 第三方最小环境：env -i 只给 PATH/HOME/TERM/LANG，root 运行非沙箱如实告知
   case "$id" in nodequality|netquality|hardwarequality) echo "注意：$id 以 root 运行、非沙箱隔离，会下载后续内容；已在私有临时目录运行（NodeQuality 另用临时 chroot，均非沙箱）。" ;; esac
-  if [ "${#run_env[@]}" -gt 0 ]; then
-    ( cd "$tmpdir" && tool_run_tty env -i PATH="$PATH" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" "${run_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
+  if [ "$id" = nodequality ]; then
+    # 上游 post_cleanup 正常完成也 exit 1（真机实证：报告链接已生成
+    # 仍退出码 1）。tee 留日志，以报告链接为成功证据，不冒充也不误报。
+    # shellcheck disable=SC2016 # $1..$6 是内层 bash 的位置参数，故意不展开
+    ( cd "$tmpdir" && tool_run_tty bash -c 'env -i PATH="$1" HOME="$2" TERM="$3" LANG="$4" bash "$5" 2>&1 | tee "$6"; exit "${PIPESTATUS[0]}"' _ "$run_path" "${HOME:-/root}" "${TERM:-xterm}" "${LANG:-C.UTF-8}" "$script" "$tmpdir/nq.log" )
+    rc=$?
+    if [ "$rc" -ne 0 ] && grep -aq 'nodequality.com/r/' "$tmpdir/nq.log" 2>/dev/null; then
+      echo "NodeQuality 测评完成，报告链接：$(grep -ao 'https://nodequality.com/r/[^ ]*' "$tmpdir/nq.log" | head -1)"
+      echo "（上游清理后退出码为 $rc，属其已知问题；报告已生成，按成功处理。）"
+      rc=0
+    fi
+  elif [ "${#run_env[@]}" -gt 0 ]; then
+    ( cd "$tmpdir" && tool_run_tty env -i PATH="$run_path" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" "${run_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
+    rc=$?
   else
-    ( cd "$tmpdir" && tool_run_tty env -i PATH="$PATH" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
+    ( cd "$tmpdir" && tool_run_tty env -i PATH="$run_path" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
+    rc=$?
   fi
-  rc=$?
   rm -rf "$tmpdir"
   [ "$id" = tcpfit ] && tool_iperf3_guard_end
   tool_history run "$id exit=$rc"
@@ -2084,7 +2211,7 @@ tool_run_archive() {
   tool_ensure_deps "$id" || return 1
   command -v curl >/dev/null 2>&1 || { echo "没有 curl，未执行。" >&2; return 1; }
   local tmpdir file actual rc bin=""
-  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || return 1
+  tmpdir=$(mktemp -d "$(tool_tmp_base "$id")/vpsdazi-tool.XXXXXX") || return 1
   file="$tmpdir/pkg"
   curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 "$url" -o "$file" || { echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
   actual=$(tool_sha256_of "$file")
@@ -2116,9 +2243,10 @@ tool_run_archive() {
     dest=$(tool_sysroot_path "/usr/local/bin/$cmd_name")
     mkdir -p "$(dirname "$dest")" || { echo "无法创建安装目录，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
     if [ -e "$dest" ]; then
-      local old_ver new_ver
-      old_ver=$("$dest" --version 2>/dev/null | head -n 1); [ -n "$old_ver" ] || old_ver=$("$dest" version 2>/dev/null | head -n 1)
-      new_ver=$("$bin" --version 2>/dev/null | head -n 1); [ -n "$new_ver" ] || new_ver=$("$bin" version 2>/dev/null | head -n 1)
+      local old_ver new_ver ver_arg=--version
+      case "$id" in ddns) ver_arg=-v ;; nezha|caddy) ver_arg=version ;; esac
+      old_ver=$(timeout 5 "$dest" "$ver_arg" 2>/dev/null | head -n 1)
+      new_ver=$(timeout 5 "$bin" "$ver_arg" 2>/dev/null | head -n 1)
       echo "已存在 $dest（现有：${old_ver:-版本无法确认}；锁定新版：${new_ver:-$(tool_lock_field "$id" version)}）。"
       printf '覆盖替换吗？回车=不覆盖（用现有程序继续），y=备份原文件后替换：'
       local ow; IFS= read -r ow || ow=""
@@ -2135,7 +2263,11 @@ tool_run_archive() {
       if ! { cp "$bin" "$dest.tmp" && chmod 755 "$dest.tmp" && mv "$dest.tmp" "$dest"; }; then echo "安装 $cmd_name 失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; fi
       bin="$dest"
     fi
-    echo "校验通过，程序在 $dest，以后直接敲 ${cmd_name/keep/现有命令} 就能用。"
+    if [ "$cmd_name" = "keep" ]; then
+      echo "使用现有程序 $dest（未校验其版本与来源，是你机器上原有的）。"
+    else
+      echo "校验通过，程序在 $dest，以后直接敲 $cmd_name 就能用。"
+    fi
   else
     echo "校验通过，运行 $id 原生程序。"
   fi
@@ -2170,18 +2302,20 @@ tool_run_archive() {
              echo "前台运行：Ctrl-C 或断开 SSH 就会停，停了就不再更新解析；下次直接敲 ddns-go -l 127.0.0.1:9876。"
              tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$?
            fi ;;
-    ecs) echo "融合怪 ECS 整机测评开始，耗时耗流量，不上传报告；先选语言，回车选中文。"; tool_run_tty "$bin" -upload=false; rc=$? ;;
+    ecs) echo "融合怪 ECS 整机测评开始（中文、非菜单直跑），耗时耗流量，不上传报告。"; tool_run_tty "$bin" -menu=false -l zh -upload=false -privacy; rc=$? ;;
     nezha) echo "哪吒 Agent 已安装。先在你的哪吒面板添加服务器，再在下面原生配置编辑里填面板地址和密钥。"
            # v2.5.2 实测：edit/service 子命令存在；默认配置在程序同目录
            # （/usr/local/bin/config.yml 不合适），显式用 /etc/nezha-agent/config.yml
            local nz_conf; nz_conf=$(tool_sysroot_path /etc/nezha-agent/config.yml)
            mkdir -p "$(dirname "$nz_conf")" && chmod 700 "$(dirname "$nz_conf")" 2>/dev/null
            tool_run_tty "$bin" edit -c "$nz_conf"; rc=$?
-           if [ "$rc" -eq 0 ] && [ -s "$nz_conf" ] && grep -Eq '^[[:space:]]*server:[[:space:]]*[^[:space:]#]' "$nz_conf"; then
+           local nz_server=""
+           [ -s "$nz_conf" ] && nz_server=$(sed -n 's/^[[:space:]]*server:[[:space:]]*//p' "$nz_conf" | head -1 | tr -d "\"' " | cut -d# -f1)
+           if [ "$rc" -eq 0 ] && [ -n "$nz_server" ]; then
              chmod 600 "$nz_conf" 2>/dev/null || true
              echo "配置已保存到 $nz_conf，正在安装并启动 nezha-agent 服务……"
              "$bin" service -c "$nz_conf" install && "$bin" service -c "$nz_conf" start; rc=$?
-             [ "$rc" -eq 0 ] && echo "nezha-agent 服务已启动，去面板看这台机器是否上线。"
+             [ "$rc" -eq 0 ] && if systemctl is-active --quiet nezha-agent 2>/dev/null; then echo "nezha-agent 服务已启动（is-active 验证），去面板看这台机器是否上线。"; else echo "警告：nezha-agent 安装命令成功但服务未在运行，查 systemctl status nezha-agent。"; rc=1; fi
            elif [ "$rc" -eq 0 ]; then
              echo "配置编辑退出但面板地址为空或没生成配置文件（可能中途取消），没有安装服务。重跑本工具或手动 nezha-agent edit -c $nz_conf。"
              rc=2
@@ -2199,7 +2333,7 @@ tool_run_archive() {
             echo "  备份：restic -r /备份目录 backup /要备份的目录"
             echo "  查看快照：restic -r /备份目录 snapshots"
             printf '输入 restic 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
-            case " $args " in *" sync "*|*" forget "*|*" prune "*|*" delete "*)
+            case " $args " in *" sync "*|*" forget "*|*" prune "*|*" delete "*|*" purge "*|*" move "*|*" rewrite "*|*" dedupe "*|*" cleanup "*)
               echo "警告：删除类操作，先加 --dry-run 预览清单再执行。"
               tool_require_fn confirm_danger "restic 删除操作" || return 1
               confirm_danger "确认执行删除类操作吗？" || { echo "已取消。"; rm -rf "$tmpdir"; return 2; } ;;
@@ -2211,7 +2345,7 @@ tool_run_archive() {
             echo "  查看远程：rclone lsd 远程名: ；复制：rclone copy 本地目录 远程名:目标目录"
             echo "  sync 会删目标多余文件，先加 --dry-run 预览"
             printf '输入 rclone 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
-            case " $args " in *" sync "*|*" forget "*|*" prune "*|*" delete "*)
+            case " $args " in *" sync "*|*" forget "*|*" prune "*|*" delete "*|*" purge "*|*" move "*|*" rewrite "*|*" dedupe "*|*" cleanup "*)
               echo "警告：删除类操作，先加 --dry-run 预览清单再执行。"
               tool_require_fn confirm_danger "rclone 删除操作" || return 1
               confirm_danger "确认执行删除类操作吗？" || { echo "已取消。"; rm -rf "$tmpdir"; return 2; } ;;
@@ -2273,8 +2407,11 @@ tool_docker() {
   if [ -f "$_dj" ]; then
     grep -q log-driver "$_dj" 2>/dev/null || echo "提示：已有 daemon.json 未设日志轮转，为不覆盖你的配置未自动合并；建议手动加 log-driver json-file 与 max-size 10m/max-file 3。现有容器不继承新默认，需重建才生效。"
   else
-    printf '{\n  "log-driver": "json-file",\n  "log-opts": {"max-size": "10m", "max-file": "3"}\n}\n' > "$_dj" 2>/dev/null || true
-    echo "已写 Docker 日志轮转默认（10m x 3）；现有容器不继承，重建后生效。"
+    if printf '{\n  "log-driver": "json-file",\n  "log-opts": {"max-size": "10m", "max-file": "3"}\n}\n' > "$_dj" 2>/dev/null && grep -q log-driver "$_dj"; then
+      echo "已写 Docker 日志轮转默认（10m x 3）；现有容器不继承，重建后生效。"
+    else
+      echo "警告：Docker 日志轮转默认写入失败（$_dj），容器日志可能无限增长，请手动设置。"
+    fi
   fi
   tool_systemctl enable --now docker 2>/dev/null || service docker start 2>/dev/null || true
   tool_history docker "installed 官方 apt 源，日志 $docker_log"
@@ -2298,7 +2435,7 @@ tool_acme_ensure() {
   tool_ensure_deps acme || return 1
   command -v curl >/dev/null 2>&1 || { echo "没有 curl，无法下载 acme.sh。" >&2; return 1; }
   local tmpdir script actual
-  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-acme.XXXXXX") || return 1
+  tmpdir=$(mktemp -d "$(tool_tmp_base acme)/vpsdazi-acme.XXXXXX") || return 1
   script="$tmpdir/acme.sh"
   if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
       "https://raw.githubusercontent.com/acmesh-official/acme.sh/b97f768379c96213161ff2f8d2ae8a67dbf0411b/acme.sh" -o "$script"; then
@@ -2620,6 +2757,10 @@ EOF
         tool_xui_center "$@"
         return $?
       fi
+      case "$id" in
+        docker|acme)
+          if [ "$#" -gt 0 ]; then echo "$id 不接受额外参数，进菜单后按提示操作。" >&2; return 2; fi ;;
+      esac
       if [ "$id" = "acme" ]; then
         tool_acme "$@"
         return $?

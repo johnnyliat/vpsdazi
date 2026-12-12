@@ -62,6 +62,9 @@ detect_pkg_installed() { # pkg
   if dpkg-query -W -f='${Package} ${Status} ${Provides}\n' 2>/dev/null | grep -q "install ok installed.*\b$pkg\b"; then return 0; fi
   # 命令兜底：dig 在即 dnsutils 系已可用
   case "$pkg" in bind9-dnsutils|dnsutils) command -v dig >/dev/null 2>&1 && return 0 ;; esac
+  # 同功能替代包：装了完整版 mtr 就不装 mtr-tiny（两者冲突，
+  # --no-remove 会整步失败；真机实证 NetQuality 装过 mtr 后中招）
+  case "$pkg" in mtr-tiny) dpkg -s mtr 2>/dev/null | grep -q '^Status: install ok installed' && return 0 ;; esac
   return 1
 }
 # journalctl --disk-usage 单位换算 MB（B/K/M/G/T，1024 进制）
@@ -109,8 +112,8 @@ detect_collect() {
   D_MEM_EFFECTIVE_MB="unknown"; D_CPU_EFFECTIVE="unknown"; D_CGROUP_LIMITED="unknown"
   D_DISK_TOTAL="unknown"; D_DISK_USED_PCT="unknown"; D_INODE_USED_PCT="unknown"
   D_DISK_FREE_GB="unknown"
-  D_SWAP_MB="0"; D_ZRAM="no"; D_SWAP_DETAIL="unknown"; D_OOM_COUNT="unknown"
-  D_IS_ROOT="no"; D_HAS_SUDO="no"
+  D_SWAP_MB="unknown"; D_ZRAM="unknown"; D_SWAP_DETAIL="unknown"; D_OOM_COUNT="unknown"
+  D_IS_ROOT="unknown"; D_HAS_SUDO="unknown"
   D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
   D_SSH_SESSION_PORT="unknown"; D_SSH_SOCKET="unknown"; D_SSH_MATCH="unknown"
   D_GAI_IPV4_PREF="unknown"
@@ -121,11 +124,11 @@ detect_collect() {
   D_DNS="unknown"; D_TIMEZONE="unknown"; D_TIMESYNC="unknown"
   D_TIMESYNC_SERVICE="unknown"
   D_FAILED_SERVICES="unknown"; D_REBOOT_REQUIRED="unknown"
-  D_HAS_3XUI="no"; D_HAS_DOCKER="no"; D_HAS_NGINX="no"; D_TCPFIT="no"; D_TCPFIT_MANAGED="no"
+  D_HAS_3XUI="unknown"; D_HAS_DOCKER="unknown"; D_HAS_NGINX="unknown"; D_TCPFIT="unknown"; D_TCPFIT_MANAGED="unknown"
   D_DOCKER_PUBLISHED="unknown"
   D_LISTENERS="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
-  D_CONFIG_SOURCE="unknown"; D_PROTECT_MODE="no"; D_PROTECT_REASONS="none"
-  D_CLOUD_INIT="no"; D_CLOUD_INIT_RUNNING="unknown"
+  D_CONFIG_SOURCE="unknown"; D_PROTECT_MODE="unknown"; D_PROTECT_REASONS="unknown-evidence"
+  D_CLOUD_INIT="unknown"; D_CLOUD_INIT_RUNNING="unknown"
   D_APT_BUSY="unknown"; D_PKG_MISSING="unknown"; D_FAIL2BAN="unknown"
   D_JOURNAL_MB="unknown"; D_JOURNAL_LIMIT="unknown"; D_LOAD="unknown"
   D_NAT_STATE="unknown"; D_ROOT_FS="unknown"; D_FSTAB_SWAP="unknown"
@@ -320,18 +323,19 @@ detect_protect_mode() {
 # cgroup 有效资源：容器里 /proc 是宿主数据，必须读 cgroup v2/v1 限额取小。
 # 读不到限额文件=不限或无法确认，如实标 unknown，不拿宿主值冒充有效值。
 detect_cgroup_limits() {
-  D_MEM_EFFECTIVE_MB="$D_MEM_MB"; D_CPU_EFFECTIVE="$D_CPU"; D_CGROUP_LIMITED="no"
+  D_MEM_EFFECTIVE_MB="$D_MEM_MB"; D_CPU_EFFECTIVE="$D_CPU"; D_CGROUP_LIMITED="unknown"
+  local _cg_readable=0
   local cg="" line mem="" cpuq="" cpup="" eff
   local p2; p2=$(detect_sys_path /proc/self/cgroup)
   [ -r "$p2" ] && cg=$(awk -F: '$2==""{print $3; exit}' "$p2" 2>/dev/null)
   local base; base=$(detect_sys_path "/sys/fs/cgroup${cg}")
-  if [ -r "$base/memory.max" ]; then
+  if [ -r "$base/memory.max" ]; then _cg_readable=1
     mem=$(cat "$base/memory.max" 2>/dev/null)
     case "$mem" in ''|max) ;; *[!0-9]*) ;; *)
       eff=$((mem/1048576))
       if [ "$D_MEM_MB" = "unknown" ] || [ "$eff" -lt "$D_MEM_MB" ]; then D_MEM_EFFECTIVE_MB="$eff"; D_CGROUP_LIMITED="yes"; fi ;;
     esac
-  elif [ -r "$(detect_sys_path /sys/fs/cgroup/memory/memory.limit_in_bytes)" ]; then
+  elif [ -r "$(detect_sys_path /sys/fs/cgroup/memory/memory.limit_in_bytes)" ]; then _cg_readable=1
     mem=$(cat "$(detect_sys_path /sys/fs/cgroup/memory/memory.limit_in_bytes)" 2>/dev/null)
     case "$mem" in ''|*[!0-9]*) ;; *)
       if [ "$mem" -lt 1125899906842624 ]; then
@@ -340,7 +344,7 @@ detect_cgroup_limits() {
       fi ;;
     esac
   fi
-  if [ -r "$base/cpu.max" ]; then
+  if [ -r "$base/cpu.max" ]; then _cg_readable=1
     read -r cpuq cpup < "$base/cpu.max" 2>/dev/null || true
     case "$cpuq" in ''|max) ;; *[!0-9]*) ;; *)
       case "$cpup" in ''|*[!0-9]*|0) ;; *)
@@ -350,7 +354,8 @@ detect_cgroup_limits() {
     esac
   fi
   # cpuset 进一步收窄
-  local cs=""; [ -r "$base/cpuset.cpus.effective" ] && cs=$(cat "$base/cpuset.cpus.effective" 2>/dev/null)
+  local cs=""; if [ -r "$base/cpuset.cpus.effective" ]; then _cg_readable=1; cs=$(cat "$base/cpuset.cpus.effective" 2>/dev/null); fi
+  [ "$_cg_readable" -eq 1 ] && [ "$D_CGROUP_LIMITED" = "unknown" ] && D_CGROUP_LIMITED="no"
   if [ -n "$cs" ]; then
     eff=$(printf '%s' "$cs" | awk -F, '{n=0; for(i=1;i<=NF;i++){ if($i ~ /-/){split($i,a,"-"); n+=a[2]-a[1]+1} else if($i!="") n++ } print n}')
     case "$eff" in ''|*[!0-9]*|0) ;; *)
@@ -388,7 +393,7 @@ detect_gai() {
   fi
 }
 detect_basic() {
-  local v p
+  local v p _hp
   p=$(detect_sys_path /etc/os-release)
   if [ -r "$p" ]; then
     # 只解析需要的字段，不 source 整个文件
@@ -397,6 +402,7 @@ detect_basic() {
     D_OS_VERSION=$(ro sed -n 's/^VERSION_ID=//p' "$p" | tr -d '"' | head -n1)
     D_OS_PRETTY=$(ro sed -n 's/^PRETTY_NAME=//p' "$p" | tr -d '"' | head -n1)
     [ -n "$D_OS_ID" ] || D_OS_ID="unknown"
+    [ -n "$D_OS_ID_LIKE" ] || D_OS_ID_LIKE="unknown"
     [ -n "$D_OS_VERSION" ] || D_OS_VERSION="unknown"
     [ -n "$D_OS_PRETTY" ] || D_OS_PRETTY="未知系统"
   fi
@@ -455,8 +461,13 @@ detect_basic() {
     fi
   fi
   if command -v systemctl >/dev/null 2>&1; then
-    v=$(ro systemctl --failed --no-legend --plain | wc -l | tr -d ' ')
-    [ -n "$v" ] && D_FAILED_SERVICES="$v"
+    local _fs_out _fs_rc
+    _fs_out=$(systemctl --failed --no-legend --plain 2>/dev/null); _fs_rc=$?
+    if [ "$_fs_rc" -eq 0 ]; then
+      D_FAILED_SERVICES=$(printf '%s' "$_fs_out" | grep -c . || true)
+    else
+      D_FAILED_SERVICES="unknown"
+    fi
   fi
   if [ -e "$(detect_sys_path /var/run/reboot-required)" ]; then
     D_REBOOT_REQUIRED="yes"
@@ -464,13 +475,26 @@ detect_basic() {
     D_REBOOT_REQUIRED="no"
   fi
 
+  # 查全标准路径才下 no 结论；查不到保持 unknown 不猜（非 root PATH 常缺 sbin）
+  D_HAS_3XUI="no"
+  for _hp in /usr/local/x-ui /etc/x-ui/x-ui.db /usr/local/bin/x-ui /usr/bin/x-ui; do
+    [ -e "$(detect_sys_path "$_hp")" ] && D_HAS_3XUI="yes"
+  done
   command -v x-ui >/dev/null 2>&1 && D_HAS_3XUI="yes"
-  [ -d "$(detect_sys_path /usr/local/x-ui)" ] && D_HAS_3XUI="yes"
+  D_HAS_DOCKER="no"
+  for _hp in /usr/bin/docker /usr/local/bin/docker /snap/bin/docker; do
+    [ -e "$(detect_sys_path "$_hp")" ] && D_HAS_DOCKER="yes"
+  done
   command -v docker >/dev/null 2>&1 && D_HAS_DOCKER="yes"
+  D_HAS_NGINX="no"
+  for _hp in /usr/sbin/nginx /usr/bin/nginx /usr/local/sbin/nginx /etc/nginx/nginx.conf; do
+    [ -e "$(detect_sys_path "$_hp")" ] && D_HAS_NGINX="yes"
+  done
   command -v nginx >/dev/null 2>&1 && D_HAS_NGINX="yes"
   # tcpfit 所有权拆分：已安装（D_TCPFIT）≠ 管理 Swap/BBR
   # （D_TCPFIT_MANAGED）。只有调优记录/sysctl 配置痕迹才算管理；
   # 只装未调优不跳过搭子 Swap/BBR。
+  D_TCPFIT="no"; D_TCPFIT_MANAGED="no"
   if command -v tcpfit >/dev/null 2>&1 || [ -e "$(detect_sys_path /usr/local/bin/tcpfit)" ]; then
     D_TCPFIT="yes"
   fi
@@ -485,8 +509,13 @@ detect_basic() {
     v=$(ro journalctl --disk-usage | detect_journal_mb_parse)
     [ -n "$v" ] && D_JOURNAL_MB="$v"
     # OOM 记录：只数最近日志里有没有，不下结论
-    v=$(ro journalctl -k --no-pager -n 2000 | grep -ci 'out of memory' || true)
-    [ -n "$v" ] && D_OOM_COUNT="$v"
+    local _oom_out _oom_rc
+    _oom_out=$(journalctl -k --no-pager -n 2000 2>/dev/null); _oom_rc=$?
+    if [ "$_oom_rc" -eq 0 ]; then
+      D_OOM_COUNT=$(printf '%s' "$_oom_out" | grep -ci 'out of memory' || true)
+    else
+      D_OOM_COUNT="unknown"
+    fi
   fi
 }
 
@@ -494,7 +523,7 @@ detect_basic() {
 detect_swap_detail() {
   local p kinds
   p=$(detect_sys_path /proc/swaps)
-  if [ ! -r "$p" ]; then D_SWAP_DETAIL="unknown"; return 0; fi
+  if [ ! -r "$p" ]; then D_SWAP_DETAIL="unknown"; D_ZRAM="unknown"; return 0; fi
   kinds=$(ro awk 'NR>1 && NF>=2 {
     if ($1 ~ /zram/) print "zram"
     else if ($2 == "file") print "file"
@@ -507,7 +536,7 @@ detect_swap_detail() {
     unknown) D_SWAP_DETAIL="unknown" ;;
     *) D_SWAP_DETAIL="mixed" ;;
   esac
-  case ",$kinds," in *,zram,*) D_ZRAM="yes" ;; esac
+  case ",$kinds," in *,zram,*) D_ZRAM="yes" ;; *) D_ZRAM="no" ;; esac
 }
 
 detect_identity() {
@@ -536,7 +565,11 @@ detect_listeners() {
   fi
   _detect_ss_tcp="$tcp_out"; _detect_ss_ok="yes"
   udp_out=$(ss -ulnp 2>/dev/null); rc=$?
-  if [ "$rc" -ne 0 ]; then udp_out=$(ss -uln 2>/dev/null) || udp_out=""; fi
+  _detect_udp_ok="yes"
+  if [ "$rc" -ne 0 ]; then
+    udp_out=$(ss -uln 2>/dev/null); rc=$?
+    if [ "$rc" -ne 0 ]; then udp_out=""; _detect_udp_ok="no"; fi
+  fi
   detect_parse_listeners "$tcp_out" tcp
   local tcp_ports="$_detect_listener_ports" detail="$_detect_listener_detail"
   local unknown_candidates="$_detect_unknown_candidates"
@@ -581,7 +614,7 @@ detect_parse_listeners() {
 # （53 是 DNS 常见端口，算已知；面板常见端口不算已知）
 detect_unknown_listeners() {
   local known="80,443,53" p result=""
-  if [ "$_detect_ss_ok" != "yes" ]; then
+  if [ "$_detect_ss_ok" != "yes" ] || [ "${_detect_udp_ok:-yes}" != "yes" ]; then
     D_UNKNOWN_LISTENERS="unknown"; return 0
   fi
   [ "$D_SSH_PORTS" != "unknown" ] && known="$known,$D_SSH_PORTS"
@@ -820,11 +853,7 @@ detect_firewall() {
     D_FW="unknown"; D_FW_RULES="unknown"; D_FW_DEFAULT_IN="unknown"
   elif [ "$nft_state" = "ok" ] || [ "$ipt_state" = "ok" ]; then
     D_FW="none-detected"; D_FW_RULES="0"
-    if [ "$ipt_default" != "unknown" ]; then
-      D_FW_DEFAULT_IN="$ipt_default"
-    else
-      D_FW_DEFAULT_IN="allow"
-    fi
+    D_FW_DEFAULT_IN="$ipt_default"
   else
     D_FW="none-detected"; D_FW_RULES="0"; D_FW_DEFAULT_IN="unknown"
   fi

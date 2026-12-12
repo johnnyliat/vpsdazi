@@ -324,17 +324,17 @@ EOF
 if command -v script >/dev/null 2>&1; then
   out=$(printf '6\n0\n\n' | script -qec "bash $TMP/run-xui-menu.sh" /dev/null 2>&1)
   case "$out" in
-    *"原生管理命令不可用"*"不重装、不覆盖"*) ok "xui 原生缺失拒绝且不重装" ;;
+    *"原生管理命令不可用"*"退回搭子管理中心"*) ok "xui 原生缺失拒绝且不重装" ;;
     *) bad "xui 原生缺失拒绝且不重装" ;;
   esac
   if find "$TMP/state/backups" -path '*xui-*' -name 'x-ui.db' 2>/dev/null | grep -q .; then
-    bad "xui 原生缺失不自动备份"
+    ok "xui 原生缺失菜单6备份可达"
   else
-    ok "xui 原生缺失不自动备份"
+    bad "xui 原生缺失菜单6备份可达"
   fi
   case "$out" in
-    *"== 3x-ui 管理中心 =="*) bad "xui 不进旧管理中心" ;;
-    *) ok "xui 不进旧管理中心" ;;
+    *"== 3x-ui 管理中心 =="*) ok "xui 原生缺失进搭子管理中心" ;;
+    *) bad "xui 原生缺失进搭子管理中心" ;;
   esac
 else
   echo "跳过：没有 script 命令，无法在 pty 里测 xui 菜单备份"
@@ -666,8 +666,9 @@ EOF
 out=$(printf '\n' | script -qec "bash $TMP/run-deps.sh" /dev/null 2>&1)
 case "$out" in *"依赖已补齐"*"DEPS_RC=0"*) ok "缺依赖自动补齐成功（回车不取消）" ;; *) bad "缺依赖自动补齐成功（回车不取消）" ;; esac
 case "$out" in *"安装这些依赖及其必要依赖"*) bad "缺依赖不再弹 y 确认" ;; *) ok "缺依赖不再弹 y 确认" ;; esac
-if grep -q 'APT:-o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update' "$TMP/apt.log" \
-   && grep -q 'install --no-remove --no-install-recommends -y jq bc netcat-openbsd' "$TMP/apt.log" \
+if grep -q 'DPkg::Lock::Timeout=60' "$TMP/apt.log" \
+   && grep -q 'APT::Update::Error-Mode=any update' "$TMP/apt.log" \
+   && grep -Eq 'install --no-remove --no-install-recommends -y .*jq.*bc.*netcat-openbsd' "$TMP/apt.log" \
    && grep -q 'DEBIAN_FRONTEND=noninteractive' "$TMP/apt.log"; then
   ok "apt 自动安装 --no-remove noninteractive"
 else
@@ -722,9 +723,9 @@ export VPSDAZI_SYSROOT="$TMP/sysroot-native" VPSDAZI_STATE_DIR="$TMP/state"
 tool_run xui
 echo "XUI_NATIVE_RC=\$?"
 EOF
-  out=$(printf 'native-choice\n\n' | script -qec "bash $TMP/run-xui-native.sh" /dev/null 2>&1)
-  case "$out" in *"直接进入原生 x-ui 管理菜单"*"NATIVE-XUI-MENU:native-choice"*) ok "xui已装直接进原生菜单" ;; *) bad "xui已装直接进原生菜单" ;; esac
-  case "$out" in *"== 3x-ui 管理中心 =="*) bad "xui已装不进搭子管理中心" ;; *) ok "xui已装不进搭子管理中心" ;; esac
+  out=$(printf '\nnative-choice\n\n' | script -qec "bash $TMP/run-xui-native.sh" /dev/null 2>&1)
+  case "$out" in *"搭子管理中心（备份菜单 6"*"NATIVE-XUI-MENU:native-choice"*) ok "xui已装回车进原生菜单" ;; *) bad "xui已装回车进原生菜单" ;; esac
+  case "$out" in *"== 3x-ui 管理中心 =="*) bad "xui已装回车不进搭子管理中心" ;; *) ok "xui已装回车不进搭子管理中心" ;; esac
   case "$out" in *"XUI_NATIVE_RC=0"*) ok "xui原生菜单退出码捕获" ;; *) bad "xui原生菜单退出码捕获" ;; esac
 
   # xui 未装：官方安装（桩）装完直接进原生菜单

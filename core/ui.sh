@@ -221,7 +221,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-2.2.1}"
+  echo "${VPSDAZI_VERSION:-2.2.2}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -362,15 +362,28 @@ ui_home() {
   local mem_gb="未知"
   [[ "$D_MEM_MB" =~ ^[0-9]+$ ]] && mem_gb=$(awk -v m="$D_MEM_MB" 'BEGIN{printf "%.1f GB",m/1024}')
   ui_logo
-  ui_paint '2' "${D_OS_PRETTY:-未知系统} · ${D_ARCH} · ${D_CPU} 核 / ${mem_gb}" 2
-  echo ""
-  ui_menu_item 1 'VPS新开机一条龙优化' '刚买的 VPS 先选这个，配好更新、防火墙、时间和安全'
-  echo ""
-  ui_menu_item 2 '精选常用VPS脚本合集' '查 IP、测线路、跑分、装面板和证书，选编号直接运行'
-  echo ""
-  ui_menu_item 0 '退出' ''
-  echo ""
-  ui_paint '2' '急救：vpsdazi history（恢复备份）· vpsdazi doctor（排查）' 2
+  if [ "$(ui_width)" -lt 50 ]; then
+    ui_paint '2' "${D_OS_PRETTY:-未知系统} · ${D_CPU} 核 / ${mem_gb}" 2
+    echo ""
+    ui_menu_item 1 'VPS新开机一条龙优化' '新机先选这个，配好安全与性能'
+    echo ""
+    ui_menu_item 2 '精选常用VPS脚本合集' '测线路、跑分、装面板，选编号运行'
+    echo ""
+    ui_menu_item 0 '退出' ''
+    echo ""
+    ui_paint '2' '急救：vpsdazi doctor（排查）' 2
+    ui_paint '2' '恢复：vpsdazi history（备份）' 2
+  else
+    ui_paint '2' "${D_OS_PRETTY:-未知系统} · ${D_ARCH} · ${D_CPU} 核 / ${mem_gb}" 2
+    echo ""
+    ui_menu_item 1 'VPS新开机一条龙优化' '刚买的 VPS 先选这个，配好更新、防火墙、时间和安全'
+    echo ""
+    ui_menu_item 2 '精选常用VPS脚本合集' '查 IP、测线路、跑分、装面板和证书，选编号直接运行'
+    echo ""
+    ui_menu_item 0 '退出' ''
+    echo ""
+    ui_paint '2' '急救：vpsdazi history（恢复备份）· vpsdazi doctor（排查）' 2
+  fi
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
     ui_paint '1;33' '需要管理员的操作请先 sudo -i 切管理员，再运行 vpsdazi。' 2
   fi
@@ -985,6 +998,8 @@ ui_toolbox_search() {
 }
 
 ui_history() {
+  local _readonly=0
+  [ "${1:-}" = "--raw" ] && _readonly=1
   ui_title "操作记录与恢复"
   echo "做什么：看搭子改过什么、备份在哪、怎么恢复。好处是改错有退路；本页只读展示，不执行恢复。"
   echo ""
@@ -1028,7 +1043,8 @@ ui_history() {
     if [ "${_bcount:-0}" -gt 20 ] 2>/dev/null || { [ -n "${_bsize:-}" ] && [ "$_bsize" -gt 100 ] 2>/dev/null; }; then
       echo "提示：备份偏多/偏大。搭子不会自动删，你确认后才手动清理旧备份。"
     fi
-    if [ -t 0 ] && [ "${_bcount:-0}" -gt 10 ] 2>/dev/null; then
+    if [ "$_readonly" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${_bcount:-0}" -gt 10 ] 2>/dev/null; then
+      local _hist_lock_preheld="${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}"
       printf '手动清理旧备份吗？只删最旧的、保留最近 10 份（最近一份恢复点绝不删）。[y 清理 / 回车不删]：'
       local _ans; IFS= read -r _ans || _ans=""
       case "$_ans" in
@@ -1038,8 +1054,9 @@ ui_history() {
           elif declare -F state_mutation_lock >/dev/null 2>&1 && [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ] && ! state_mutation_lock; then
             echo "另一个 vpsdazi 正在改系统，没有删除任何备份。"
           else
+            # 只释放自己本次取得的锁：进入前已持有则不是自己的
             local _lock_owned=0
-            [ -n "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ] && _lock_owned=1
+            [ -z "${_hist_lock_preheld:-}" ] && _lock_owned=1
             # 按 mtime 排序（不用字典序，xui- 前缀会排错）；配置备份与
             # xui 备份分开各保留最近 10 份，绝不删最近一份恢复点
             local _grp _dirs _total _del _i _d
@@ -1254,25 +1271,35 @@ ui_hist_preview_config() {
     echo "这份备份没有清单，无法确认会覆盖什么，已禁止恢复。" >&2
     return 1
   fi
-  local orig dest sha when target backup_file cur ok=1
-  while IFS="$(printf '\t')" read -r orig dest sha when; do
+  local orig _dest sha when target backup_file cur ok=1
+  while IFS="$(printf '\t')" read -r orig _dest sha when; do
     [ -n "${orig:-}" ] || continue
     case "$orig" in
       /*) ;;
       *) echo "  清单里有非绝对路径 $orig，无法确认，已禁止恢复。" >&2; ok=0; continue ;;
     esac
     case "$orig" in
-      */../*|*/..|/) echo "  清单路径不安全 $orig，已禁止恢复。" >&2; ok=0; continue ;;
+      */../*|*/..|/|*//*|*/./*) echo "  清单路径不安全 $orig，已禁止恢复。" >&2; ok=0; continue ;;
     esac
-    backup_file="$dest"
-    [ -f "$backup_file" ] || backup_file="$dir$orig"
+    case "$orig" in
+      /etc/shadow|/etc/gshadow|/etc/passwd|/etc/sudoers|/etc/sudoers.d/*|*/authorized_keys|/var/lib/vpsdazi/*|/usr/local/bin/vpsdazi)
+        echo "  清单目标是敏感系统文件 $orig，已禁止自动恢复，请人工处理。" >&2; ok=0; continue ;;
+    esac
+    # 不信任 manifest 的 dest 列（可被篡改指向任意文件）：源固定推导
+    backup_file="$dir$orig"
+    if [ -L "$backup_file" ]; then
+      echo "  $orig ← 备份源是符号链接，无法确认真实内容，已禁止恢复。" >&2; ok=0; continue
+    fi
     target=$(ui_hist_target "$orig")
     if [ ! -f "$backup_file" ]; then
       echo "  $orig ← 备份文件缺失，无法恢复这一项。" >&2
       ok=0
       continue
     fi
-    if [ -n "${sha:-}" ] && [ "$sha" != "none" ]; then
+    if ! printf '%s' "${sha:-}" | grep -Eq '^[0-9a-f]{64}$'; then
+      echo "  $orig ← 清单校验和缺失或不合法，完整性无法确认，已禁止恢复。" >&2; ok=0; continue
+    fi
+    if [ -n "${sha:-}" ]; then
       cur=$(ui_hist_sha "$backup_file")
       if [ -z "$cur" ]; then
         echo "  $orig ← 本机没有校验和工具，备份完整性无法确认。" >&2
@@ -1330,11 +1357,22 @@ _ui_hist_restore_config_locked() {
   fi
   # 先备份现状，备不下来就不恢复
   local -a targets=() backups=() pres=() shas=()
-  local orig dest sha when target backup_file pre
-  while IFS="$(printf '\t')" read -r orig dest sha when; do
+  local orig _dest sha when target backup_file pre
+  while IFS="$(printf '\t')" read -r orig _dest sha when; do
     [ -n "${orig:-}" ] || continue
-    backup_file="$dest"
-    [ -f "$backup_file" ] || backup_file="$dir$orig"
+    # 执行前完整复验（防预览后 manifest 被换）：同预览口径
+    case "$orig" in
+      /*) ;;
+      *) echo "清单里有非绝对路径 $orig，已停止恢复。" >&2; return 1 ;;
+    esac
+    case "$orig" in
+      */../*|*/..|/|*//*|*/./*|/etc/shadow|/etc/gshadow|/etc/passwd|/etc/sudoers|/etc/sudoers.d/*|*/authorized_keys|/var/lib/vpsdazi/*|/usr/local/bin/vpsdazi)
+        echo "清单路径不安全或敏感 $orig，已停止恢复。" >&2; return 1 ;;
+    esac
+    printf '%s' "${sha:-}" | grep -Eq '^[0-9a-f]{64}$' || { echo "清单校验和不合法 $orig，已停止恢复。" >&2; return 1; }
+    backup_file="$dir$orig"
+    [ -L "$backup_file" ] && { echo "备份源是符号链接 $orig，已停止恢复。" >&2; return 1; }
+    [ "$(ui_hist_sha "$backup_file")" = "$sha" ] || { echo "备份校验和对不上 $orig，已停止恢复。" >&2; return 1; }
     target=$(ui_hist_target "$orig")
     if [ -f "$target" ]; then
       pre=$(backup_file "$target" "pre-restore") || pre=""

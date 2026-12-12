@@ -47,7 +47,7 @@ REALBIN="$WORK/realbin"
 mkdir -p "$REALBIN"
 for _cmd in awk basename cat chmod cmp cp cut date df dirname find flock grep \
             head id ln ls mkdir mktemp mv nproc paste readlink rm script sed \
-            sha256sum sleep sort stat tail touch tr truncate uname wc; do
+            sha256sum od sleep sort stat tail touch tr truncate uname wc; do
   _src=$(command -v "$_cmd" 2>/dev/null) && ln -s "$_src" "$REALBIN/$_cmd"
 done
 unset _cmd _src
@@ -124,6 +124,9 @@ case "$1" in
       *zram*)
         if [ -f "$FAKE_STATE/zram-inactive" ]; then echo inactive; exit 3; fi
         echo active; exit 0 ;;
+      fail2ban)
+        if [ -f "$FAKE_STATE/fail2ban-active" ]; then echo active; exit 0; fi
+        echo inactive; exit 3 ;;
     esac
     ;;
   cat)
@@ -145,6 +148,9 @@ if [ -f "$FAKE_STATE/fail-systemctl-$1-once" ]; then
   rm -f "$FAKE_STATE/fail-systemctl-$1-once"; exit 1
 fi
 case "$*" in
+  *"fail2ban"*)
+    case "$1" in enable|start|restart|reload) case "$*" in *--now*|restart*|start*|reload*) touch "$FAKE_STATE/fail2ban-active" ;; esac ;; stop) rm -f "$FAKE_STATE/fail2ban-active" ;; esac
+    ;;
   *zram*)
     mkdir -p "$VPSDAZI_SYSROOT/proc"
     if [ "$1" = "start" ]; then
@@ -256,9 +262,10 @@ echo "ss $*" >> "$FAKE_LOG"
 [ -f "$FAKE_STATE/fail-ss" ] && exit 1
 case "$*" in
   *established*)
-    if [ -f "$FAKE_STATE/peer-seen" ]; then
+    if [ -f "$FAKE_STATE/peer-seen" ] && { [ -f "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" ] || [ -f "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" ] || [ -f "$FAKE_STATE/peer-extra" ] || [ -f "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys" ] || ls "$VPSDAZI_SYSROOT"/home/*/.ssh/authorized_keys >/dev/null 2>&1; }; then
       echo "ESTAB 0 0 10.0.0.2:22 203.0.113.9:54321"
       echo "ESTAB 0 0 10.0.0.2:2222 203.0.113.9:54322"
+      echo "ESTAB 0 0 10.0.0.2:22 203.0.113.9:54324"
       pc="$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
       if [ -f "$pc" ]; then
         grep '^Port ' "$pc" | while read -r _ port; do
@@ -267,7 +274,7 @@ case "$*" in
       fi
     else
       touch "$FAKE_STATE/peer-seen"
-      echo "ESTAB 0 0 10.0.0.2:22 198.51.100.1:11111"
+      echo "ESTAB 0 0 10.0.0.2:22 203.0.113.9:54321"
     fi
     exit 0 ;;
 esac
@@ -292,6 +299,7 @@ make_fake fail2ban-client <<'EOF'
 #!/bin/sh
 echo "fail2ban-client $*" >> "$FAKE_LOG"
 [ -f "$FAKE_STATE/fail-fail2ban-status" ] && exit 1
+[ "$1" = "reload" ] && touch "$FAKE_STATE/fail2ban-active"
 if [ "$1" = "get" ]; then
   [ -f "$FAKE_STATE/f2b-port" ] && cat "$FAKE_STATE/f2b-port"
   exit 0
@@ -437,6 +445,7 @@ reset_case() {
   _EXEC_STEP_DETAIL=""
   set_d_defaults
   unset SSH_CONNECTION
+  _EXEC_SSH_PEERS_BEFORE=""
 }
 
 seed_base_except() {
@@ -866,11 +875,13 @@ assert_eq "2" "$rc" "改端口新端口被占用拒绝"
 reset_case
 D_FW=ufw-active
 out=$(printf 'y\ny\n' | step_ssh_port 2>&1); rc=$?
-assert_eq "0" "$rc" "选改默认2718成功"
+assert_eq "0" "$rc" "选改随机高位成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 22" "改端口保留旧端口双监听"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 2718" "选改默认写入2718"
-assert_file_contains "$FAKE_LOG" "ufw allow 2718/tcp" "改端口同步 ufw allow 新端口"
-allow_line=$(grep -n "ufw allow 2718/tcp" "$FAKE_LOG" | head -n 1 | cut -d: -f1)
+rand_port=$(grep -o "已选随机新端口：[0-9]*" <<<"$out" | grep -o "[0-9]*$")
+if [ -n "$rand_port" ] && [ "$rand_port" -ge 20000 ] && [ "$rand_port" -lt 60000 ]; then ok "随机端口高位 $rand_port"; else not_ok "随机端口高位 $rand_port"; fi
+assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port $rand_port" "选改写入随机端口"
+assert_file_contains "$FAKE_LOG" "ufw allow $rand_port/tcp" "改端口同步 ufw allow 新端口"
+allow_line=$(grep -n "ufw allow $rand_port/tcp" "$FAKE_LOG" | head -n 1 | cut -d: -f1)
 reload_line=$(grep -n "^systemctl reload" "$FAKE_LOG" | head -n 1 | cut -d: -f1)
 if [ -n "$allow_line" ] && [ -n "$reload_line" ] && [ "$allow_line" -lt "$reload_line" ]; then
   ok "改端口先 UFW 放行新端口再 reload"
@@ -884,10 +895,15 @@ out=$(printf 'y\ny\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "0" "$rc" "ssh.socket override 改端口成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=" "socket override 先清默认"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=22" "socket override 保留旧端口"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=2718" "socket override 新端口2718"
+sock_port=$(grep -o "已选随机新端口：[0-9]*" <<<"$out" | grep -o "[0-9]*$")
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=$sock_port" "socket override 随机新端口"
 assert_file_contains "$FAKE_LOG" "systemctl daemon-reload" "socket override daemon-reload"
 assert_file_contains "$FAKE_LOG" "systemctl restart ssh.socket" "socket override 重启 socket"
 assert_contains "$out" "ssh.socket override" "socket override 说明"
+reset_case
+out=$(printf 'y\n\n' | step_ssh_port 2>&1); rc=$?
+assert_eq "2" "$rc" "云安全组未确认不切换"
+assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "云安全组未确认不写配置"
 reset_case
 D_NAT_STATE=present
 out=$(printf 'y\ny\n' | step_ssh_port 2>&1); rc=$?
@@ -927,11 +943,12 @@ assert_file_contains "$FAKE_LOG" "ufw disable" "UFW 启用失败回滚 disable"
 assert_eq "0" "$(cat "$FAKE_STATE/ufw-active")" "UFW 回滚后未启用"
 reset_case
 echo 1 > "$FAKE_STATE/ufw-active"
+echo "22/tcp ALLOW Anywhere" > "$FAKE_STATE/ufw-rules"
 D_FW=ufw-active
 out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "0" "$rc" "UFW 已开不关只提示"
 assert_contains "$out" "只放行实际需要" "UFW 已开提示放行必要关不必要"
-if [ -s "$FAKE_STATE/ufw-rules" ]; then not_ok "UFW 已开不动规则"; else ok "UFW 已开不动规则"; fi
+assert_eq "22/tcp ALLOW Anywhere" "$(cat "$FAKE_STATE/ufw-rules")" "UFW 已开不动规则"
 if grep -q "ufw --force enable" "$FAKE_LOG"; then not_ok "UFW 已启用不重复 enable"; else ok "UFW 已启用不重复 enable"; fi
 reset_case
 rm -f "$FAKEBIN/ufw"
@@ -960,10 +977,10 @@ assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "
 assert_contains "$out" "不写进永久白名单" "Fail2ban 说明动态 IP 不白名单"
 assert_file_contains "$FAKE_LOG" "systemctl enable --now fail2ban" "Fail2ban 已启用服务"
 reset_case
-echo 1 > "$FAKE_STATE/ufw-active"; D_FW=ufw-active; D_SSH_PORTS="22,2718"
+echo 1 > "$FAKE_STATE/ufw-active"; D_FW=ufw-active; D_SSH_PORTS="22,27182"
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 assert_eq "0" "$rc" "Fail2ban UFW 环境成功"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 22,2718" "Fail2ban 端口匹配改后实际端口"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 22,27182" "Fail2ban 端口匹配改后实际端口"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = ufw" "Fail2ban banaction 兼容 ufw"
 reset_case
 D_FW=nftables
@@ -1002,8 +1019,8 @@ out=$(
   # shellcheck disable=SC2329
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
-  # 1回车精简 2y启用+1验证 3回车 4回车 5回车运行tcpfit(假curl) 8y改2718+1验证 9回车 结果单回车
-  printf '\ny\n1\n\n\n\nn\ny\n1\ny\n\n\n\n' | run_oneclick 2>&1
+  # 1回车精简 2y启用+1验证 3回车 4回车 5回车运行tcpfit(假curl) 8y改随机+y云安全组确认+1验证 9回车 结果单回车
+  printf '\ny\n1\n\n\n\nn\ny\ny\n1\ny\n\n\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "一条龙七模块全流程成功"
 assert_contains "$out" "一条龙方案（7 个模块" "一条龙先一屏方案表"
@@ -1033,8 +1050,9 @@ assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "选 tcpfit �
 assert_absent "$VPSDAZI_SYSROOT/swapfile" "选 tcpfit 跳过搭子 Swap"
 assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "一条龙启用 UFW"
 if grep -q "80/tcp ALLOW\|443/tcp ALLOW" "$FAKE_STATE/ufw-rules"; then not_ok "一条龙 UFW 不默认开放80/443"; else ok "一条龙 UFW 不默认开放80/443"; fi
-assert_file_contains "$FAKE_STATE/ufw-rules" "2718/tcp ALLOW" "改端口同步 ufw allow 2718"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 22,2718" "Fail2ban 按改后实际端口"
+flow_port=$(grep -oE "^[0-9]+/tcp ALLOW" "$FAKE_STATE/ufw-rules" | grep -v "^22/" | head -1 | cut -d/ -f1)
+if [ -n "$flow_port" ]; then ok "改端口同步 ufw allow 随机端口 $flow_port"; else not_ok "改端口同步 ufw allow 随机端口"; fi
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 22,$flow_port" "Fail2ban 按改后实际端口"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = ufw" "Fail2ban banaction=ufw"
 assert_exists "$VPSDAZI_STATE_DIR/baseline.txt" "一条龙保存基线"
 assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "oneclick" "一条龙 history 记录"
@@ -1504,7 +1522,7 @@ assert_contains "$out" "本次流程已结束；跳过项未执行" "跳过结�
 for _pat in 'warp-cli' 'xanmod' 'liquorix' 'ufw allow 80' 'ufw allow 443' \
             'journalctl --vacuum' 'apt-get clean' 'apt-get autoclean' \
             'install -y docker' 'portainer' '1panel' 'sysbench' 'stress-ng' \
-            'RANDOM' 'shuf'; do
+            '[$]RANDOM' 'shuf'; do
   if grep -qi "$_pat" "$REPO_DIR/core/exec.sh" "$REPO_DIR/core/rules.sh" "$REPO_DIR/core/detect.sh"; then
     not_ok "不加清单自查无默认行为：$_pat"
   else
@@ -1602,27 +1620,28 @@ if grep -q "systemd-run" "$FAKE_LOG"; then not_ok "P0 arm failed 无恢复任务
 
 # P0-3 安全网只认新端口
 reset_case
-_exec_ssh_snapshot_peers 2718
-assert_eq "no" "$(_exec_ssh_second_conn_evidence 2718)" "P0 旧端口新连接不能证明新端口"
+_exec_ssh_snapshot_peers 22,27182
+assert_eq "no" "$(_exec_ssh_second_conn_evidence 27182)" "P0 旧端口新连接不能证明新端口"
 reset_case
-_exec_ssh_snapshot_peers 2222
+_exec_ssh_snapshot_peers 22,2222
+touch "$FAKE_STATE/peer-extra"
 assert_eq "yes" "$(_exec_ssh_second_conn_evidence 2222)" "P0 新端口新会话才算证据"
 # 回退只删本次新增 UFW 规则：原有规则保留
 reset_case
 D_FW=ufw-active; echo 1 > "$FAKE_STATE/ufw-active"
-printf '2718/tcp ALLOW Anywhere\n' > "$FAKE_STATE/ufw-rules"
+printf '27182/tcp ALLOW Anywhere\n' > "$FAKE_STATE/ufw-rules"
 touch "$FAKE_STATE/ss-missing-new-port"
-out=$(printf 'y\ny\n' | step_ssh_port 2>&1); rc=$?
+out=$(printf '27182\ny\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "1" "$rc" "P0 ssh 回滚场景失败"
-assert_file_contains "$FAKE_STATE/ufw-rules" "2718/tcp ALLOW" "P0 原有 UFW 放行规则回退保留"
+assert_file_contains "$FAKE_STATE/ufw-rules" "27182/tcp ALLOW" "P0 原有 UFW 放行规则回退保留"
 if grep -q "ufw delete" "$FAKE_LOG"; then not_ok "P0 原有规则不执行 delete"; else ok "P0 原有规则不执行 delete"; fi
 reset_case
 D_FW=ufw-active; echo 1 > "$FAKE_STATE/ufw-active"
 touch "$FAKE_STATE/ss-missing-new-port"
-out=$(printf 'y\ny\n' | step_ssh_port 2>&1); rc=$?
+out=$(printf '27182\ny\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "1" "$rc" "P0 ssh 本次新增规则回滚场景失败"
-if grep -q "2718/tcp ALLOW" "$FAKE_STATE/ufw-rules"; then not_ok "P0 本次新增 UFW 规则回退删除"; else ok "P0 本次新增 UFW 规则回退删除"; fi
-assert_file_contains "$FAKE_LOG" "ufw delete allow 2718/tcp" "P0 本次新增规则执行 delete"
+if grep -q "27182/tcp ALLOW" "$FAKE_STATE/ufw-rules"; then not_ok "P0 本次新增 UFW 规则回退删除"; else ok "P0 本次新增 UFW 规则回退删除"; fi
+assert_file_contains "$FAKE_LOG" "ufw delete allow 27182/tcp" "P0 本次新增规则执行 delete"
 
 # P0-2 正式编排危险暂停：UFW 未验证 unknown 后 6/7 只跳过
 reset_case
@@ -1737,7 +1756,7 @@ exit 0
 EOS
 chmod +x "$FAKEBIN/ufw"; hash -r
 _EXEC_STEP_CONFIRMED=yes; D_FW=ufw-active; D_LISTENERS=22; D_SSH_PORTS=22
-out=$(step_ssh_port 2718 <<< "y" 2>&1); rc=$?
+out=$(step_ssh_port 27182 <<< "y" 2>&1); rc=$?
 assert_eq "1" "$rc" "ufw allow失败步失败"
 if grep -q 'systemctl stop .*\.timer' "$FAKE_LOG"; then ok "ufw allow失败取消安全网定时器"; else not_ok "ufw allow失败取消安全网定时器"; fi
 if [ -f "$VPSDAZI_STATE_DIR/ssh-restore.state" ]; then not_ok "ufw allow失败清恢复state"; else ok "ufw allow失败清恢复state"; fi

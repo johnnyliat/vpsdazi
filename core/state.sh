@@ -39,16 +39,18 @@ _STATE_LOCK_FD=""
 _STATE_LOCK_DIR=""
 
 _state_lock() {
-  local dir waited=0
+  local dir waited=0 _fd
+  # 重入保护：已持有直接返回，不覆盖原 FD（嵌套 flock 会与自己冲突）
+  [ -n "${_STATE_LOCK_MODE:-}" ] && return 0
   dir=$(state_ensure_dir) || return 1
   if _state_has_flock; then
-    exec {_STATE_LOCK_FD}>"$dir/.lock" || return 1
-    if ! flock -w 15 "$_STATE_LOCK_FD"; then
-      exec {_STATE_LOCK_FD}>&-
-      _STATE_LOCK_FD=""
+    exec {_fd}>"$dir/.lock" || return 1
+    if ! flock -w 15 "$_fd"; then
+      exec {_fd}>&-
       echo "状态目录正被另一个 vpsdazi 进程占用，稍后再试。" >&2
       return 1
     fi
+    _STATE_LOCK_FD="$_fd"
     _STATE_LOCK_MODE="flock"
     return 0
   fi
@@ -81,7 +83,11 @@ _state_unlock() {
       _STATE_LOCK_FD=""
       ;;
     mkdir)
-      [ -n "${_STATE_LOCK_DIR:-}" ] && rmdir "$_STATE_LOCK_DIR" 2>/dev/null
+      # 锁目录内有 pid 文件，必须先删 pid 再 rmdir，否则必然失败残留
+      if [ -n "${_STATE_LOCK_DIR:-}" ]; then
+        rm -f "$_STATE_LOCK_DIR/pid" 2>/dev/null
+        rmdir "$_STATE_LOCK_DIR" 2>/dev/null || rm -rf "$_STATE_LOCK_DIR" 2>/dev/null
+      fi
       _STATE_LOCK_DIR=""
       ;;
   esac
@@ -108,11 +114,17 @@ state_mutation_lock() {
     return 0
   fi
   _MUTATION_LOCK_DIR="$dir/.mutation.lock.d"
+  # 陈旧锁清理：pid 已死才清（强杀/断电残留不永久锁死）
+  if [ -f "$_MUTATION_LOCK_DIR/pid" ]; then
+    local _oldpid; _oldpid=$(cat "$_MUTATION_LOCK_DIR/pid" 2>/dev/null)
+    case "$_oldpid" in ''|*[!0-9]*) ;; *) kill -0 "$_oldpid" 2>/dev/null || rm -rf "$_MUTATION_LOCK_DIR" ;; esac
+  fi
   if ! mkdir "$_MUTATION_LOCK_DIR" 2>/dev/null; then
     _MUTATION_LOCK_DIR=""
     echo "拒绝并发修改：另一个 vpsdazi 正在改这台机器，等它结束再跑。" >&2
     return 1
   fi
+  echo $$ > "$_MUTATION_LOCK_DIR/pid" 2>/dev/null || true
   return 0
 }
 state_mutation_unlock() {
@@ -122,7 +134,8 @@ state_mutation_unlock() {
     _MUTATION_LOCK_FD=""
   fi
   if [ -n "${_MUTATION_LOCK_DIR:-}" ]; then
-    rmdir "$_MUTATION_LOCK_DIR" 2>/dev/null || true
+    rm -f "$_MUTATION_LOCK_DIR/pid" 2>/dev/null
+    rmdir "$_MUTATION_LOCK_DIR" 2>/dev/null || rm -rf "$_MUTATION_LOCK_DIR" 2>/dev/null || true
     _MUTATION_LOCK_DIR=""
   fi
   return 0

@@ -1,5 +1,15 @@
 # 更新记录
 
+## 2.2.2
+
+- NetQuality 小内存真机修好：nexttrace 并发限流、头行格式适配、预装锁定 nexttrace/speedtest。
+- NodeQuality 大文件临时目录改落磁盘（/tmp 为 tmpfs 时 BenchOS 下载不再写满失败），下载加重试。
+- ECS 中文非菜单直跑（-menu=false），不上传报告。
+- WARP 预置中文语言文件，打开直接进原生菜单。
+- SSH 改端口回车不改、y 随机高位（20000–59999，避占用）、数字自选如 2718；改前先放行本机防火墙并验证，云安全组/NAT 映射改前明确确认，未确认不切换；双监听保旧端口，安全网自动恢复。
+- 修复 root 改普通用户 authorized_keys 后属主变 root 导致密钥登录被拒；修复 IFS 未定义导致一条龙在防火墙步崩溃；mtr 与 mtr-tiny 冲突不再整步失败；TERM 缺失时 htop/ncdu/mtr 可正常打开。
+- 一条龙无法确认/被拦截时退出码非 0，不再误报成功；nofile 已设无限上限时不降低。
+
 ## 2.2.1
 
 - 修复 Debian 13 上 dnsutils 虚拟包验证误报（改用 bind9-dnsutils）。

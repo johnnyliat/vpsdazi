@@ -10,7 +10,7 @@ _plan_extra_listeners() {
     unknown|'') echo "unknown"; return 0 ;;
     none) echo "none"; return 0 ;;
   esac
-  local old_ifs="$IFS"
+  local old_ifs="${IFS-$' \t\n'}"
   IFS=','
   # shellcheck disable=SC2206
   local -a arr=($listeners)
@@ -503,7 +503,7 @@ plan_actions() {
   if [ "$ssh_ports" = "unknown" ] || [ "$ssh_conf" = "unknown" ]; then
     echo "blocked|ssh-port|改 SSH 端口（可选）|无法确认 SSH 当前监听端口，不知道旧入口就不改"
   else
-    echo "optional|ssh-port|改 SSH 端口（可选）|默认不改、不随机选端口；改也是新旧双监听，旧端口保留到你验证新端口后；成功标准六项全过才标已完成验证，缺一标未确认"
+    echo "optional|ssh-port|改 SSH 端口（可选）|回车默认不改，y 随机高位、数字自选；改也是新旧双监听，旧端口保留到你验证新端口后；成功标准六项全过才标已完成验证，缺一标未确认"
   fi
 
   # UFW 保护模式（计划层拦截，exec 执行层再拦一次）：Docker 在场/

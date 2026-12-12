@@ -48,7 +48,7 @@ for id in xui ipquality acme; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
   if [ "$st" = "reviewed" ]; then ok "我的常用 $id 完整审核可执行"; else bad "我的常用 $id 状态（实际 $st）"; fi
 done
-# 2.2.1 正式版：全部工具开放（restricted 单独确认 + 内置 enabled），
+# 2.2.2 正式版：全部工具开放（restricted 单独确认 + 内置 enabled），
 # 只有高风险 DD/换内核仍隔离 disabled；不再有待验收关闭状态。
 for id in tcpquality nodequality tcpfit warp unlock-media netquality hardwarequality yabs ecs docker caddy nezha ddns restic rclone; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
@@ -299,7 +299,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（2.2.1：一行安装、两功能、常用十个、八大分类）
+# 13 README 正式版一致（2.2.2：一行安装、两功能、常用十个、八大分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -342,11 +342,11 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "2.2.1" ]; then ok "正式版版本 2.2.1"; else bad "正式版版本 2.2.1（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "2.2.2" ]; then ok "正式版版本 2.2.2"; else bad "正式版版本 2.2.2（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
-# UI Logo 宽度降级与无色（2.2.1 直立字形，不斜体）
+# UI Logo 宽度降级与无色（2.2.2 直立字形，不斜体）
 for w in 80 60 40; do
   out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
   assert_contains "Logo ${w}列含品牌" "$out" "VPS 搭子"
@@ -402,7 +402,7 @@ swap_line=$(grep -n '内存兜底' core/rules.sh | tail -1 | cut -d: -f1)
 apt_line=$(grep -n 'apt-upgrade|' core/rules.sh | head -1 | cut -d: -f1)
 if [ "$swap_line" -lt "$apt_line" ]; then ok "Swap提前到apt-upgrade前"; else bad "Swap顺序 $swap_line/$apt_line"; fi
 
-# 2.2.1 模拟断言：dnsutils 虚拟包 / iperf3 守护 / 编排统一 / BBR 如实
+# 2.2.2 模拟断言：dnsutils 虚拟包 / iperf3 守护 / 编排统一 / BBR 如实
 if grep -q 'bind9-dnsutils' core/detect.sh && grep -q 'detect_pkg_installed' core/exec.sh; then ok "dnsutils改bind9-dnsutils验证"; else bad "dnsutils包名"; fi
 if grep -q 'tool_iperf3_guard_begin' core/toolbox.sh && grep -q 'tool_iperf3_guard_end' core/exec.sh; then ok "iperf3守护两入口"; else bad "iperf3守护"; fi
 iperf_out=$(VPSDAZI_TEST_MODE=1 VPSDAZI_TEST_IPERF3_ENABLED=yes VPSDAZI_TEST_IPERF3_ACTIVE=yes VPSDAZI_TEST_IPERF3_LISTEN=yes bash -c '. core/toolbox.sh; tool_iperf3_guard_begin; VPSDAZI_TEST_IPERF3_ENABLED=no; tool_iperf3_guard_end')
@@ -413,7 +413,7 @@ if grep -q '内核不支持 BBR（可用算法无 bbr）' core/exec.sh; then ok 
 if grep -q '编排统一：生产与测试同一路径' core/exec.sh && ! grep -q '_exec_print_nine_plan' core/exec.sh; then ok "编排统一死代码清理"; else bad "编排统一"; fi
 if grep -q '密码登录已关闭，保持现状（需要加新公钥' core/exec.sh; then ok "公钥步识别密码已关"; else bad "公钥已关"; fi
 
-# 2.2.1 追加断言：隔离/xui/deps/acme/archive/upstreams/danger_stop/sshd-session
+# 2.2.2 追加断言：隔离/xui/deps/acme/archive/upstreams/danger_stop/sshd-session
 iso_tmp=$(mktemp -d); mkdir -p "$iso_tmp/root/etc" "$iso_tmp/outside"; ln -s "$iso_tmp/outside" "$iso_tmp/root/etc/link"
 iso_out=$(VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$iso_tmp/root" bash -c '. core/toolbox.sh; tool_sysroot_path /; tool_sysroot_path /etc/../etc/passwd; tool_sysroot_path /etc/link/passwd; tool_sysroot_path /var/lib/vnstat')
 case "$iso_out" in *".blocked"*".blocked"*".blocked"*"/var/lib/vnstat"*) ok "sysroot严格校验拒/..软链接" ;; *) bad "sysroot校验 $iso_out" ;; esac

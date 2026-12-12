@@ -1,6 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 2.2.1 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 2.2.2 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
@@ -9,7 +9,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="2.2.1"
+VPSDAZI_VERSION="2.2.2"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -264,10 +264,12 @@ cmd_doctor() {
   else
     echo "UFW 自动关闭：无待触发"
   fi
-  if ss -nlt 2>/dev/null | grep -Eq ':5201[[:space:]]'; then
+  if ! command -v ss >/dev/null 2>&1 || ! _ss_out=$(ss -nlt 2>/dev/null); then
+    echo "iperf3 5201：无法确认（ss 不可用或失败），不要当成未监听；手动 ss -nltp | grep 5201 复核"
+  elif printf '%s\n' "$_ss_out" | grep -Eq ':5201[[:space:]]'; then
     echo "警告：5201 端口正在监听（iperf3 守护无鉴权，谁都能连上刷流量）。不用时关闭：systemctl disable --now iperf3"
   else
-    echo "iperf3 5201：未监听"
+    echo "iperf3 5201：未监听（ss 已验证）"
   fi
   _lock_state="空闲"
   if [ -e "$(state_dir)/.mutation.lock.d" ]; then
@@ -368,7 +370,7 @@ main() {
     ports) ui_ports ;;
     report) ui_report ;;
     history)
-      if [ "${2:-}" = "--raw" ] || ! { [ -t 0 ] && [ -t 1 ]; }; then ui_history; else ui_history_menu; fi ;;
+      if [ "${2:-}" = "--raw" ] || ! { [ -t 0 ] && [ -t 1 ]; }; then ui_history --raw; else ui_history_menu; fi ;;
     update) cmd_update "${2:-}" ;;
     rollback) cmd_rollback ;;
     doctor) cmd_doctor ;;
