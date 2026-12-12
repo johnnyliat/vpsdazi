@@ -20,6 +20,7 @@ while IFS=$'\t' read -r id _kind _repo version url _sha _args _env _impact _arch
 done < "$LOCKS"
 # 二进制工具最新版对照（GitHub 官方仓库，失败只提示不判死）
 for spec in "ecs oneclickvirt/ecs" "caddy caddyserver/caddy" "nezha nezhahq/agent" "ddns jeessy2/ddns-go" "restic restic/restic" "rclone rclone/rclone" "nexttrace nxtrace/NTrace-core"; do
+  # shellcheck disable=SC2086 # spec 是固定的两段常量，按空格拆分
   set -- $spec
   latest=$(curl -sI --connect-timeout 10 --max-time 30 "https://github.com/$2/releases/latest" 2>/dev/null | sed -n 's#^[Ll]ocation: .*/tag/##p' | tr -d '\r' | head -1)
   locked=$(awk -F'\t' -v id="$1" '$1==id{print $4; exit}' "$LOCKS")
