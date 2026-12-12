@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# VPS 搭子 vpsdazi 2.1.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 2.2.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
-#       更新敲 vpsdazi update（或重跑这一行），日常使用不用重跑安装命令。
+#       更新重跑这一行安装命令，日常使用不用重跑；vpsdazi update --check 只查看发行入口。
 # 代价：需要联网下载；默认安装必须以 root 运行，装到 /usr/local。
 #       只装搭子本身，不改服务器配置；旧版本保留，可用 --rollback 切回。
 #       同版本重跑且校验一致直接报已是当前版本，不重装、不留 .old 副本；
-#       同版本内容不一致拒绝悄悄覆盖并报错。
+#       同版本内容不一致时备份旧目录并重装修复，如实提示。
 #
 # 信任模型（说清楚，不夸大）：
 #   - 下载地址写死为某个固定 commit 的 tarball。git commit 的内容不可变，
@@ -23,9 +23,9 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="2.1.0"
+VPSDAZI_RELEASE_VERSION="2.2.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="0fc744c31da60087f0bd7bc7f721cecb2e12d9ca"
+VPSDAZI_PIN_COMMIT="e82eae0326db94dcb6be446aab338d9c05b16980"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
@@ -33,17 +33,17 @@ MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
 README.md 8153e809de629d68ef3cded329353403ec321a90620f7a03f4ddce8682dddb9a
-bin/vpsdazi 015a05046df1c3bad5d90510981055cb17b03a1dd95ed03ba8528c49087e4df2
+bin/vpsdazi c0811cbf557aaa5a0803d00ed2ff68812e194cd16a4e665a7491f6c0c081502f
 catalog/locks.tsv 8319becfb09e5a9d1a44961842c591003d7506569a49b021b1f18d1ec64f8e2e
-catalog/tools.tsv 0d6ca49917e36222110c0850d70175646d7069a09bc2024c97b0d84b7b18952c
+catalog/tools.tsv 1c0aa0a176f5c4d96d3230dedd4aac717a7892e4519c512960f6cf8f270c6260
 core/detect.sh c587ea10b4b12d13e143625514bfba07fa25ba2ca4f1092aca2fe0a6d5cd8123
-core/diagnostics.sh 58b749b2aca8f996ec8f729f106225a2486034bdedc5a7af54f215050f080ed3
-core/exec.sh 42f53c1c41add877f17ad854b71b098ee7490ae8293007ad3768326bfa3db41c
-core/rules.sh d3874644b2ffc06680374a8c88d1dc8af06ce559760e08df44118cf475dfd1dc
+core/diagnostics.sh f10984a8d0be72f8527ccc447fd4cf4de6179f5887ca766711828251ff554034
+core/exec.sh 2a419f176b609e53a3ab42420d7887e441259a89b88857bf7a6293e9fe1b59c4
+core/rules.sh 43de92f7bb0c3b14466d990b8defd9157c61aa82f23df07f7ffbe95022a3254f
 core/state.sh 1f9bdb510109d84e44e4f1a50e3046ccdfe2bee82fc8c2ac492a8944a32763c0
-core/toolbox.sh 81d26388337ccdaa6ad90c7ae6f8e334947f009d9b346fdf5ee26ded9c0ef395
-core/ui.sh 2c5e9230321bf22737f3d7a57267c92415225564af7432537bcc3bee08278e8e
-docs/beginner-guide.md b715c7ef8bbe9428747b8c84d35ddd9b33f06a047adfe348032688be5f25fc55
+core/toolbox.sh 24aa0366ee30d83123ce64c8495661344c57bfbfd1803eb9cf23cd2691f9c704
+core/ui.sh 6b3b55dfc0675e373342848d17a868ceb259665df3a70014e3cc3ab928a871a3
+docs/beginner-guide.md c4c127386e016ac4f4f4e8260642a8e4036a2d2432238b6aa3dd7e98bd7db951
 docs/history/audit-v201.md 3dc2319fa760c1ceb20db3582a2d011b15859df3045033c10a6f62c68e5229ff
 docs/history/handoff.md 38987ea58873f4a5c14682b7832c01b249853b792e189df40b8d24a29979566a
 docs/history/roadmap.md ae37aa6ffe2958be3fddc6b788abee1a1f4432aed72531ecfea0cc4640b564b9
@@ -82,9 +82,9 @@ for arg in "$@"; do
       echo "  --local     使用已核验的本地发行包，不联网。"
       echo "安装位置：/usr/local。默认安装必须以 root 运行，请先执行 sudo -i。"
       echo "首次安装：解包并核验来源后 bash install.sh --local。日常启动：vpsdazi。"
-      echo "更新方式：敲 vpsdazi update，或重跑一行安装命令，就是你主动更新到固定版本。"
+      echo "更新方式：重跑一行安装命令，就是你主动更新到固定版本；vpsdazi update --check 只查看发行入口，不会更新。"
       exit 0 ;;
-    *) echo "不认识的参数：$arg（只支持 --no-run、--rollback、--help）" >&2; exit 2 ;;
+    *) echo "不认识的参数：$arg（只支持 --local、--no-run、--rollback、--help）" >&2; exit 2 ;;
   esac
 done
 
@@ -508,8 +508,9 @@ echo "校验通过：$manifest_count 个文件 sha256 全部对上，版本 $VPS
 # ---- 进入版本目录并原子切换 ----
 # 同版本目录已存在：内容与校验清单一致 -> 已是当前版本，不重装、
 # 不生成 .old 副本（current 不是它时只切链接过去，previous 记旧
-# current）；内容不一致 -> 拒绝悄悄覆盖，报错且现有安装不动。
+# current）；内容不一致 -> 备份旧目录后重装修复（REPAIRED），不冒充已是当前版本。
 ALREADY_CURRENT=0
+REPAIRED=0
 PREVIOUS_TARGET=""
 if [ -e "$VERSION_DIR" ] || [ -L "$VERSION_DIR" ]; then
   if [ -L "$VERSION_DIR" ] || [ ! -d "$VERSION_DIR" ]; then
@@ -526,7 +527,7 @@ if [ -e "$VERSION_DIR" ] || [ -L "$VERSION_DIR" ]; then
       atomic_link "$OLD_CURRENT_REL" "$LIB_DIR/previous" || true
     fi
     atomic_link "versions/$VPSDAZI_RELEASE_VERSION" "$LIB_DIR/current" || die "切换 current 失败。"
-    ALREADY_CURRENT=1
+    REPAIRED=1
   fi
   [ -n "$STAGING" ] && rm -rf "$STAGING"
   STAGING=""
@@ -565,8 +566,10 @@ if [ "$ALREADY_CURRENT" -eq 0 ]; then
   esac
 fi
 
-if [ "$ALREADY_CURRENT" -eq 1 ]; then
-  echo "已是当前版本：vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致，不重装、没有生成旧副本。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
+if [ "$REPAIRED" -eq 1 ]; then
+  echo "同版本内容不一致，已备份旧目录并重装修复：vpsdazi $VPSDAZI_RELEASE_VERSION。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
+elif [ "$ALREADY_CURRENT" -eq 1 ]; then
+  echo "已是当前版本：vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致，未重装、没有生成旧副本。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
 else
   echo "安装完成：vpsdazi $VPSDAZI_RELEASE_VERSION（命令 $BIN_LINK）"
 fi
