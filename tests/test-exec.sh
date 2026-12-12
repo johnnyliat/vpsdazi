@@ -709,7 +709,9 @@ assert_eq "2" "$rc" "Fail2ban SSH 端口未知拒绝"
 
 # ---------- run_oneclick ----------
 reset_case
-seed_pubkey
+# 一条龙子 shell 里 PATH 含假 id（uid=0），种子公钥也要按假 id 的路径写，
+# 否则非 root 环境（CI runner）下 authorized_keys 路径不一致、输入错位。
+PATH="$IDBIN:$PATH" seed_pubkey
 out=$(
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() {
