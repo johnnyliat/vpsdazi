@@ -1,0 +1,2 @@
+tcp 0.0.0.0:22 sshd
+tcp [::]:22 sshd
