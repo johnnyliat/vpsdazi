@@ -39,14 +39,20 @@ jobs:
     steps:
       # 官方 debian/ubuntu 镜像很精简，没有 git 和 CA 证书，actions/checkout 在容器里需要它们，
       # 所以先装测试依赖、再检出代码。依赖清单：bash/coreutils/gawk 是脚本与测试的运行基础，
-      # git+ca-certificates 供 checkout 用，curl/grep/sed/findutils/procps 是检测与测试会调用的常用工具。
+      # git+ca-certificates 供 checkout 用，curl/grep/sed/findutils/procps 是检测与测试会调用的常用工具，
+      # tar+gzip 是安装器解压和安装器测试打包必需的，diffutils 提供 cmp/diff 做文件一致性校验，
+      # iproute2 提供 ss/ip 做监听与 IPv6 路由检测，util-linux 提供 flock，
+      # bsdextrautils 提供 script 做 pty 交互测试，openssl 供证书检查。
+      # 缺这些时测试会因环境缺工具失败（2026-12-12 Integration #1 四容器全失败即此因），不是代码问题，
+      # 但也不能因此删测试：补齐依赖后仍跑完整 tests/run.sh。
       - name: 安装测试依赖（容器镜像自带工具很少，先补齐）
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            bash coreutils gawk git ca-certificates curl grep sed findutils procps
+            bash coreutils gawk git ca-certificates curl grep sed findutils procps \
+            tar gzip diffutils iproute2 util-linux bsdextrautils openssl
 
       - name: 检出代码（checkout 锁定完整 SHA）
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
