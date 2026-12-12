@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VPS 搭子 vpsdazi 1.2.0 一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 1.2.1 一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：小白不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -17,23 +17,23 @@
 #     传输篡改和内容与发布版本不一致。
 #   - 这不能防仓库账号本身被盗：如果攻击者能改仓库，也能改 install.sh 里
 #     的 commit 号和 MANIFEST。真正的签名验证（如 minisign/GPG）是后续项，
-#     1.2.0 尚未提供，不要把校验和当成签名。
+#     1.2.1 尚未提供，不要把校验和当成签名。
 #   - install.sh 自身不在 MANIFEST 内（避免自引用：填入清单会改变自身哈希）。
 #     它的可信度来自用户获取它的那条通道（HTTPS 到 GitHub 官方域名）。
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="1.2.0"
+VPSDAZI_RELEASE_VERSION="1.2.1"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="706d0ab77375610f0857c8b108366590a148724a"
+VPSDAZI_PIN_COMMIT="9ea9dd8c3ae2ab188ccc6fa7850106c9e0badf4e"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md 87a0477a4363316d55219baae7a0958784d9a0f78dea89dff2c6b974848330f9
-bin/vpsdazi 44b733e4461d61b52763a2b1a9cd1786d6caf3dc8b379568223b9476a9377fff
+README.md 041338ce16b4369b94bbd7a864fde6cf87518eefcb91161d6c0ad6c582cb4d52
+bin/vpsdazi 3972c0bd2908350e3d834a9197a1c5ff3e8d4bdd3e2314af26228706ec4f704b
 catalog/tools.tsv bc91fc5c352bc170f40aa826ba91f3c85229f48330676a2eacc51065799dc518
 core/detect.sh 07a31682ca0a9a1972969421ccdebd57eef4e1f19057d81e83570cda19e68538
 core/diagnostics.sh b4f99ba1faf1d3e5a81ad9ce0c226650f5e383594ed036d762d660760dca6594
@@ -41,8 +41,8 @@ core/exec.sh 1356cf7253bb81c2458d17dda290e5785401714ca820d403e449a4d8ac151d41
 core/rules.sh 5513952ec42b5b920c5ed291051c8568730e18e47cd6fa0f5609bfb9bc670814
 core/state.sh 049d9c5576c55172f8429fe5d01fc33efcfb8d02993b05fe1fc81d7146e2ba12
 core/toolbox.sh fe50530238732e2183f88bd133496489b02280d3a57e9221db23bbc9b3f47858
-core/ui.sh d7051606fe7aec22ad4d36ea86769f8c6f4b4ed3ca3abc69e88fb7558d9b88e2
-docs/beginner-guide.md 8111ed32c2d8f66839af7c1a7bd4571c17d778c699377a71b1fe1da1bd3afbcd
+core/ui.sh 705ff1231c0a0009b32138de4b9f9cdc9e4da1ef48019526fbe8b71c51e45aa5
+docs/beginner-guide.md f7bf4f901974660006f120e217d7ef20866c029324c0932db3256a7012800fc8
 docs/recovery-guide.md 3a99b0e75fcfa64b3cdc915f608c0c1c210d41d3011abedbdd2dda0bacf0e328
 docs/roadmap.md 0b96ca120d73a784d0d752673f272c6768fe77f168274014418a185f9db2aee0
 docs/security-model.md 4b2e1730bba0b3e48e7fe112c7e949a3cf77ed89704c8d8f5aecffa0f2c52f57
