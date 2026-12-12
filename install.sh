@@ -25,7 +25,7 @@ set -eu
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
 VPSDAZI_RELEASE_VERSION="2.1.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="cbf557f47b046f0eee7b512ae081479026314802"
+VPSDAZI_PIN_COMMIT="abf73f1b08b8e201d336e0081b46ff3f8c28a33f"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
@@ -52,7 +52,7 @@ docs/security-model.md b576e5fb2988f17d0d838c2b793eadfcf6202c432c0355863ae80d1a6
 docs/tool-selection.md d1a46a1a7c4e4e9da6db72bceb1beb6c4112557f5d7f2e029e9897f1085ec80b
 docs/tool-source-audit.md a5e3810402d8e2aff3b83affab9b9c9696fb0507933952ecbd6845522fcb3db7
 scripts/check-release.sh 9c813c14ede6636d58dbee0aeece1dbc12d40f1efac311b653060ac564ee0aae
-scripts/check-upstreams.sh b47d62c71e597947230730030dcfa7d839bb96619f5ab2e1012970484dea3116
+scripts/check-upstreams.sh 728c8c4c8061031b0d7461c1a76e68e7b2adf35e1b1f7ebffe6867bb9f98ac5a
 scripts/gen-manifest.sh 40dd56d58e66e3f01f7ce795251880fb7bc24a609c280eadea05cf5dbad129ae
 __MANIFEST_END__
 __VPSDAZI_MANIFEST_EOF__
