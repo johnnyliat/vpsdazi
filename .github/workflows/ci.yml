@@ -55,12 +55,12 @@ jobs:
           shellcheck -x "${files[@]}"
           echo "shellcheck 全部通过"
 
-      # catalog/tools.tsv 结构校验（契约：共 18 列，顺序为原 14 列 + type、execution_status、risk、reviewed）：
-      # - 每一行（含表头注释行）必须正好 18 列且每列非空；
+      # catalog/tools.tsv 结构校验（契约：共 22 列，顺序为原 18 列 + priority、sort_basis、stars_checked_at、community_checked_at；#category 分类行 4 列单独校验）：
+      # - 工具行（含表头注释行）必须正好 22 列且每列非空，#category 行正好 4 列；
       # - 工具 ID（第 1 列）不得重复；
       # - execution_status（第 16 列）只能是 enabled / reviewed / reference / disabled；
       # - 五个常用工具 xui、ipquality、tcpquality、nodequality、tcpfit 必须都在表里。
-      - name: 校验 catalog/tools.tsv（18 列 / ID 唯一 / 状态合法 / 五工具齐全）
+      - name: 校验 catalog/tools.tsv（22 列 / ID 唯一 / 状态合法 / 五工具齐全）
         run: |
           awk -F'\t' '
             BEGIN {
@@ -71,12 +71,16 @@ jobs:
               for (i in need_list) need[need_list[i]] = 1
             }
             {
-              if (NF != 18) {
-                printf "::error file=catalog/tools.tsv,line=%d::应为 18 列，实际 %d 列\n", NR, NF
+              if ($1 == "#category") {
+                if (NF != 4) { printf "::error file=catalog/tools.tsv,line=%d::#category 行应为 4 列，实际 %d 列\n", NR, NF; errors++ }
+                next
+              }
+              if (NF != 22) {
+                printf "::error file=catalog/tools.tsv,line=%d::应为 22 列，实际 %d 列\n", NR, NF
                 errors++
                 next
               }
-              for (c = 1; c <= 18; c++) {
+              for (c = 1; c <= 22; c++) {
                 if ($c == "") {
                   printf "::error file=catalog/tools.tsv,line=%d::第 %d 列为空\n", NR, c
                   errors++
@@ -110,7 +114,7 @@ jobs:
                 printf "catalog 校验失败：共 %d 处问题\n", errors
                 exit 1
               }
-              printf "catalog 校验通过：%d 个工具，18 列齐全，ID 唯一，状态合法，五工具齐全\n", rows
+              printf "catalog 校验通过：%d 个工具，22 列齐全，ID 唯一，状态合法，五工具齐全\n", rows
             }
           ' catalog/tools.tsv
 
