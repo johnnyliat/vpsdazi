@@ -50,7 +50,7 @@ tool_print_card() {
     print "类型：" $15 "　执行状态：" $16 "　风险：" $17 "　审核日期：" $18
     print "推荐排序：本类 priority " ($19==""?"资料不足":$19) "；依据：" ($20==""?"资料不足":$20)
     print "stars 查询日：" ($21==""?"资料不足":$21) "　社区口碑查询日：" ($22==""?"资料不足":$22)
-    if ($16=="restricted") print "审核范围：入口脚本锁定，但二次下载动态代码未完整审核（不称完整审核），受限参数单独确认"
+    if ($16=="restricted") print "提醒：会下载后续内容并可能上传报告，耗时耗流量，运行前单独确认"
     if ($16=="reviewed-closed") print "审核结论：已审核但决定不开放执行（原因见坏处和代价），不要手动照跑"
   }'
 }
@@ -185,7 +185,7 @@ tool_cap_table() {
     tcpquality)
       echo "yes|x86_64,aarch64|256|1|low|running|临时 rootfs 用完清理，不改系统配置；测速模式耗流量单独确认" ;;
     nodequality)
-      echo "yes|x86_64,aarch64|512|2|very-high|running|临时系统挂载测试，退出清理；报告上传后不可撤回，入口脚本锁定但二次下载动态代码未完整审核" ;;
+      echo "yes|x86_64,aarch64|512|2|very-high|running|临时系统挂载测试，退出清理；报告上传后不可撤回，会下载后续内容" ;;
     tcpfit)
       echo "yes|x86_64,aarch64|256|0|high|business+running|改网络参数前脚本留记录，可用其菜单 rollback 回滚；业务高峰别调" ;;
     netquality)
@@ -197,11 +197,11 @@ tool_cap_table() {
     speedtest)
       echo "no|x86_64,aarch64|128|0|high|running|测速耗流量、结果上传Ookla；不改系统配置" ;;
     warp)
-      echo "yes|any|256|1|low|business+running|改出口/路由前先想清业务影响；卸载或开关用 WARP 菜单自身选项（warp u / warp o），入口锁定但二次下载浮动未完整审核" ;;
+      echo "yes|any|256|1|low|business+running|改出口/路由前先想清业务影响；卸载或开关用 WARP 菜单自身选项（warp u / warp o），会下载后续内容并改变出口" ;;
     unlock-media)
-      echo "no|any|128|0|low|none|只查询不改系统；入口锁定，但结尾浮动广告脚本与数据二次下载未锁定，结果以目标服务实测为准" ;;
+      echo "no|any|128|0|low|none|只查询不改系统；只检测不解锁，结尾会显示上游广告，结果以目标服务实测为准" ;;
     yabs)
-      echo "no|x86_64,aarch64|512|1|very-high|running|标准化跑分耗时耗流量，二次下载预编译二进制无校验；Ctrl-C 停，不改系统配置" ;;
+      echo "no|x86_64,aarch64|512|1|very-high|running|标准化跑分耗时耗流量，会下载跑分程序；Ctrl-C 停，不改系统配置" ;;
     ecs)
       echo "yes|x86_64,aarch64|512|2|very-high|running|综合测评耗时耗流量，已固定 -upload=false 不上传报告；Ctrl-C 停" ;;
     docker)
@@ -365,7 +365,7 @@ EOF
     *business*)
       if [ "${D_PROTECT_MODE:-}" = "yes" ] || [ "${D_HAS_3XUI:-}" = "yes" ] \
          || [ "${D_HAS_DOCKER:-}" = "yes" ] || [ "${D_HAS_NGINX:-}" = "yes" ]; then
-        warnings="${warnings}检测到已有业务（保护模式/3x-ui/Docker/Nginx），改动可能影响在线服务，避开高峰并先备份；"
+        warnings="${warnings}检测到已有业务（3x-ui/Docker/Nginx 等），谨慎修改，改动可能影响在线服务，避开高峰并先备份；"
       fi ;;
   esac
   case "$conflict" in
@@ -382,7 +382,7 @@ EOF
   esac
   case "$id" in
     nodequality|netquality|hardwarequality|warp|unlock-media|yabs)
-      warnings="${warnings}审核范围降级：入口脚本锁定，但二次下载动态代码未完整审核，不称完整审核；" ;;
+      warnings="${warnings}提醒：会下载后续内容，耗时耗流量；" ;;
   esac
   if [ "${VPSDAZI_VERBOSE:-}" = 1 ]; then
     echo "运行前检查（$id）：架构 $arch；uid=$uid；可用内存 ${mem_avail:-未知}MB；可用磁盘 ${disk_free:-未知}GB"
@@ -1765,7 +1765,7 @@ tool_run_external() {
       source_url="https://github.com/$repo" ;;
   esac
   case "$id" in nodequality|netquality|hardwarequality|warp|unlock-media)
-    echo "== 运行工具：$id（入口脚本锁定，但二次下载动态代码未完整审核）==" ;; *)
+    echo "== 运行工具：$id（会下载后续内容，耗时耗流量）==" ;; *)
     echo "== 运行锁定入口：$id ==" ;; esac
   echo "正在准备 $id（$source_url）……"
   if [ "${VPSDAZI_VERBOSE:-}" = 1 ]; then
@@ -1777,10 +1777,15 @@ tool_run_external() {
     echo '查询会向第三方数据源发送出口 IP；不生成在线报告链接。'
   fi
 
+  # 一条龙内已确认过一次时，调用方用 VPSDAZI_SKIP_DANGER_CONFIRM=1
+  # 标记跳过二次确认（仅该次调用）；工具箱单独选仍确认。
+  if [ "$danger" -eq 1 ] && [ "${VPSDAZI_SKIP_DANGER_CONFIRM:-}" = "1" ]; then
+    danger=0
+  fi
   if [ "$danger" -eq 1 ]; then
     case "$id" in
-      nodequality|netquality|hardwarequality|warp|unlock-media)
-        echo "说直白点：入口脚本已锁定校验，但二次下载的内容无法校验、可能已变化（详见上面影响）。不要在重要业务机上运行，先快照或换测试机。" ;;
+      nodequality|netquality)
+        echo "提醒：它还会下载后续内容并可能上传报告，耗时耗流量；重要业务机先快照或换测试机。" ;;
     esac
     tool_require_fn confirm_danger "运行 $id" || return 1
     if ! confirm_danger "确认运行 $id 吗？这是危险确认，输入 y 才继续。"; then
@@ -2085,7 +2090,7 @@ wizard_step_tool() { # $1=标题 $2=说明 $3=工具ID [参数...]
 }
 
 wizard_new_machine() {
-  echo "== 向导：新机验收（工具箱 25）=="
+  echo "== 向导：新机验收（脚本合集向导）=="
   echo "顺序：本机状态 → IP 信誉 → 三网回程 → 端口暴露。每步单独确认，可跳过；"
   echo "只读检查优先，查 IP/线路会联网并在运行前再确认。验收结果只作参考，不等于安全保证。"
   local rc
@@ -2098,12 +2103,12 @@ wizard_new_machine() {
   wizard_step_tool "4/4 端口暴露（只读）" "看本机监听与未知端口；本机监听不等于公网放行，云安全组另算。" listeners; rc=$?
   [ "$rc" -eq 2 ] && return 0
   echo ""
-  echo "新机验收向导走完。下一步建议：没配好的选首页 1 一条龙；要装面板去工具箱常用 4（xui）。"
+  echo "新机验收向导走完。下一步建议：没配好的选首页 1 VPS新开机一条龙优化；要装面板去脚本合集常用 1（3x-ui）。"
   return 0
 }
 
 wizard_network() {
-  echo "== 向导：网络排查（工具箱 26）=="
+  echo "== 向导：网络排查（脚本合集向导）=="
   echo "顺序：三网回程 → MTR 持续探测 → 端口监听。先测再改，单次结果不能代表全天线路。"
   local rc
   wizard_step_tool "1/3 三网回程（仅查线路）" "看电信/联通/移动回程是否绕路；默认不测速、不上传，需 root，运行前再确认。" tcpquality; rc=$?
@@ -2118,10 +2123,10 @@ wizard_network() {
 }
 
 wizard_xui_postinstall() {
-  echo "== 向导：3x-ui 安装后检查（工具箱 27）=="
+  echo "== 向导：3x-ui 安装后检查（脚本合集向导）=="
   echo "顺序：运行状态 → 端口分开看 → 安全检查 → 备份提醒。全程只读优先，备份单独确认。"
   if ! tool_xui_installed; then
-    echo "本机未检测到 3x-ui，先去工具箱常用 4（xui）安装，装完再回来跑这个向导。没有执行任何检查。"
+    echo "本机未检测到 3x-ui，先去脚本合集常用 1（3x-ui）安装，装完再回来跑这个向导。没有执行任何检查。"
     return 2
   fi
   local rc

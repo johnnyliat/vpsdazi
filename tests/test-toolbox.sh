@@ -118,10 +118,10 @@ if [ "$(tool_lock_field netquality args)" = "-p -L -y" ]; then ok "netquality �
 if [ "$(tool_lock_field hardwarequality args)" = "-F -p -y" ]; then ok "hardwarequality 受限参数 -F -p -y 自动补依赖"; else bad "hardwarequality 受限参数"; fi
 # 参数依据断言：ipquality 隐私是 -p 不是 -I，-y 自动装依赖不卡确认；tcpquality 默认不测速不上传
 if [ "$(tool_lock_field ipquality args)" = "-p -y" ]; then ok "ipquality 默认参数 -p -y 隐私且不卡依赖确认"; else bad "ipquality 默认参数 -p"; fi
-# WARP / 流媒体解锁：restricted 受限可执行，锁定 commit+sha256，二次下载如实标注
+# WARP / 流媒体解锁：restricted 单独确认，锁定 commit+sha256，二次下载如实标注
 for id in warp unlock-media; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' "$CATALOG")
-  if [ "$st" = "restricted" ]; then ok "$id 受限可执行 restricted"; else bad "$id 受限可执行 restricted（实际 $st）"; fi
+  if [ "$st" = "restricted" ]; then ok "$id 单独确认 restricted"; else bad "$id 单独确认 restricted（实际 $st）"; fi
   c=$(tool_lock_field "$id" commit); h=$(tool_lock_field "$id" sha256)
   if [ "${#c}" -eq 40 ] && [ "${#h}" -eq 64 ]; then ok "$id 锁定 commit+sha256"; else bad "$id 锁定 commit+sha256"; fi
   case "$(tool_lock_field "$id" impact)" in
@@ -409,7 +409,7 @@ done
 
 # 中文搜索保留状态标注
 out=$("${BIN[@]}" toolbox search 三网)
-case "$out" in *tcpquality*受限可执行*) ok "搜索三网带状态标注" ;; *) bad "搜索三网带状态标注" ;; esac
+case "$out" in *tcpquality*单独确认*) ok "搜索三网带状态标注" ;; *) bad "搜索三网带状态标注" ;; esac
 out=$("${BIN[@]}" toolbox search 硬盘满)
 case "$out" in *ncdu*) ok "搜索硬盘满命中 ncdu" ;; *) bad "搜索硬盘满命中 ncdu" ;; esac
 
@@ -504,8 +504,8 @@ tool_is_tty() { return 0; }
 confirm_danger() { echo "DANGER-CONFIRM:$1"; return 1; }
 out=$(tool_capability_check nodequality 2>&1); rc=$?
 if [ "$rc" -eq 0 ]; then ok "NodeQuality 能力检查只提示不重复确认（危险确认在执行层）"; else bad "NodeQuality 能力检查（实际 $rc）"; fi
-case "$out" in *"二次下载动态代码未完整审核"*) ok "NodeQuality 降级标签文案" ;; *) bad "NodeQuality 降级标签文案" ;; esac
-if grep -q '不要在重要业务机上运行' "$ROOT/core/toolbox.sh"; then ok "NodeQuality 执行层单独危险确认文案"; else bad "NodeQuality 单独危险确认"; fi
+case "$out" in *"会下载后续内容"*) ok "NodeQuality 提醒文案" ;; *) bad "NodeQuality 降级标签文案" ;; esac
+if grep -q '重要业务机先快照' "$ROOT/core/toolbox.sh"; then ok "NodeQuality 执行层单独危险确认文案"; else bad "NodeQuality 单独危险确认"; fi
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { return 0; }
 out=$(tool_capability_check nodequality 2>&1); rc=$?
@@ -531,7 +531,7 @@ for needle in "[11] 系统状态与磁盘" "[18] 备份与数据迁移" "常用�
   case "$out" in *"$needle"*) ok "工具箱总览含：$needle" ;; *) bad "工具箱总览含：$needle" ;; esac
 done
 out=$("${BIN[@]}" toolbox nodequality)
-case "$out" in *"二次下载动态依赖未完整审核"*"受限可执行（单独确认）"*) ok "NodeQuality 短版卡降级标签" ;; *) bad "NodeQuality 短版卡降级标签" ;; esac
+case "$out" in *"会下载后续内容"*) ok "NodeQuality 短版卡降级标签" ;; *) bad "NodeQuality 短版卡降级标签" ;; esac
 case "$out" in *"完整审核可执行"*) bad "NodeQuality 短版卡不称完整审核" ;; *) ok "NodeQuality 短版卡不称完整审核" ;; esac
 out=$("${BIN[@]}" toolbox detail nodequality)
 case "$out" in *"运行前单独危险确认"*"二次下载：有，动态代码未完整审核"*) ok "NodeQuality 详细卡降级标签" ;; *) bad "NodeQuality 详细卡降级标签" ;; esac

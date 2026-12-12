@@ -27,24 +27,39 @@ ui_width() {
 ui_wrap_text() {
   local LC_ALL=C.UTF-8
   local text="$1" indent="${2:-0}" w line="" lw=0 i ch cw cp pad=""
+  local break_at=-1 break_lw=0 j
   w=$(ui_width)
   [ "$indent" -ge "$w" ] && indent=0
   printf -v pad '%*s' "$indent" ''
   for ((i=0;i<${#text};i++)); do
     ch=${text:i:1}
     if [[ "$ch" == $'\n' ]]; then
-      printf '%s%s\n' "$pad" "$line"; line=""; lw=0; continue
+      printf '%s%s\n' "$pad" "$line"; line=""; lw=0; break_at=-1; continue
     fi
-    # UTF-8 Chinese text: ASCII + box drawing 1 cell, CJK 2 cells.
-    # Non-ASCII ambiguous characters conservatively count as 2.
     printf -v cp '%d' "'$ch"
     if ((cp<32 || cp==127)); then continue; fi
     if ((cp<128 || (cp>=9472 && cp<=9599))); then cw=1; else cw=2; fi
     if ((indent+lw+cw>w)) && [ -n "$line" ]; then
-      printf '%s%s\n' "$pad" "$line"; line=""; lw=0
+      if ((break_at>0)); then
+        # 在最近的断点（空格或中文后）折行，不切断英文单词
+        printf '%s%s\n' "$pad" "${line:0:break_at}"
+        line="${line:break_at}"; line="${line# }"
+        lw=0
+        for ((j=0;j<${#line};j++)); do
+          printf -v cp '%d' "'${line:j:1}"
+          if ((cp<128 || (cp>=9472 && cp<=9599))); then lw=$((lw+1)); else lw=$((lw+2)); fi
+        done
+        break_at=-1
+        if ((indent+lw+cw>w)); then printf '%s%s\n' "$pad" "$line"; line=""; lw=0; fi
+      else
+        printf '%s%s\n' "$pad" "$line"; line=""; lw=0
+      fi
       [ "$ch" = ' ' ] && continue
     fi
     line+=$ch; lw=$((lw+cw))
+    # 断点：空格之后、或中文字符之后（英文单词内部不设断点）
+    if [ "$ch" = ' ' ] || ((cw==2)); then break_at=${#line}; break_lw=$lw; fi
+    : "$break_lw"
   done
   printf '%s%s\n' "$pad" "$line"
 }
@@ -171,16 +186,15 @@ ui_menu_item() {
 }
 # Single-line name and short note; narrow screens wrap into indented rows.
 ui_tool_item() {
-  # 名字一行，详细简介缩进在下一行：新手先看名字，再看它是干什么的、
-  # 适合什么时候用。简介自动折行，续行与简介首行对齐，不顶到左边。
-  local n="$1" name="$2" desc="$3" line
-  if ui_color_ok; then
-    printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\n' "$n" "$name"
-    while IFS= read -r line; do printf '\033[37m%s\033[0m\n' "$line"; done < <(ui_wrap_text "$desc" 6)
-  else
-    printf '  [%s] %s\n' "$n" "$name"
-    ui_wrap_text "$desc" 6
-  fi
+  # 列表页单行：编号 + 名称 + 一句短说明；窄屏折行但不切英文单词。
+  # 详细说明不在列表堆，选中编号后由菜单层在启动前显示。
+  local n="$1" name="$2" desc="$3" line first=1
+  while IFS= read -r line; do
+    if [ "$first" = 1 ] && ui_color_ok; then
+      printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\n' "$n" "${line#"  [$n] "}"
+    else printf '%s\n' "$line"; fi
+    first=0
+  done < <(ui_wrap_text "[$n] $name — $desc" 2)
 }
 ui_notice() { # 黄提醒
   if ui_color_ok; then printf '\033[33m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
@@ -238,8 +252,8 @@ ui_zh_ssh_confidence() {
 
 # awk 共用：execution_status（$16）+ type（$15）转中文。
 # 卡面以 execution_status 为准，grade 列只是选型记录，不作「已审核」宣传。
-UI_AWK_STATUS='function status_zh(s,t){ if(s=="enabled") return "内置能力可执行"; if(s=="reviewed") return "完整审核可执行（锁定版本并校验）"; if(s=="restricted") return "入口锁定、二次下载动态代码未完整审核，受限可执行（单独确认）"; if(s=="reviewed-closed") return "已审核但不开放执行"; if(s=="disabled") return "高风险隔离，不提供执行"; return "未审候选（计划接入，尚未开放执行）" }
-function status_short(s,t){ if(s=="enabled") return "内置可执行"; if(s=="reviewed") return "完整审核可执行"; if(s=="restricted") return "受限可执行·动态未审"; if(s=="reviewed-closed") return "已审未开放"; if(s=="disabled") return "高风险隔离"; return "未审候选" }'
+UI_AWK_STATUS='function status_zh(s,t){ if(s=="enabled") return "内置能力可执行"; if(s=="reviewed") return "完整审核可执行（锁定版本并校验）"; if(s=="restricted") return "会下载后续内容，运行前单独确认"; if(s=="reviewed-closed") return "已审核但不开放执行"; if(s=="disabled") return "高风险隔离，不提供执行"; return "未审候选（计划接入，尚未开放执行）" }
+function status_short(s,t){ if(s=="enabled") return "内置可执行"; if(s=="reviewed") return "完整审核可执行"; if(s=="restricted") return "单独确认后运行"; if(s=="reviewed-closed") return "已审未开放"; if(s=="disabled") return "高风险隔离"; return "未审候选" }'
 
 # 首页状态分类计数：把 plan_generate 的 suggest/ok/later 再分清性质，
 # 不把建议和偏好装成故障。输出：可完善 需确认 已符合 问题 建议 偏好 无法确认
@@ -288,7 +302,7 @@ ui_home_recommendation() {
   # 上次没全部完成：有改动记录却没有结束记录，或结束记录里还有待处理/无法判断
   if [ "$has_records" -eq 1 ] && { [ -z "$finish" ] || [ "${needs:-0}" -gt 0 ] 2>/dev/null || [ "${cannot:-0}" -gt 0 ] 2>/dev/null; }; then
     if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-      echo "推荐下一步：上次初始化还没全部完成，且检测到已有业务（保护模式）——先选 1 看方案预览核对现状，再继续，已合适的项不重复做。"
+      echo "推荐下一步：上次初始化还没全部完成，且检测到已有业务，谨慎修改——先选 1 看方案预览核对现状，再继续，已合适的项不重复做。"
     else
       echo "推荐下一步：上次初始化还没全部完成，选 1 继续（已合适的项不重复做，危险项仍逐个确认）。"
     fi
@@ -297,15 +311,15 @@ ui_home_recommendation() {
   # 已完成：有基线且结束记录无待处理；只有基线也按已完成说清依据
   if [ "$has_baseline" -eq 1 ]; then
     if [ -n "$n_suggest" ] && [ "$n_suggest" -gt 0 ] 2>/dev/null; then
-      echo "推荐下一步：初始化已完成（有基线记录），现在有 ${n_suggest} 项可完善——选 1 查和基线比有什么变化，或选 2 用工具箱。"
+      echo "推荐下一步：初始化已完成（有基线记录），现在有 ${n_suggest} 项可完善——选 1 查和基线比有什么变化，或选 2 用精选常用VPS脚本合集。"
     else
-      echo "推荐下一步：初始化已完成（有基线记录）——选 1 查和基线比有什么变化，或选 2 用工具箱（查 IP / 测三网 / 跑分 / 3x-ui / 备份）。"
+      echo "推荐下一步：初始化已完成（有基线记录）——选 1 查和基线比有什么变化，或选 2 用精选常用VPS脚本合集（查 IP / 测三网 / 跑分 / 3x-ui / 备份）。"
     fi
     return 0
   fi
   # 已有业务且没跑完过：先检查，不当新机直接配
   if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-    echo "推荐下一步：检测到已有业务，先选 1 只看体检和方案预览、核对已有业务再决定（保护模式下危险项不自动接管）；机器有症状选 3 排查。"
+    echo "推荐下一步：检测到已有业务，先选 1 只看体检和方案预览、核对已有业务再决定（危险项不自动接管）；机器有症状选 3 排查。"
     return 0
   fi
   if [ "$has_records" -eq 0 ]; then
@@ -320,9 +334,9 @@ ui_home_recommend_short() {
   local long
   long=$(ui_home_recommendation "$1")
   case "$long" in
-    *上次初始化还没全部完成*保护模式*) echo "推荐：选 1 先看方案预览，核对后继续。" ;;
+    *上次初始化还没全部完成*谨慎修改*) echo "推荐：选 1 先看方案预览，核对后继续。" ;;
     *上次初始化还没全部完成*) echo "推荐：选 1 继续初始化（已合适的项不重复做）。" ;;
-    *初始化已完成*) echo "推荐：选 1 查变化，或选 2 用工具箱。" ;;
+    *初始化已完成*) echo "推荐：选 1 查变化，或选 2 用精选常用VPS脚本合集。" ;;
     *检测到已有业务*) echo "推荐：选 1 先体检看方案，核对业务再决定。" ;;
     *第一次用选\ 1*) echo "推荐：第一次用选 1，先体检看方案再确认。" ;;
     *) echo "推荐：先选 1 体检看方案，确认后再决定。" ;;
@@ -348,9 +362,9 @@ ui_home() {
   ui_logo
   ui_paint '2' "${D_OS_PRETTY:-未知系统} · ${D_ARCH} · ${D_CPU} 核 / ${mem_gb}" 2
   echo ""
-  ui_menu_item 1 'VPS新开机一条龙优化' '刚买的 VPS 先选这个：先检查并给出方案，确认后一步步更新系统、设置防火墙与上海时间、限制日志、优化性能和登录防护'
+  ui_menu_item 1 'VPS新开机一条龙优化' '刚买的 VPS 先选这个，配好更新、防火墙、时间和安全'
   echo ""
-  ui_menu_item 2 '精选常用VPS脚本合集' '查 IP、测线路和速度、整机跑分、装面板和证书等常用脚本都收在这里，选编号直接运行，不用到处找命令'
+  ui_menu_item 2 '精选常用VPS脚本合集' '查 IP、测线路、跑分、装面板和证书，选编号直接运行'
   echo ""
   ui_menu_item 0 '退出' ''
   echo ""
@@ -371,13 +385,13 @@ ui_home_detail() {
   echo "    代价：会改系统配置、可能联网装包；改 SSH 和防火墙有把自己关在门外的"
   echo "            风险，所以危险项单独确认、默认不做，并留限时自动恢复。"
   echo "    适合：刚买 VPS 的新手，或想把旧机器状态理清的人。"
-  echo "    说明：Debian 12/13 可执行一条龙；Ubuntu 先体检、看方案、用工具箱，"
+  echo "    说明：Debian 12/13 可执行一条龙；Ubuntu 先体检、看方案、用精选常用VPS脚本合集，"
   echo "            一条龙写入待真机实测后再开放；其他系统只读体检。"
   echo "  2 精选常用VPS脚本合集"
   echo "    做什么：按用途找工具，每个工具一张说明卡：好处、坏处和代价、适合谁、"
   echo "            会不会改系统/联网/上传/耗流量、结果不能说明什么。"
-  echo "    好处：不用到处复制来路不明的脚本；可执行的工具锁定审核版本并校验（NodeQuality 例外：入口脚本锁定，但二次下载动态依赖未完整审核，运行前单独确认）。"
-  echo "    任务向导：工具箱 25 新机验收、26 网络排查、27 3x-ui 安装后检查，逐步确认、可跳过。"
+  echo "    好处：不用到处复制来路不明的脚本；可执行的工具锁定审核版本并校验（NodeQuality 会上传报告并下载后续内容，运行前单独确认）。"
+  echo "    任务向导：脚本合集 25 新机验收、26 网络排查、27 3x-ui 安装后检查，逐步确认、可跳过。"
   echo "    代价：标「计划接入」的现在只能看说明，不能通过搭子执行，收录不等于已审核。"
   echo "    适合：想查 IP、测三网线路、跑分、管 3x-ui、做备份的人。"
   echo "  3 VPS故障排查"
@@ -391,7 +405,7 @@ ui_home_detail() {
   echo "    代价：只读展示；真正恢复前还会再确认，不会直接覆盖在线配置。"
   echo "    适合：改过配置想确认或退回的人。"
   echo ""
-  echo "  保护模式详情"
+  echo "  已有业务时怎么办"
   echo "    普通项仍须整体确认；已有软件包升级先预览、单独危险确认；SSH/防火墙危险项"
   echo "    逐个确认、默认不做；Docker 已发布端口、未知监听或 SSH 入口未确认时，"
   echo "    防火墙不自动接管（只预览，先逐个确认业务端口）。"
@@ -425,7 +439,7 @@ ui_status() {
   echo "服务：失败 ${D_FAILED_SERVICES:-unknown} 个，待重启 $(ui_zh_yes_no "${D_REBOOT_REQUIRED:-unknown}")，监听端口 ${D_LISTENERS:-unknown}，无法识别进程的监听 ${D_UNKNOWN_LISTENERS:-unknown}"
   echo "已有业务：3x-ui $(ui_zh_yes_no "${D_HAS_3XUI:-unknown}")，Docker $(ui_zh_yes_no "${D_HAS_DOCKER:-unknown}")，Nginx $(ui_zh_yes_no "${D_HAS_NGINX:-unknown}")"
   echo "环境：cloud-init 存在 $(ui_zh_yes_no "${D_CLOUD_INIT:-unknown}")、运行中 $(ui_zh_yes_no "${D_CLOUD_INIT_RUNNING:-unknown}")，软件包管理器被占用 $(ui_zh_yes_no "${D_APT_BUSY:-unknown}")"
-  echo "配置来源：${D_CONFIG_SOURCE:-unknown}，保护模式：$(ui_zh_yes_no "${D_PROTECT_MODE:-unknown}")（原因：${D_PROTECT_REASONS:-unknown}）"
+  echo "配置来源：${D_CONFIG_SOURCE:-unknown}，已有业务需谨慎：$(ui_zh_yes_no "${D_PROTECT_MODE:-unknown}")（原因：${D_PROTECT_REASONS:-unknown}）"
   echo "说明：无法确认的项会写 unknown 或「无法确认」，不猜。状态只代表已执行的检查，不等于绝对安全。"
 }
 
@@ -651,7 +665,7 @@ ui_tool_card_detail() {
     print "社区口碑查询日：" ($22==""?"资料不足":$22) "（无可靠数据标资料不足，不编造评分引用）"
     if ($16=="enabled" || $16=="reviewed" || $16=="restricted") {
       if ($16=="restricted") {
-        print "运行：vpsdazi run " id "（运行前单独危险确认；入口锁定并校验，但二次下载动态代码未完整审核）"
+        print "运行：vpsdazi run " id "（运行前单独危险确认；会下载后续内容，耗时耗流量）"
       } else if ($15=="external") {
         print "运行：vpsdazi run " id "（执行前还会说明影响并请你确认；第三方脚本锁定审核版本并校验）"
       } else {
@@ -1511,7 +1525,7 @@ ui_report() {
   echo "IPv6：全局地址 $(ui_zh_yes_no "${D_IPV6_GLOBAL:-unknown}")，默认路由 $(ui_zh_yes_no "${D_IPV6_ROUTE:-unknown}")，拥塞控制 ${D_BBR:-unknown}"
   echo "时间：时区 ${D_TIMEZONE:-unknown}，同步 $(ui_zh_yes_no "${D_TIMESYNC:-unknown}")（${D_TIMESYNC_SERVICE:-unknown}）"
   echo "服务：失败 ${D_FAILED_SERVICES:-unknown} 个，待重启 $(ui_zh_yes_no "${D_REBOOT_REQUIRED:-unknown}")，已有 3x-ui $(ui_zh_yes_no "${D_HAS_3XUI:-unknown}") / Docker $(ui_zh_yes_no "${D_HAS_DOCKER:-unknown}") / Nginx $(ui_zh_yes_no "${D_HAS_NGINX:-unknown}")"
-  echo "保护模式：$(ui_zh_yes_no "${D_PROTECT_MODE:-unknown}")，配置来源：${D_CONFIG_SOURCE:-unknown}"
+  echo "已有业务需谨慎：$(ui_zh_yes_no "${D_PROTECT_MODE:-unknown}")，配置来源：${D_CONFIG_SOURCE:-unknown}"
   echo ""
   echo "结论：以上是本机只读证据。影响：外部可达性、云安全组和域名证书不在本报告内，未知就是未知。"
   echo "下一步：把报告和你的问题一起发；不要另外贴密码、私钥、订阅链接。"

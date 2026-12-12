@@ -48,11 +48,11 @@ for id in xui ipquality acme; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
   if [ "$st" = "reviewed" ]; then ok "我的常用 $id 完整审核可执行"; else bad "我的常用 $id 状态（实际 $st）"; fi
 done
-# 2.1.0 正式版：全部工具开放（restricted 受限可执行 + 内置 enabled），
+# 2.1.0 正式版：全部工具开放（restricted 单独确认 + 内置 enabled），
 # 只有高风险 DD/换内核仍隔离 disabled；不再有待验收关闭状态。
 for id in tcpquality nodequality tcpfit warp unlock-media netquality hardwarequality yabs ecs docker caddy nezha ddns restic rclone; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
-  if [ "$st" = "restricted" ]; then ok "受限可执行 $id"; else bad "受限可执行 $id（实际 $st）"; fi
+  if [ "$st" = "restricted" ]; then ok "单独确认 $id"; else bad "单独确认 $id（实际 $st）"; fi
 done
 for id in ssh-key fail2ban; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
@@ -95,7 +95,7 @@ for id in warp unlock-media tcpquality nodequality tcpfit yabs ecs docker caddy 
   assert_contains "run $id 非tty说明" "$out" "交互终端"
 done
 out=$(VPSDAZI_SYSROOT="$RUN_TMP/sysroot" VPSDAZI_STATE_DIR="$RUN_TMP/state" "${BIN[@]}" run warp </dev/null 2>&1)
-assert_contains "run warp 二次下载如实标注" "$out" "二次下载动态代码未完整审核"
+assert_contains "run warp 二次下载如实标注" "$out" "会下载后续内容"
 out=$("${BIN[@]}" run dd-reinstall 2>&1); rc=$?; assert_exit "run 高风险工具拒绝执行" 2 "$rc"
 assert_contains "run 高风险隔离说明" "$out" "高风险隔离"
 out=$("${BIN[@]}" run dns-cert 'bad_domain!' 2>&1); rc=$?; assert_exit "run 额外参数透传（域名校验）" 2 "$rc"
@@ -127,13 +127,15 @@ out=$("${BIN[@]}" diagnose oom); assert_contains "排查OOM" "$out" "OOM"
 # 6 场景：未知业务保护模式
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/unknown-business"
 out=$("${BIN[@]}" check --plan)
-assert_contains "保护模式" "$out" "保护模式"
+assert_contains "已有业务谨慎修改" "$out" "谨慎修改"
 assert_contains "SSH端口不猜" "$out" "猜"
 assert_contains "已有Swap保留" "$out" "2048"
 
 # 7 工具箱与搜索
 unset VPSDAZI_FIXTURE_DIR
 out=$("${BIN[@]}" toolbox); assert_contains "工具箱常用精选" "$out" "常用精选"
+_tb_lines=$(NO_COLOR=1 COLUMNS=80 VPSDAZI_TEST_MODE=1 bash bin/vpsdazi toolbox | wc -l)
+if [ "$_tb_lines" -le 28 ]; then ok "工具箱列表80列不超过28行（实际 $_tb_lines）"; else bad "工具箱列表80列不超过28行（实际 $_tb_lines）"; fi
 for name in "[11] 系统状态与磁盘" "[12] 网络检测与测速" "[13] 整机与硬件测评" "[14] SSH 与安全防护" "[15] 面板与应用安装" "[16] 内存与网络调优" "[17] 域名与 TLS 证书" "[18] 备份与数据迁移" "[10] acme.sh"; do
   assert_contains "工具箱总览含 $name" "$out" "$name"
 done
@@ -176,7 +178,7 @@ out=$("${BIN[@]}" toolbox 12)
 assert_not_contains "分类12不重复常用 IPQuality" "$out" "IPQuality"
 assert_not_contains "分类12不重复常用 NextTrace" "$out" "] NextTrace"
 out=$("${BIN[@]}" toolbox 15); assert_not_contains "分类15不重复常用 3x-ui" "$out" "3x-ui"
-out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 acme证书" "$out" "申请 Let’s Encrypt 免费 SSL 证书"
+out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 acme证书" "$out" "申请和自动续期 HTTPS 证书"
 out=$("${BIN[@]}" toolbox detail nexttrace); assert_contains "NextTrace详细卡需root" "$out" "权限：需要 root"
 out=$("${BIN[@]}" toolbox 21); assert_contains "toolbox 21 高风险" "$out" "DD 重装系统"
 out=$("${BIN[@]}" toolbox candidates); assert_contains "候选库含高风险" "$out" "dd-reinstall"
@@ -186,7 +188,7 @@ for opened in yabs warp unlock-media; do
   assert_not_contains "候选库不含已开放 $opened" "$out" "$opened"
 done
 out=$("${BIN[@]}" toolbox tcpquality)
-for needle in "干什么" "何时用" "影响" "执行状态" "开始提示" "受限可执行（单独确认）" "二次下载动态代码未完整审核"; do
+for needle in "干什么" "何时用" "影响" "执行状态" "开始提示" "单独确认" "会下载后续内容"; do
   assert_contains "短版卡含$needle" "$out" "$needle"
 done
 assert_not_contains "短版卡无子类编号" "$out" "子类"
@@ -195,8 +197,8 @@ for needle in "做什么" "有什么好处" "坏处和代价" "适合" "不适�
   assert_contains "详细卡含$needle" "$out" "$needle"
 done
 assert_not_contains "说明卡无B级误导" "$out" "B 已审核"
-out=$("${BIN[@]}" toolbox warp); assert_contains "warp 卡受限可执行" "$out" "受限可执行（单独确认）"
-out=$("${BIN[@]}" toolbox unlock-media); assert_contains "unlock-media 卡受限可执行" "$out" "受限可执行（单独确认）"
+out=$("${BIN[@]}" toolbox warp); assert_contains "warp 卡单独确认" "$out" "单独确认"
+out=$("${BIN[@]}" toolbox unlock-media); assert_contains "unlock-media 卡单独确认" "$out" "单独确认"
 out=$("${BIN[@]}" toolbox acme); assert_contains "acme 卡证书" "$out" "acme.sh"
 out=$("${BIN[@]}" toolbox search 三网); assert_contains "搜索三网" "$out" "tcpquality"
 out=$("${BIN[@]}" toolbox search 硬盘满); assert_contains "搜索硬盘满" "$out" "ncdu"
@@ -318,7 +320,7 @@ install_line=$(grep -n '^## 一键运行' README.md | head -n1 | cut -d: -f1)
 usage_line=$(grep -n '^## 怎么用' README.md | head -n1 | cut -d: -f1)
 cmds_line=$(grep -n '^## 常用命令' README.md | head -n1 | cut -d: -f1)
 if [ -n "$install_line" ] && [ -n "$usage_line" ] && [ -n "$cmds_line" ] && [ "$install_line" -lt "$usage_line" ] && [ "$usage_line" -lt "$cmds_line" ]; then ok "README 结构一键运行→怎么用→常用命令"; else bad "README 结构顺序（$install_line/$usage_line/$cmds_line）"; fi
-for row in '| 11 | 系统状态与磁盘 |' '| 12 | 网络检测与测速 |' '| 18 | 备份与数据迁移 |' '| 10 | acme.sh | SSL 证书申请与自动续期 |' '| 8 | NextTrace | 查看数据经过哪些网络节点 |'; do
+for row in '| 11 | 系统状态与磁盘 |' '| 12 | 网络检测与测速 |' '| 18 | 备份与数据迁移 |' '| 10 | acme.sh | 申请和自动续期 HTTPS 证书 |' '| 8 | NextTrace | 看数据包经过哪些节点 |'; do
   if grep -qF "$row" README.md; then ok "README编号表含 $row"; else bad "README编号表含 $row"; fi
 done
 if grep -q "MIT License" LICENSE; then ok "LICENSE MIT"; else bad "LICENSE MIT"; fi
@@ -383,14 +385,14 @@ if grep -q 'xui|tcpfit|nodequality|netquality|warp|yabs) danger=1' core/toolbox.
 if grep -q '_exec_ssh_port_rollback' core/exec.sh && grep -q 'ufw delete allow'  core/exec.sh; then ok "SSH回滚同步ufw delete"; else bad "SSH回滚ufw"; fi
 
 if grep -q -- '--rsh' core/toolbox.sh && grep -q '不透传' core/toolbox.sh; then ok "rsync危险参数不透传"; else bad "rsync危险参数"; fi
-if grep -q '不要在重要业务机上运行' core/toolbox.sh && grep -q '二次下载的内容无法校验' core/toolbox.sh; then ok "受限工具直白确认文案"; else bad "受限确认文案"; fi
+if grep -q '重要业务机先快照' core/toolbox.sh && grep -q '会下载后续内容' core/toolbox.sh; then ok "受限工具直白确认文案"; else bad "受限确认文案"; fi
 if grep -q 'CVE' .github/workflows/upstream-check.yml; then ok "upstream xui CVE提醒"; else bad "upstream CVE"; fi
 if [ -f catalog/locks.tsv ] && grep -q 'locks.tsv' core/toolbox.sh; then ok "locks.tsv单一数据源"; else bad "locks.tsv"; fi
 
 if grep -q 'DPkg::Lock::Timeout=60' core/exec.sh; then ok "apt锁等待60秒"; else bad "apt锁"; fi
 if grep -q 'Fail2ban jail 端口已同步' core/exec.sh; then ok "改端口同步fail2ban"; else bad "fail2ban同步"; fi
 if grep -q 'gai.conf' core/diagnostics.sh && grep -q 'D_GAI_IPV4_PREF' core/detect.sh; then ok "双栈IPv6线索"; else bad "gai线索"; fi
-if grep -q '选编号直接运行，不用到处找命令' core/ui.sh; then ok "首页工具箱直达文案"; else bad "场景直达"; fi
+if grep -q '选编号直接运行' core/ui.sh; then ok "首页工具箱直达文案"; else bad "场景直达"; fi
 if grep -q 'tool_interpret' core/toolbox.sh; then ok "工具判读模板"; else bad "判读模板"; fi
 if grep -q 'curl -fsI' .github/workflows/upstream-check.yml; then ok "upstream锁定URL可达"; else bad "upstream URL"; fi
 if grep -q 'ssh-keygen -t ed25519' core/exec.sh; then ok "公钥电脑端命令"; else bad "公钥命令"; fi

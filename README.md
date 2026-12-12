@@ -28,11 +28,9 @@ vpsdazi
 
 ```text
 [1] VPS新开机一条龙优化
-    刚买的 VPS 先选这个：先检查并给出方案，确认后一步步更新系统、
-    设置防火墙与上海时间、限制日志、优化性能和登录防护
+    刚买的 VPS 先选这个，配好更新、防火墙、时间和安全
 [2] 精选常用VPS脚本合集
-    查 IP、测线路和速度、整机跑分、装面板和证书等常用脚本都收在这里，
-    选编号直接运行，不用到处找命令
+    查 IP、测线路、跑分、装面板和证书，选编号直接运行
 [0] 退出
 ```
 
@@ -54,20 +52,20 @@ vpsdazi
 
 ### 2 · 精选常用VPS脚本合集
 
-常用十个直接选数字运行，保留上游脚本原生界面：
+列表只显示一句说明，选中编号后先看详细说明和提醒，再启动，保留上游脚本原生界面：
 
 | 编号 | 工具 | 干什么的 |
 |---|---|---|
-| 1 | 3x-ui | 面板安装与管理，已装进原生菜单 |
-| 2 | IPQuality | 查 IP 地区、类型与信誉 |
-| 3 | TcpQuality | 检测电信、联通、移动回程线路 |
-| 4 | NodeQuality | 整机综合测评与报告 |
-| 5 | tcpfit | TCP 网络性能调优 |
-| 6 | Cloudflare WARP | 网络补全与出口 IP 管理 |
-| 7 | RegionRestrictionCheck | 流媒体与 AI 服务可用性检测 |
-| 8 | NextTrace | 查看数据经过哪些网络节点 |
-| 9 | Speedtest CLI | Ookla 公网下载与上传测速 |
-| 10 | acme.sh | SSL 证书申请与自动续期 |
+| 1 | 3x-ui | 搭节点管理面板，已装进菜单 |
+| 2 | IPQuality | 查 IP 干净度、地区与风控 |
+| 3 | TcpQuality | 测电信、联通、移动三网回程 |
+| 4 | NodeQuality | 整机综合体检并出报告 |
+| 5 | tcpfit | 一键调优 Swap、BBR 与 TCP |
+| 6 | Cloudflare WARP | 套 WARP 出口，补 IPv4 |
+| 7 | 流媒体解锁检测 (RegionRestrictionCheck) | 测流媒体和 AI 能否使用 |
+| 8 | NextTrace | 看数据包经过哪些节点 |
+| 9 | Speedtest CLI | Ookla 官方公网带宽测速 |
+| 10 | acme.sh | 申请和自动续期 HTTPS 证书 |
 
 下面还有八大分类，输入 11–18 进入：
 
@@ -89,7 +87,7 @@ vpsdazi
 ```bash
 vpsdazi                 # 打开菜单
 vpsdazi check --plan    # 只看优化方案，不执行
-vpsdazi toolbox         # 查看工具箱
+vpsdazi toolbox         # 查看精选常用VPS脚本合集
 vpsdazi run ipquality   # 直接运行某个工具
 vpsdazi doctor          # 程序自检
 vpsdazi --version       # 查看版本

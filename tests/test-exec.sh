@@ -1000,12 +1000,12 @@ assert_contains "$out" "[3/7] 校正上海时间同步" "逐项模块3 时间"
 assert_contains "$out" "[4/7] 限制日志防撑爆盘" "逐项模块4 日志"
 assert_contains "$out" "[5/7] 内存网络性能优化" "逐项模块5 性能"
 assert_contains "$out" "[7/7] 防爆破守护登录口" "逐项模块7 Fail2ban"
-assert_eq "8" "$(printf '%s\n' "$out" | grep -c '^ *当前：')" "逐项当前共8行"
-assert_eq "7" "$(printf '%s\n' "$out" | grep -c '^ *建议：')" "逐项建议共7行"
-assert_eq "8" "$(printf '%s\n' "$out" | grep -c '^ *用途：')" "逐项用途共8行"
-assert_contains "$out" "当前：" "逐项提示-当前"
-assert_contains "$out" "建议：" "逐项提示-建议"
-assert_contains "$out" "用途：" "逐项提示-用途"
+assert_eq "7" "$(printf '%s\n' "$out" | grep -c '^ *现状：')" "逐项现状共7行"
+assert_eq "1" "$(printf '%s\n' "$out" | grep -c '\[5/7\]')" "第5步标题只出现一次"
+assert_contains "$out" "性能现状：当前 Swap" "结果单回显真实性能状态"
+assert_contains "$out" "现状：" "逐项提示-现状"
+assert_contains "$out" "操作：" "逐项提示-操作"
+if grep -q "VPSDAZI_SKIP_DANGER_CONFIRM=1 tool_run tcpfit" core/exec.sh; then ok "tcpfit 一条龙内跳过二次确认"; else bad "tcpfit 一条龙内跳过二次确认"; fi
 assert_contains "$out" "回车=推荐" "逐项三行-回车推荐"
 assert_eq "7" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "执行步一行结果共7行"
 assert_contains "$out" "TOOL_RUN_CALLED tcpfit" "模块5 回车经锁定入口运行 tcpfit"
@@ -1098,7 +1098,7 @@ printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 D_PROTECT_MODE=yes
 out=$(printf '\n' | step_apt_upgrade 2>&1); rc=$?
 assert_eq "2" "$rc" "APT 保护模式升级单独确认回车取消"
-assert_contains "$out" "保护模式" "APT 保护模式升级说明影响服务"
+assert_contains "$out" "谨慎修改" "APT 已有业务升级说明影响服务"
 assert_contains "$out" "影响业务" "APT 保护模式升级说明业务影响"
 reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
@@ -1203,7 +1203,7 @@ out=$(
   PATH="$IDBIN:$PATH"; export PATH
   printf 'n\nn\nn\nn\nn\n\nn\n\n' | run_oneclick 2>&1
 )
-assert_eq "8" "$(printf '%s\n' "$out" | grep -cE '^\[[1-7]/7\] ')" "逐项七模块标题共8行（性能含Swap/BBR两子项）"
+assert_eq "7" "$(printf '%s\n' "$out" | grep -cE '^\[[1-7]/7\] ')" "逐项七模块标题共7行（每步一次）"
 # 方案表在执行提示之前：首个 [1/7] 标题后紧跟当前/建议/用途三行
 assert_eq "[1/7] 更新软件源与组件" "$(printf '%s\n' "$out" | grep -m1 '^\[1/7\]')" "方案表首模块系统更新"
 assert_contains "$out" "tcpfit 含 Swap/BBR 调优" "方案含 tcpfit 性能调优"

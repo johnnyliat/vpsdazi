@@ -199,10 +199,35 @@ menu_render_group() {
   for n in "${!ids[@]}"; do menu_tool_row "$((n + 1))" "${ids[n]}"; done
 }
 menu_tool_row() {
+  # 列表页只显示一句短说明（catalog 第 10 列）；详细说明选中后显示。
   local n="$1" id="$2" name desc line
   line=$(tool_catalog_line "$id")
-  name=$(cut -f3 <<< "$line"); desc="$(cut -f7 <<< "$line")。适合：$(cut -f12 <<< "$line")"
+  name=$(cut -f3 <<< "$line"); desc=$(cut -f10 <<< "$line")
   ui_tool_item "$n" "$name" "$desc"
+}
+# 选中编号后、启动前显示详细说明与操作提醒，不堆在列表页。
+menu_tool_detail() {
+  local id="$1" line name desc suit remind=""
+  line=$(tool_catalog_line "$id")
+  [ -n "$line" ] || return 0
+  name=$(cut -f3 <<< "$line"); desc=$(cut -f7 <<< "$line"); suit=$(cut -f12 <<< "$line")
+  echo ""
+  ui_section "$name"
+  ui_wrap_text "$desc" 2
+  ui_wrap_text "适合：$suit" 2
+  case "$id" in
+    warp) remind='提醒：首次打开先选语言，输入 2 是简体中文；会改变出口 IP 和路由。' ;;
+    unlock-media) remind='提醒：上游菜单没有退出项，回车是全区域检测，退出按 Ctrl-C；结束会显示上游广告。' ;;
+    nodequality) remind='提醒：上游四问一路回车是默认；耗时耗流量，会上传生成在线报告。' ;;
+    netquality) remind='提醒：耗时耗流量；上游可能自动下载安装 NextTrace、speedtest 等后续程序。' ;;
+    yabs|ecs) remind='提醒：耗时耗流量，跑分期间 CPU 和磁盘负载高。' ;;
+    tcpquality) remind='提醒：默认只查线路不测速、不上传报告。' ;;
+    speedtest) remind='提醒：测速会消耗流量，结果会生成测速链接。' ;;
+    xui) remind='提醒：上游英文提问一路回车是默认（SQLite、随机端口）。' ;;
+    tcpfit) remind='提醒：进菜单会先自装到系统并改网络参数，可回滚。' ;;
+  esac
+  [ -z "$remind" ] || ui_wrap_text "$remind" 2
+  echo ""
 }
 menu_toolbox_home() {
   ui_title_compact '精选常用VPS脚本合集'
@@ -244,6 +269,7 @@ menu_toolbox_cat() {
       n=$(menu_number "$input") || n=-1
       [ "$n" -eq 0 ] && return 0
       if ((n>=1 && n<=${#ids[@]})); then
+        menu_tool_detail "${ids[n-1]}"
         tool_run "${ids[n-1]}" || true; ui_pause; break
       fi
       ui_notice '请输入列表中的数字，0 返回。'
@@ -261,31 +287,12 @@ menu_toolbox() {
         0) return 0 ;;
         1|2|3|4|5|6|7|8|9|10)
           id=${menu_common_ids[n-1]}
+          menu_tool_detail "$id"
           tool_run "$id" || true; ui_pause; break ;;
         11|12|13|14|15|16|17|18) menu_toolbox_cat "$n"; break ;;
         *) ui_notice '请输入列表中的数字，0 返回。' ;;
       esac
     done
-  done
-}
-
-menu_diagnose() {
-  ui_title "VPS故障排查"
-  echo "不知道问题在哪，从症状进。只读检查，先定位再动手。"
-  echo "  1 机器变慢    2 硬盘空间不足  3 面板打不开  4 线路变慢"
-  echo "  5 SSH登不上   6 IPv6不通      7 重启后服务没起来  8 经常OOM"
-  echo "  0 返回"
-  local input
-  while true; do
-    printf "请选择 [0-8]："
-    if ! IFS= read -r input; then echo ""; return 0; fi
-    case "$input" in
-      0|"") return 0 ;;
-      1) diagnose slow; ui_pause ;; 2) diagnose disk; ui_pause ;; 3) diagnose panel; ui_pause ;; 4) diagnose line; ui_pause ;;
-      5) diagnose ssh; ui_pause ;; 6) diagnose ipv6; ui_pause ;; 7) diagnose reboot; ui_pause ;; 8) diagnose oom; ui_pause ;;
-      *) echo "没看懂「$input」，输入 1-8 选择，0 返回。" ;;
-    esac
-    echo "继续输入数字，0 返回。"
   done
 }
 

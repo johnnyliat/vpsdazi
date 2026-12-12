@@ -41,7 +41,7 @@ _plan_ufw_block() {
     *) known="${known:+$known；}Docker 已发布端口 ${D_DOCKER_PUBLISHED}" ;;
   esac
   if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-    known="${known:+$known；}已有未知业务（保护模式 ${D_PROTECT_REASONS:-unknown}）"
+    known="${known:+$known；}已有未知业务，谨慎修改（${D_PROTECT_REASONS:-unknown}）"
   fi
   [ "${D_HAS_3XUI:-unknown}" = "yes" ] && known="${known:+$known；}检测到 3x-ui 业务"
   [ "${D_HAS_NGINX:-unknown}" = "yes" ] && known="${known:+$known；}检测到 nginx 业务"
@@ -109,16 +109,16 @@ plan_generate() {
 
   case "$level" in
     supported) echo "ok|系统版本|${D_OS_PRETTY:-未知系统} 在正式支持范围（Debian 12/13），可执行一条龙，执行前先给方案并确认" ;;
-    ubuntu-untested) echo "later|系统版本|Ubuntu 可体检、看方案、用工具箱；一条龙写入待真机实测后再开放，本次只预览不写入" ;;
+    ubuntu-untested) echo "later|系统版本|Ubuntu 可体检、看方案、用精选常用VPS脚本合集；VPS新开机一条龙优化写入待真机实测后再开放，本次只预览不写入" ;;
     debian-untested) echo "later|系统版本|这个 Debian 版本尚未实测，只体检和预览，不开放写入" ;;
     *) echo "later|系统版本|未识别为 Debian/Ubuntu，只做只读体检，不写入" ;;
   esac
 
   if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
     if [ "$protect_reasons" != "unknown" ] && [ "$protect_reasons" != "none" ]; then
-      echo "later|已有业务|检测到已有业务（${protect_reasons}），进入保护模式：先看清再动，危险步骤额外确认，不当空机器处理"
+      echo "later|已有业务|检测到已有业务（${protect_reasons}），谨慎修改：先看清再动，危险步骤额外确认，不当空机器处理"
     else
-      echo "later|已有业务|检测到已有服务或配置来源不明，进入保护模式：先看清再动，不当空机器处理"
+      echo "later|已有业务|检测到已有服务或配置来源不明，谨慎修改：先看清再动，不当空机器处理"
     fi
   else
     echo "ok|已有业务|未发现明显已有业务迹象；仍会按新机流程逐步确认，不直接覆盖"
@@ -415,7 +415,7 @@ plan_actions() {
     *) echo "apply|apt-base|基础工具（索引更新+补缺失）|缺少 ${pkg_missing}，先更新软件源索引，只补缺的" ;;
   esac
   if [ "$protect" = "yes" ]; then
-    echo "optional|apt-upgrade|已有软件包升级|已有业务（保护模式）：升级可能影响已有服务，先预览数量和清单，再单独确认；不跨大版本、不自动重启"
+    echo "optional|apt-upgrade|已有软件包升级|已有业务，谨慎修改：升级可能影响已有服务，先预览数量和清单，再单独确认；不跨大版本、不自动重启"
   else
     echo "apply|apt-upgrade|已有软件包升级|新机无已有业务：随普通项整体确认后直接全部升级（执行时先预览数量和清单）；不跨大版本、不自动重启"
   fi

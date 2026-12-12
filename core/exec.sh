@@ -356,7 +356,7 @@ exec_preflight() {
     fi
   done
   if [ "$(_d D_PROTECT_MODE no)" = "yes" ]; then
-    echo "提醒：这台机器检测到已有业务（保护模式）。普通项会照常逐步确认，"
+    echo "提醒：这台机器检测到已有业务，谨慎修改。普通项会照常逐步确认，"
     echo "危险项会额外警告；拿不准的就选取消，先看清再动。"
   fi
   return 0
@@ -574,7 +574,7 @@ step_apt_upgrade() {
     return 0
   fi
   if [ "$(_d D_PROTECT_MODE no)" = "yes" ]; then
-    if ! confirm_danger "保护模式：已有业务，升级预览 ${_EXEC_UPGRADE_COUNT} 个已有软件包可以升级（${_EXEC_UPGRADE_SUMMARY}），可能影响业务，仍要现在升级吗？"; then
+    if ! confirm_danger "已有业务，谨慎修改：升级预览 ${_EXEC_UPGRADE_COUNT} 个已有软件包可以升级（${_EXEC_UPGRADE_SUMMARY}），可能影响业务，仍要现在升级吗？"; then
       _exec_detail "已取消升级，没有升级任何包（跳过不算未验收）"
       return 2
     fi
@@ -1827,7 +1827,7 @@ _exec_ufw_block_reason() {
     *) known="${known:+$known；}Docker 已发布端口 ${docker_pub}" ;;
   esac
   if [ "$(_d D_PROTECT_MODE no)" = "yes" ]; then
-    known="${known:+$known；}已有未知业务（保护模式 $(_d D_PROTECT_REASONS unknown)）"
+    known="${known:+$known；}已有未知业务，谨慎修改（$(_d D_PROTECT_REASONS unknown)）"
   fi
   [ "$(_d D_HAS_3XUI unknown)" = "yes" ] && known="${known:+$known；}检测到 3x-ui 业务"
   [ "$(_d D_HAS_NGINX unknown)" = "yes" ] && known="${known:+$known；}检测到 nginx 业务"
@@ -2309,13 +2309,9 @@ _exec_step_current() {
       ;;
     3) echo "时区 $(_d D_TIMEZONE unknown)，时间同步 $(_d D_TIMESYNC unknown)（$(_d D_TIMESYNC_SERVICE unknown)）" ;;
     4) echo "日志上限 $(_d D_JOURNAL_LIMIT unknown)，当前约 $(_d D_JOURNAL_MB unknown) MB，磁盘总量 $(_d D_DISK_TOTAL unknown)（余量约 $(_d D_DISK_FREE_GB unknown) GB）" ;;
-    5)
-      if [ "$(_d D_ZRAM no)" = "yes" ]; then echo "已启用 ZRAM"
-      elif _exec_swap_reasonable; then echo "已有 Swap $(_d D_SWAP_MB 0) MB，大小合理"
-      else echo "内存 $(_d D_MEM_MB unknown) MB，Swap $(_d D_SWAP_MB 0) MB，磁盘可用约 $(_d D_DISK_FREE_GB unknown) GB"; fi
-      ;;
-    6) echo "拥塞控制 $(_d D_BBR unknown)，内核支持 BBR：$(_d D_BBR_AVAILABLE unknown)$([ "$(_d D_TCPFIT no)" = "yes" ] && echo '，有 tcpfit 痕迹')" ;;
-    7) echo "Swap 结果 $(_exec_result_state_of swap)，BBR 结果 $(_exec_result_state_of bbr)$([ "$(_d D_TCPFIT no)" = "yes" ] && echo '，已有 tcpfit 痕迹')" ;;
+    5) echo "Swap $(_d D_SWAP_MB unknown) MB$([ "$(_d D_ZRAM no)" = "yes" ] && echo '（含 ZRAM）')，拥塞控制 $(_d D_BBR unknown)$([ "$(_d D_TCPFIT no)" = "yes" ] && echo '，有 tcpfit 痕迹')" ;;
+    6) echo "SSH 实际端口 $(_d D_SSH_PORTS unknown)$([ "$(_d D_SSH_SOCKET unknown)" = "yes" ] && echo '，ssh.socket 激活（override 兼容）')$([ "$(_d D_NAT_STATE unknown)" = "present" ] && echo '，检测到 NAT 别改端口')" ;;
+    7) echo "Fail2ban $(_d D_FAIL2BAN unknown)，SSH 实际端口 $(_d D_SSH_PORTS unknown)" ;;
     8) echo "SSH 实际端口 $(_d D_SSH_PORTS unknown)$([ "$(_d D_SSH_SOCKET unknown)" = "yes" ] && echo '，ssh.socket 激活（override 兼容）')$([ "$(_d D_NAT_STATE unknown)" = "present" ] && echo '，检测到 NAT 别改端口')" ;;
     9) echo "Fail2ban $(_d D_FAIL2BAN unknown)，SSH 实际端口 $(_d D_SSH_PORTS unknown)" ;;
   esac
@@ -2385,7 +2381,7 @@ _exec_step_next() {
 # 七模块与内部子项的对应：1 更新基础包=子项1，2 UFW=2，3 时间与日志=3+4，
 # 4 性能=5 Swap+6 BBR+7 tcpfit，5 SSH=8，6 Fail2ban=9，7 验收=结果单。
 _exec_module_of_step() {
-  case "$1" in 1|2|3|4) echo "$1" ;; 5|6|7) echo 5 ;; 8) echo 6 ;; 9) echo 7 ;; esac
+  case "$1" in 1|2|3|4|5|6|7) echo "$1" ;; 8) echo 6 ;; 9) echo 7 ;; esac
 }
 _exec_module_title() {
   case "$1" in
@@ -2455,7 +2451,7 @@ _exec_print_plan() {
   case "$_pct" in ''|*[!0-9]*) ;; *) [ "$_pct" -ge 85 ] && _exec_print_line "注意：磁盘已用 ${_pct}%，先清理或扩容再升级。" 2 ;; esac
   _pct=$(_d D_INODE_USED_PCT unknown)
   case "$_pct" in ''|*[!0-9]*) ;; *) [ "$_pct" -ge 85 ] && _exec_print_line "注意：inode 已用 ${_pct}%，小文件可能写不进去。" 2 ;; esac
-  [ "$(_d D_PROTECT_MODE no)" = yes ] && _exec_print_line "保护模式：检测到已有业务，升级与防火墙变更单独确认，不自动接管。" 2
+  [ "$(_d D_PROTECT_MODE no)" = yes ] && _exec_print_line "注意：检测到已有业务，谨慎修改，升级与防火墙变更单独确认，不自动接管。" 2
   [ "$(_d D_HAS_3XUI no)" = yes ] && _exec_print_line "已有 3x-ui：不重复安装，保留现有面板与配置。" 2
   case "$(_d D_DOCKER_PUBLISHED unknown)" in ''|none|unknown) ;; *) _exec_print_line "Docker 已发布端口可能绕过 UFW 常规规则，启用防火墙前逐个确认。" 2 ;; esac
   [ "$(_d D_SSH_PORTS unknown)" = unknown ] && _exec_print_line "SSH 实际端口无法确认：不猜端口，相关变更暂停。" 2
@@ -2471,12 +2467,12 @@ _exec_print_step_header() {
   module=$(_exec_module_of_step "$1")
   echo ''
   if declare -F ui_section >/dev/null; then ui_section "[$module/7] $(_exec_module_title "$module")"; else echo "[$module/7] $(_exec_module_title "$module")"; fi
-  _exec_print_line "当前：$(_exec_step_current "$1")" 2
-  _exec_print_line "用途：$(_exec_module_purpose "$module")" 2
+  _exec_print_line "现状：$(_exec_step_current "$1")" 2
+  _exec_print_line "操作：$(_exec_module_purpose "$module")" 2
 }
 _exec_step_prompt() { # 子项号 选择行文案
   _exec_print_step_header "$1"
-  _exec_print_line "建议：$2" 2
+  _exec_print_line "操作：$2" 2
   if declare -F ui_prompt >/dev/null; then ui_prompt "  请选择："; fi
   IFS= read -r _EXEC_ANSWER || _EXEC_ANSWER="n"
 }
@@ -2489,14 +2485,16 @@ step_tcpfit() {
     return 2
   fi
   echo "运行 tcpfit（自带菜单，含 Swap、BBR 与网络调优）。"
-  tool_run tcpfit
+  # 一条龙第 5 步已确认过，跳过工具层二次确认，避免回车误取消
+  VPSDAZI_SKIP_DANGER_CONFIRM=1 tool_run tcpfit
   local rc=$?
   case "$rc" in
     0)
       # shellcheck disable=SC2034 # D_* 检测字段供后续步骤读取
   D_TCPFIT="unknown"
+      if command -v detect_collect >/dev/null 2>&1; then detect_collect; fi
       _EXEC_STEP_STATE="unknown"
-      _exec_detail "tcpfit 已退出，实际调优状态需重新检测"
+      _exec_detail "tcpfit 已退出，当前 Swap $(_d D_SWAP_MB unknown) MB / 拥塞控制 $(_d D_BBR unknown)"
       _exec_hist "tcpfit" "run" "一条龙模块 4 运行 tcpfit 原代码"
       return 0
       ;;
@@ -2534,6 +2532,7 @@ _exec_oneclick_finish() {
   for line in "${_EXEC_RESULTS[@]}"; do
     _exec_print_line "$line" 2
   done
+  _exec_print_line "性能现状：当前 Swap $(_d D_SWAP_MB unknown) MB / 拥塞控制 $(_d D_BBR unknown)" 2
   for i in "${!_EXEC_RESULT_STATES[@]}"; do
     case "${_EXEC_RESULT_STATES[$i]}" in
       success_verified|already_ok) n_ok=$((n_ok + 1)) ;;
@@ -2608,17 +2607,15 @@ _run_oneclick_locked() {
     baseline_save pre >/dev/null 2>&1 || echo "警告：操作前基线保存失败，结果单不受影响。"
   fi
   _EXEC_IN_ONECLICK="yes"
-  for n in 1 2 3 4 5 6 7 8 9; do
+  for n in 1 2 3 4 5 6 7; do
     case "$n" in
       1) title="更新软件源与组件"; key="apt-all"; fn="step_apt_all" ;;
       2) title="配置防火墙保安全"; key="ufw"; fn="step_ufw" ;;
       3) title="校正上海时间同步"; key="timezone"; fn="step_timezone" ;;
       4) title="限制日志防撑爆盘"; key="journal"; fn="step_journal" ;;
-      5) title="虚拟内存 Swap"; key="swap"; fn="step_swap" ;;
-      6) title="原生 BBR"; key="bbr"; fn="step_bbr" ;;
-      7) title="tcpfit"; key="tcpfit"; fn="step_tcpfit" ;;
-      8) title="登录端口安全设置"; key="ssh-port"; fn="step_ssh_port" ;;
-      9) title="防爆破守护登录口"; key="fail2ban"; fn="step_fail2ban" ;;
+      5) title="内存网络性能优化"; key="tcpfit"; fn="step_tcpfit" ;;
+      6) title="登录端口安全设置"; key="ssh-port"; fn="step_ssh_port" ;;
+      7) title="防爆破守护登录口"; key="fail2ban"; fn="step_fail2ban" ;;
     esac
     _EXEC_STEP_CONFIRMED=""
     if ! exec_test_mode && declare -F detect_collect >/dev/null; then detect_collect; fi
@@ -2627,8 +2624,8 @@ _run_oneclick_locked() {
         2)
           _exec_print_step_header 2
           _exec_run_step "$title" "$fn" "$key" apply || true; continue ;;
-        8)
-          _exec_print_step_header 8
+        6)
+          _exec_print_step_header 6
           _exec_run_step "$title" "$fn" "$key" optional || true; continue ;;
         3)
           if [ "$(_d D_TIMEZONE unknown)" = Asia/Shanghai ] && [ "$(_d D_TIMESYNC unknown)" = yes ]; then _exec_skip_record "$n" "$title" "$key" '上海时区且已同步，保持现状'; continue; fi ;;
@@ -2644,15 +2641,15 @@ _run_oneclick_locked() {
           if { _exec_swap_reasonable || [ "$(_d D_ZRAM unknown)" = yes ]; } && [ "$(_d D_BBR unknown)" = bbr ]; then
             _EXEC_PERF_CHOICE=none; _exec_skip_record "$n" "$title" "$key" '现有 Swap/ZRAM 与 BBR 已合适，保持现状'; continue
           fi ;;
-        9)
+        7)
           if [ "$(_d D_SSH_PASSWORD unknown)" = no ] || [ "$(_d D_FAIL2BAN unknown)" = active ]; then
             _exec_skip_record "$n" "$title" "$key" '现有认证或防护无需自动修改'; continue
           fi
-          _exec_print_step_header 9
+          _exec_print_step_header 7
           _exec_run_step "$title" "$fn" "$key" apply || true; continue ;;
       esac
     fi
-    if [ "$danger_stopped" -eq 1 ] && [ "$n" -ge 8 ]; then
+    if [ "$danger_stopped" -eq 1 ] && [ "$n" -ge 6 ]; then
       _exec_step_prompt "$n" "回车=推荐（安全暂停，跳过这步），n=同样跳过："
       _exec_skip_record "$n" "$title" "$key" "前一步恢复结果未确认，暂停危险操作"
       continue
@@ -2676,35 +2673,15 @@ _run_oneclick_locked() {
           _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
         fi
         ;;
-      6)
-        _exec_print_step_header 6
-        if [ "$_EXEC_PERF_CHOICE" = "tcpfit" ] || [ "$_EXEC_PERF_CHOICE" = "none" ]; then
-          echo "推荐：跳过（已选 $([ "$_EXEC_PERF_CHOICE" = "tcpfit" ] && echo tcpfit || echo 都不做)）。"
-          _exec_skip_record "$n" "$title" "$key" "tcpfit 调优已选 $_EXEC_PERF_CHOICE，BBR 跳过"
-          rc=2
-        else
-          # BBR 直接开不询问：三行打完直接执行
-          echo "推荐：直接开启，不询问（不支持自动跳过）。"
-          _EXEC_STEP_CONFIRMED="yes"
-          _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
-        fi
-        ;;
-      7)
-        if [ "$_EXEC_PERF_CHOICE" = tcpfit ]; then
-          _EXEC_STEP_CONFIRMED=yes
-          _exec_run_step "$title" "$fn" "$key" optional; rc=$?
-        else
-          _exec_skip_record "$n" "$title" "$key" '未选择 tcpfit，不重复优化'; rc=2
-        fi
-        ;;
       5)
         _exec_step_prompt "$n" "回车运行 tcpfit（含 Swap、BBR 调优），n 跳过："
         case "$_EXEC_ANSWER" in
           n|N|no|NO) _EXEC_PERF_CHOICE="none"; _exec_skip_record "$n" "$title" "$key" "用户跳过 tcpfit"; rc=2 ;;
-          *) _EXEC_PERF_CHOICE="tcpfit"; _exec_skip_record "$n" "$title" "$key" "Swap 由 tcpfit 配置"; rc=2 ;;
+          *) _EXEC_PERF_CHOICE="tcpfit"; _EXEC_STEP_CONFIRMED="yes"
+             _exec_run_step "$title" "$fn" "$key" "optional"; rc=$? ;;
         esac
         ;;
-      8)
+      6)
         while true; do
           _exec_step_prompt "$n" "回车=推荐（不改），y=改到 2718（双监听），输入端口号=自选，n=不改："
           case "$_EXEC_ANSWER" in
