@@ -22,12 +22,29 @@ set -eu
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
 VPSDAZI_RELEASE_VERSION="1.0.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="__PIN_COMMIT__"
+VPSDAZI_PIN_COMMIT="54005394ea924273512517e05d05ddf94c557a03"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
+LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
+README.md 652dd090e7a2a6d1e756399ff681e9e25e1143d1c8d699fb1f3549cbbdee037c
+bin/vpsdazi 2ffbeb2ba65986a36b96563cc096b0c5dc4e4b73ff960c73feb1c4935c92b42e
+catalog/tools.tsv a07aafadef00786ba6e4c196acc860cd8b002613530e00f22405be42ca5ec5ae
+core/detect.sh 98f16d1d772b76f146a144e5902203b771ef26a5e7bf2d4a6e83388da16ec09b
+core/diagnostics.sh 503d8fbdd9541506ba39a65562bc34c3009ea76331658ac59dfc26df963e9281
+core/exec.sh 693ea4abcf4a94158b9a6609d69e9c40d4ccbba23ff0b4338927615c8daa3ef0
+core/rules.sh fd08635d07b69e3a21869a241c38a2b247bf1eda88d4790d2da585e000ff4573
+core/state.sh 049d9c5576c55172f8429fe5d01fc33efcfb8d02993b05fe1fc81d7146e2ba12
+core/toolbox.sh b2e242c128d312771ed1d820b8025b47174461117a5432ad45726a858e7d92ba
+core/ui.sh 54ae6ad358eaaa12b3803624c9af8ce8f0579049cfb36a701aaaf861e3f16d2b
+docs/beginner-guide.md 2129715ccee23aa9e280fd446950544a42d9555ffd9515d9665956134a7035d5
+docs/recovery-guide.md 3a99b0e75fcfa64b3cdc915f608c0c1c210d41d3011abedbdd2dda0bacf0e328
+docs/roadmap.md 0b96ca120d73a784d0d752673f272c6768fe77f168274014418a185f9db2aee0
+docs/security-model.md 4b2e1730bba0b3e48e7fe112c7e949a3cf77ed89704c8d8f5aecffa0f2c52f57
+docs/tool-selection.md 34fa6321297bfcf9a93206c8fc063571ca14aa762aea20d935c4715dc604a1fb
+scripts/gen-manifest.sh 40dd56d58e66e3f01f7ce795251880fb7bc24a609c280eadea05cf5dbad129ae
 __MANIFEST_END__
 __VPSDAZI_MANIFEST_EOF__
 )

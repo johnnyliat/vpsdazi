@@ -91,7 +91,7 @@ make_installer() {
     $0 == "__MANIFEST_END__" { skip = 0 }
     !skip
   ' "$REPO_DIR/install.sh" > "$2.filled"
-  sed "s/__PIN_COMMIT__/$PIN/" "$2.filled" > "$2"
+  sed "s/^VPSDAZI_PIN_COMMIT=.*/VPSDAZI_PIN_COMMIT=\"$PIN\"/" "$2.filled" > "$2"
   chmod +x "$2"
 }
 
