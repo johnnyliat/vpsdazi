@@ -300,21 +300,8 @@ _exec_system_busy() {
 # 非 root 时的提示：给可复制的完整路径命令（sudo 的 PATH 里通常没有
 # ~/.local/bin，直接写 sudo -i 后运行 vpsdazi 会找不到命令），并说明安全取舍。
 _exec_sudo_hint() {
-  echo "修改系统需要管理员权限，你现在是普通用户，所以上面只是方案预览，没有执行任何修改。"
-  if ! command -v sudo >/dev/null 2>&1; then
-    echo "这台机器没有 sudo，请切换到 root 用户后重新运行一条龙。"
-    return 0
-  fi
-  case "${VPSDAZI_HOME:-}" in
-    /usr/local/*)
-      echo "把下面这一整行复制去运行："
-      echo "  sudo -i 后运行 vpsdazi check" ;;
-    *)
-      echo "不要 sudo 家目录里的脚本（普通用户可改的代码以 root 运行不安全，搭子会拒绝）。"
-      echo "让 root 做系统级安装（装到 /usr/local，普通用户改不了那里的代码），"
-      echo "装完以后先 sudo -i 切管理员，再运行 vpsdazi 就能用："
-      echo "  curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh | sudo bash" ;;
-  esac
+  echo "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i"
+  echo "上面只是方案预览，没有执行任何修改。切到 root 后再运行 vpsdazi；还没安装的，切到 root 后重跑一行安装命令。"
 }
 
 # 执行前检查：root、交互终端、支持等级、cloud-init/apt 忙碌等待。
@@ -382,8 +369,8 @@ exec_preflight() {
 
 # 基础包默认实用精简，全能包可选（一条龙第 1 步输 a）；tmux 只留一个
 # （不装 screen），python3 只装本体（不装 pip/venv）
-_EXEC_BASE_PACKAGES=(sudo curl wget vim htop mtr-tiny ca-certificates gnupg tmux unzip jq lsof)
-_EXEC_OPTIONAL_PACKAGES=(git nano tar python3)
+_EXEC_BASE_PACKAGES=(sudo curl wget vim htop mtr-tiny ca-certificates gnupg tmux unzip tar jq lsof dnsutils bc netcat-openbsd iproute2)
+_EXEC_OPTIONAL_PACKAGES=(git nano python3)
 _EXEC_PKG_MODE="lean"
 _exec_package_list() {
   if [ "$_EXEC_PKG_MODE" = "full" ]; then
@@ -2402,10 +2389,10 @@ _exec_module_of_step() {
 }
 _exec_module_title() {
   case "$1" in
-    1) echo '系统更新与基础组件';; 2) echo 'UFW 防火墙';;
-    3) echo '上海时区与时间同步';; 4) echo '系统日志限制';;
-    5) echo '内存与网络性能优化';; 6) echo 'SSH 登录端口';;
-    7) echo 'Fail2ban 登录防护';;
+    1) echo '更新软件源与组件';; 2) echo '配置防火墙保安全';;
+    3) echo '校正上海时间同步';; 4) echo '限制日志防撑爆盘';;
+    5) echo '内存网络性能优化';; 6) echo '登录端口安全设置';;
+    7) echo '防爆破守护登录口';;
   esac
 }
 _exec_module_purpose() {
@@ -2446,22 +2433,22 @@ _exec_print_line() {
 _exec_print_plan() {
   local tier fw performance ssh f2b current
   tier=$(_exec_journal_tier); tier=${tier%% *}
-  fw='保留原规则（远程防失联验收前不启用）'
+  fw='保留原规则，验收前不启用'
   [ "$(_d D_FW unknown)" != ufw-active ] || fw='已启用，保留原规则'
   performance='tcpfit 含 Swap/BBR 调优'
   ssh="当前 $(_d D_SSH_PORTS unknown)；保留原端口"
-  f2b='按实际认证方式和已有服务判断'
-  [ "$(_d D_SSH_PASSWORD unknown)" != no ] || f2b='密码登录已关闭，默认保留现状'
-  if declare -F ui_title >/dev/null; then ui_title '新机一条龙优化 · 本机方案'; else echo '一条龙方案（7 个模块）'; fi
+  f2b='按实际登录方式判断'
+  [ "$(_d D_SSH_PASSWORD unknown)" != no ] || f2b='密码登录已关闭，保留现状'
+  if declare -F ui_title >/dev/null; then ui_title 'VPS新开机一条龙优化 · 本机方案'; else echo '一条龙方案（7 个模块）'; fi
   _exec_print_line "$(_d D_OS_PRETTY 未知系统) · $(_d D_CPU '?') 核 / $(_d D_MEM_MB '?') MB" 2
   echo ''
-  _exec_print_line "1. 系统更新：刷新索引后预览升级；补齐缺包" 2
-  _exec_print_line "2. UFW：$fw" 2
-  _exec_print_line "3. 系统时间：$(_d D_TIMEZONE unknown) → Asia/Shanghai；独立检查同步" 2
-  _exec_print_line "4. 系统日志：当前 $(_d D_JOURNAL_LIMIT unknown)，建议 ${tier:-待确认} MB" 2
-  _exec_print_line "5. 性能：Swap $(_d D_SWAP_MB unknown) MB / $(_d D_BBR unknown)；$performance" 2
-  _exec_print_line "6. SSH：$ssh" 2
-  _exec_print_line "7. Fail2ban：$f2b" 2
+  _exec_print_line "1. 更新软件源与组件：刷新索引、预览升级并补齐基础工具，系统更好运行" 2
+  _exec_print_line "2. 配置防火墙保安全：UFW $fw；只放行需要的端口" 2
+  _exec_print_line "3. 校正上海时间同步：当前 $(_d D_TIMEZONE unknown)，目标 Asia/Shanghai；独立检查同步" 2
+  _exec_print_line "4. 限制日志防撑爆盘：当前 $(_d D_JOURNAL_LIMIT unknown)，建议 ${tier:-待确认} MB，防止日志吃满小硬盘" 2
+  _exec_print_line "5. 内存网络性能优化：Swap $(_d D_SWAP_MB unknown) MB / $(_d D_BBR unknown)；$performance" 2
+  _exec_print_line "6. 登录端口安全设置：SSH $ssh；选改默认 2718，验证防失联" 2
+  _exec_print_line "7. 防爆破守护登录口：Fail2ban $f2b；限制反复试密码" 2
   # 风险线索不能被一屏方案吞掉：满盘/保护模式/已有业务单独一行提醒
   local _pct
   _pct=$(_d D_DISK_USED_PCT unknown)
@@ -2502,7 +2489,7 @@ step_tcpfit() {
     return 2
   fi
   echo "运行 tcpfit（自带菜单，含 Swap、BBR 与网络调优）。"
-  bash <(curl -fsSL https://raw.githubusercontent.com/Kylin010/tcpfit/main/tcpfit.sh)
+  tool_run tcpfit
   local rc=$?
   case "$rc" in
     0)
@@ -2623,23 +2610,25 @@ _run_oneclick_locked() {
   _EXEC_IN_ONECLICK="yes"
   for n in 1 2 3 4 5 6 7 8 9; do
     case "$n" in
-      1) title="系统更新与基础组件"; key="apt-all"; fn="step_apt_all" ;;
-      2) title="UFW 防火墙"; key="ufw"; fn="step_ufw" ;;
-      3) title="上海时区与 NTP"; key="timezone"; fn="step_timezone" ;;
-      4) title="系统日志限制"; key="journal"; fn="step_journal" ;;
+      1) title="更新软件源与组件"; key="apt-all"; fn="step_apt_all" ;;
+      2) title="配置防火墙保安全"; key="ufw"; fn="step_ufw" ;;
+      3) title="校正上海时间同步"; key="timezone"; fn="step_timezone" ;;
+      4) title="限制日志防撑爆盘"; key="journal"; fn="step_journal" ;;
       5) title="虚拟内存 Swap"; key="swap"; fn="step_swap" ;;
       6) title="原生 BBR"; key="bbr"; fn="step_bbr" ;;
       7) title="tcpfit"; key="tcpfit"; fn="step_tcpfit" ;;
-      8) title="SSH 登录端口"; key="ssh-port"; fn="step_ssh_port" ;;
-      9) title="Fail2ban"; key="fail2ban"; fn="step_fail2ban" ;;
+      8) title="登录端口安全设置"; key="ssh-port"; fn="step_ssh_port" ;;
+      9) title="防爆破守护登录口"; key="fail2ban"; fn="step_fail2ban" ;;
     esac
     _EXEC_STEP_CONFIRMED=""
     if ! exec_test_mode && declare -F detect_collect >/dev/null; then detect_collect; fi
     if ! exec_test_mode; then
       case "$n" in
         2)
+          _exec_print_step_header 2
           _exec_run_step "$title" "$fn" "$key" apply || true; continue ;;
         8)
+          _exec_print_step_header 8
           _exec_run_step "$title" "$fn" "$key" optional || true; continue ;;
         3)
           if [ "$(_d D_TIMEZONE unknown)" = Asia/Shanghai ] && [ "$(_d D_TIMESYNC unknown)" = yes ]; then _exec_skip_record "$n" "$title" "$key" '上海时区且已同步，保持现状'; continue; fi ;;
@@ -2659,6 +2648,7 @@ _run_oneclick_locked() {
           if [ "$(_d D_SSH_PASSWORD unknown)" = no ] || [ "$(_d D_FAIL2BAN unknown)" = active ]; then
             _exec_skip_record "$n" "$title" "$key" '现有认证或防护无需自动修改'; continue
           fi
+          _exec_print_step_header 9
           _exec_run_step "$title" "$fn" "$key" apply || true; continue ;;
       esac
     fi

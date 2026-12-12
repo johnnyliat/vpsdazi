@@ -117,7 +117,7 @@ done
 if [ "$(tool_lock_field netquality args)" = "-p -L -y" ]; then ok "netquality 受限参数 -p -L -y 自动补依赖"; else bad "netquality 受限参数"; fi
 if [ "$(tool_lock_field hardwarequality args)" = "-F -p -y" ]; then ok "hardwarequality 受限参数 -F -p -y 自动补依赖"; else bad "hardwarequality 受限参数"; fi
 # 参数依据断言：ipquality 隐私是 -p 不是 -I，-y 自动装依赖不卡确认；tcpquality 默认不测速不上传
-if [ "$(tool_lock_field ipquality args)" = "-p" ]; then ok "ipquality 默认参数 -p 隐私且不自动同意装依赖"; else bad "ipquality 默认参数 -p"; fi
+if [ "$(tool_lock_field ipquality args)" = "-p -y" ]; then ok "ipquality 默认参数 -p -y 隐私且不卡依赖确认"; else bad "ipquality 默认参数 -p"; fi
 # WARP / 流媒体解锁：restricted 受限可执行，锁定 commit+sha256，二次下载如实标注
 for id in warp unlock-media; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' "$CATALOG")
@@ -378,7 +378,7 @@ done
 
 out=$("${BIN[@]}" toolbox 12)
 case "$out" in *"NetQuality"*) ok "分类12列可执行 netquality" ;; *) bad "分类12列可执行 netquality" ;; esac
-case "$out" in *IPQuality*|*RegionRestrictionCheck*|*NextTrace*|*Speedtest*) bad "分类12不重复常用工具" ;; *) ok "分类12不重复常用工具" ;; esac
+case "$out" in *"] IPQuality"*|*"] RegionRestrictionCheck"*|*"] NextTrace"*|*"] Speedtest"*) bad "分类12不重复常用工具" ;; *) ok "分类12不重复常用工具" ;; esac
 case "$out" in *vnStat*iperf3*) ok "分类12含 iperf3/vnStat" ;; *) bad "分类12含 iperf3/vnStat" ;; esac
 case "$out" in *backtrace*|*AutoTrace*) bad "分类12不混排计划接入" ;; *) ok "分类12不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 13)
@@ -663,14 +663,15 @@ tool_dep_present() { case "\$1" in jq|bc|nc) [ -f "$TMP/dep-installed" ] ;; *) r
 tool_ensure_deps ipquality
 echo "DEPS_RC=\$?"
 EOF
-out=$(printf 'y\n' | script -qec "bash $TMP/run-deps.sh" /dev/null 2>&1)
-case "$out" in *"依赖已补齐"*"DEPS_RC=0"*) ok "缺依赖确认后补齐成功" ;; *) bad "缺依赖确认后补齐成功" ;; esac
+out=$(printf '\n' | script -qec "bash $TMP/run-deps.sh" /dev/null 2>&1)
+case "$out" in *"依赖已补齐"*"DEPS_RC=0"*) ok "缺依赖自动补齐成功（回车不取消）" ;; *) bad "缺依赖自动补齐成功（回车不取消）" ;; esac
+case "$out" in *"安装这些依赖及其必要依赖"*) bad "缺依赖不再弹 y 确认" ;; *) ok "缺依赖不再弹 y 确认" ;; esac
 if grep -q 'APT:-o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update' "$TMP/apt.log" \
    && grep -q 'install --no-remove -y jq bc netcat-openbsd' "$TMP/apt.log" \
    && grep -q 'DEBIAN_FRONTEND=noninteractive' "$TMP/apt.log"; then
-  ok "apt 确认后安装 --no-remove noninteractive"
+  ok "apt 自动安装 --no-remove noninteractive"
 else
-  bad "apt 确认后安装 --no-remove noninteractive"
+  bad "apt 自动安装 --no-remove noninteractive"
 fi
 
 if command -v script >/dev/null 2>&1; then

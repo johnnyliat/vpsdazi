@@ -203,19 +203,19 @@ tool_cap_table() {
     yabs)
       echo "no|x86_64,aarch64|512|1|very-high|running|标准化跑分耗时耗流量，二次下载预编译二进制无校验；Ctrl-C 停，不改系统配置" ;;
     ecs)
-      echo "yes|x86_64|512|2|very-high|running|综合测评耗时耗流量，已固定 -upload=false 不上传报告；Ctrl-C 停" ;;
+      echo "yes|x86_64,aarch64|512|2|very-high|running|综合测评耗时耗流量，已固定 -upload=false 不上传报告；Ctrl-C 停" ;;
     docker)
       echo "center|x86_64,aarch64|512|2|low|business+running|已装只看版本与容器；未装用官方 apt 源安装（需 root），发布端口可能绕过 UFW 常规规则，装完单独检查暴露" ;;
     caddy)
-      echo "no|x86_64|128|0|low|business|反向代理与自动 HTTPS，正式运行占 80/443（绑低端口需 root）；Ctrl-C 停，配置错证书签不下来" ;;
+      echo "no|x86_64,aarch64|128|0|low|business|反向代理与自动 HTTPS，正式运行占 80/443（绑低端口需 root）；Ctrl-C 停，配置错证书签不下来" ;;
     nezha)
-      echo "no|x86_64|64|0|low|business|哪吒 Agent 上报到你自己的面板，先在面板添加服务器拿到配置；不要把 Agent 接到不认识的面板" ;;
+      echo "no|x86_64,aarch64|64|0|low|business|哪吒 Agent 上报到你自己的面板，先在面板添加服务器拿到配置；不要把 Agent 接到不认识的面板" ;;
     ddns)
-      echo "no|x86_64|64|0|low|business|ddns-go Web 界面只绑 127.0.0.1:9876，Ctrl-C 停；域名商授权用最小权限，配错会影响解析" ;;
+      echo "no|x86_64,aarch64|64|0|low|business|ddns-go Web 界面只绑 127.0.0.1:9876，Ctrl-C 停；域名商授权用最小权限，配错会影响解析" ;;
     restic)
-      echo "no|x86_64|128|0|high|running|加密备份到异地，仓库密码丢失无法恢复；先小范围试备份并验证能恢复，再扩大范围" ;;
+      echo "no|x86_64,aarch64|128|0|high|running|加密备份到异地，仓库密码丢失无法恢复；先小范围试备份并验证能恢复，再扩大范围" ;;
     rclone)
-      echo "no|x86_64|128|0|high|running|云存储传输，sync 会删目标多余文件；先 --dry-run 预览，授权账号用最小权限" ;;
+      echo "no|x86_64,aarch64|128|0|high|running|云存储传输，sync 会删目标多余文件；先 --dry-run 预览，授权账号用最小权限" ;;
     acme)
       echo "no|any|64|0|low|business|锁定 acme.sh 申请 Let's Encrypt 证书并自动续期；DNS Token 用最小权限、保存在本机 600 配置，root 运行时证书装到 /etc/ssl" ;;
     *) echo "no|any|0|0|none|none|无法确认" ;;
@@ -621,10 +621,8 @@ tool_run_pkg_tool() {
     fi
     tool_history run "$id installed pkg=$pkg"
   fi
-  # Conservative interactive entry: arbitrary command flags belong to native CLI.
-  if [ "$#" -ne 0 ] && [ "${VPSDAZI_TEST_MODE:-}" != 1 ]; then
-    echo "本版仅支持原生交互入口；自定义参数请使用 $id 本身。"; return 2
-  fi
+  # 参数透传给原生工具（ncdu 除外：固定只读扫描，不透传删除参数；
+  # rsync 删除类参数在下面单独危险确认）。
   # 需要目标参数的工具：没给参数就问，给了就透传
   case "$id" in
     ncdu)
@@ -715,6 +713,19 @@ tool_run_pkg_tool() {
       done
       ;;
   esac
+  if [ "$id" = vnstat ]; then
+    # vnstat 装包后还要启用记账服务并建数据库，否则直接报错；
+    # 选了就自动启用，再显示统计（刚启用时数据从现在开始积累）。
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl enable --now vnstat >/dev/null 2>&1 || true
+    fi
+    if [ ! -d /var/lib/vnstat ]; then
+      mkdir -p /var/lib/vnstat 2>/dev/null || true
+      chown vnstat:vnstat /var/lib/vnstat 2>/dev/null || true
+      systemctl restart vnstat >/dev/null 2>&1 || true
+    fi
+    echo "vnstat 记账服务已启用，流量从现在开始统计；刚装时历史数据为空属正常。"
+  fi
   echo "运行：$id $*"
   tool_run_tty "$id" "$@"
   local rc=$?
@@ -774,14 +785,18 @@ tool_dep_spec() { # $1=id -> "命令:包名 ..."（命令缺失才装对应包�
   case "$1" in
     ipquality) echo "curl:curl jq:jq bc:bc nc:netcat-openbsd dig:dnsutils ip:iproute2" ;;
     unlock-media) echo "curl:curl uuidgen:uuid-runtime openssl:openssl grep:grep" ;;
-    warp) echo "curl:curl wget:wget ping:iputils-ping ip:iproute2" ;;
+    warp) echo "curl:curl wget:wget ping:iputils-ping ip:iproute2 systemctl:systemd" ;;
     netquality) echo "curl:curl jq:jq bc:bc convert:imagemagick mtr:mtr iperf3:iperf3 stun:stun free:procps" ;;
     hardwarequality) echo "curl:curl jq:jq bc:bc tar:tar dmidecode:dmidecode sensors:lm-sensors lspci:pciutils lscpu:util-linux smartctl:smartmontools fio:fio" ;;
-    tcpquality|nodequality) echo "curl:curl wget:wget tar:tar" ;;
-    tcpfit) echo "curl:curl wget:wget" ;;
-    xui) echo "curl:curl tar:tar openssl:openssl" ;;
-    nexttrace|acme) echo "curl:curl openssl:openssl socat:socat" ;;
+    tcpquality|nodequality) echo "curl:curl wget:wget tar:tar mount:util-linux umount:util-linux chroot:coreutils" ;;
+    tcpfit) echo "curl:curl wget:wget ip:iproute2 tc:iproute2 ss:iproute2 flock:util-linux ping:iputils-ping" ;;
+    xui) echo "curl:curl tar:tar openssl:openssl crontab:cron socat:socat" ;;
+    nexttrace) echo "curl:curl openssl:openssl socat:socat" ;;
+    acme) echo "curl:curl openssl:openssl socat:socat crontab:cron" ;;
     speedtest) echo "curl:curl tar:tar" ;;
+    yabs) echo "curl:curl wget:wget tar:tar" ;;
+    overview|listeners|firewall-check|nat-ipv6) echo "ss:iproute2 ip:iproute2" ;;
+    ecs|caddy|nezha|ddns|restic|rclone) echo "curl:curl tar:tar unzip:unzip bunzip2:bzip2" ;;
     *) echo "" ;;
   esac
 }
@@ -812,15 +827,15 @@ tool_apt_install_silent() {
   chmod 700 "$dir/logs" || return 1
   log=$(mktemp "$dir/logs/deps.XXXXXX") || return 1
   chmod 600 "$log" || return 1
+  echo "正在自动补齐缺少的组件：$*（选了工具就直接装好再运行，不再单独确认）"
   echo '正在刷新软件源……'
   if ! LC_ALL=C apt-get -o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update >"$log" 2>&1; then
     tail -n 8 "$log" >&2; echo "软件源更新失败：$log" >&2; return 1
   fi
   preview=$(LC_ALL=C apt-get -s install --no-remove "$@" 2>&1) || { echo "$preview" >&2; return 1; }
   printf '%s\n' "$preview" >> "$log"
-  echo "缺少组件：$*"
-  printf '%s\n' "$preview" | grep -E '^[0-9]+ upgraded,' || true
-  if ! confirm_danger '安装这些依赖及其必要依赖？'; then return 1; fi
+  # 用户选了工具即同意装其依赖：直接自动安装，不再弹 y 确认，
+  # 避免回车取消后工具跑不起来。预览已写入日志，--no-remove 保证不删包。
   if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install --no-remove -y "$@" >>"$log" 2>&1; then
     tail -n 8 "$log" >&2; echo "依赖安装失败：$log" >&2; return 1
   fi
@@ -842,7 +857,7 @@ tool_ensure_deps() { # $1=id
     fi
   done
   [ -n "$missing_pkgs" ] || return 0
-  echo "$1 缺依赖命令：$missing_cmds"
+  echo "$1 缺少命令：$missing_cmds，正在自动补齐后继续运行。"
   # shellcheck disable=SC2086 # missing_pkgs 是本函数拼的包名列表，按空格拆
   if ! tool_apt_install_silent $missing_pkgs; then
     echo "依赖补齐失败，未运行 $1。手动补：apt-get install -y$missing_pkgs" >&2
@@ -1718,7 +1733,7 @@ tool_run_external() {
   # tcpquality 测速模式：单独危险确认，默认仅查线路
   local danger=0
   case "$id" in
-    xui|tcpfit|nodequality|netquality|hardwarequality|warp|unlock-media|yabs) danger=1 ;;
+    xui|tcpfit|nodequality|netquality|warp|yabs) danger=1 ;;
   esac
   if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then
     args_str="--no-rank-upload --speedtest"
@@ -1836,6 +1851,8 @@ tool_run_archive() {
   if [ -z "$url" ] || [ -z "$sha" ]; then echo "$id 暂不支持架构 $arch。" >&2; return 2; fi
   tool_require_fn confirm_danger "运行 $id" || return 1
   confirm_danger "确认运行 $id 吗？输入 y 继续。" || { echo "已取消。"; return 2; }
+  # 缺 curl/tar/unzip/bzip2 自动补齐，不让用户选了却跑不起来
+  tool_ensure_deps "$id" || return 1
   command -v curl >/dev/null 2>&1 || { echo "没有 curl，未执行。" >&2; return 1; }
   local tmpdir file actual rc bin=""
   tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || return 1
@@ -1846,8 +1863,8 @@ tool_run_archive() {
   mkdir -p "$tmpdir/x"
   case "$url" in
     *.tar.gz|*.tgz) tar --no-same-owner -xzf "$file" -C "$tmpdir/x" ;;
-    *.zip) command -v unzip >/dev/null 2>&1 || tool_apt_install_silent unzip; unzip -q -o "$file" -d "$tmpdir/x" ;;
-    *.bz2) command -v bunzip2 >/dev/null 2>&1 || tool_apt_install_silent bzip2; bunzip2 -kc "$file" > "$tmpdir/x/restic" ;;
+    *.zip) unzip -q -o "$file" -d "$tmpdir/x" ;;
+    *.bz2) bunzip2 -kc "$file" > "$tmpdir/x/restic" ;;
   esac || { echo "解包失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
   case "$id" in
     caddy) bin=$(find "$tmpdir/x" -name caddy -type f | head -1) ;;
@@ -1859,15 +1876,58 @@ tool_run_archive() {
   esac
   if [ -z "$bin" ] || [ ! -f "$bin" ]; then echo "包内没找到程序，未执行。" >&2; rm -rf "$tmpdir"; return 1; fi
   chmod +x "$bin"
-  echo "校验通过，运行 $id 原生程序。参数可直接输入，回车看帮助。"
+  # 持续使用的工具正式装到 /usr/local/bin，退出后命令还在，下次直接敲；
+  # ECS 是一次性测评，仍临时运行、测完删除。
+  local cmd_name="" dest=""
+  case "$id" in
+    caddy) cmd_name=caddy ;; nezha) cmd_name=nezha-agent ;; ddns) cmd_name=ddns-go ;;
+    restic) cmd_name=restic ;; rclone) cmd_name=rclone ;;
+  esac
+  if [ -n "$cmd_name" ]; then
+    dest=$(tool_sysroot_path "/usr/local/bin/$cmd_name")
+    mkdir -p "$(dirname "$dest")" || { echo "无法创建安装目录，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
+    if ! { cp "$bin" "$dest.tmp" && chmod 755 "$dest.tmp" && mv "$dest.tmp" "$dest"; }; then echo "安装 $cmd_name 失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; fi
+    bin="$dest"
+    echo "校验通过，已安装到 $dest，以后直接敲 $cmd_name 就能用。"
+  else
+    echo "校验通过，运行 $id 原生程序。"
+  fi
   local args=""
   case "$id" in
-    ddns) echo "Web 界面：http://127.0.0.1:9876（只绑本机，Ctrl-C 停）"; tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$? ;;
-    ecs) tool_run_tty "$bin" -upload=false; rc=$? ;;
-    nezha) echo "哪吒 Agent：先在面板添加服务器拿到配置，再按原生提示接入。"; tool_run_tty "$bin" --help; rc=$? ;;
-    caddy) "$bin" version; echo "把 Caddyfile 放好后运行：caddy run --config Caddyfile"; printf '输入 caddy 参数（回车结束）：'; IFS= read -r args || args=""; if [ -n "$args" ]; then
+    ddns) echo "ddns-go 已安装。Web 界面只绑本机 http://127.0.0.1:9876，远程 VPS 先在自己电脑开 SSH 隧道再打开："
+           echo "  ssh -L 9876:127.0.0.1:9876 root@你的VPS地址"
+           echo "Ctrl-C 停；下次直接敲 ddns-go -l 127.0.0.1:9876 再打开。"
+           tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$? ;;
+    ecs) echo "融合怪 ECS 整机测评开始，耗时耗流量，不上传报告。"; tool_run_tty "$bin" -upload=false; rc=$? ;;
+    nezha) echo "哪吒 Agent 已安装。先在你的哪吒面板添加服务器，再在下面原生配置编辑里填面板地址和密钥。"
+           tool_run_tty "$bin" edit; rc=$?
+           if [ "$rc" -eq 0 ]; then
+             echo "配置已保存，正在安装并启动 nezha-agent 服务……"
+             "$bin" service install && "$bin" service start; rc=$?
+             [ "$rc" -eq 0 ] && echo "nezha-agent 服务已启动，去面板看这台机器是否上线。"
+           fi ;;
+    caddy) "$bin" version
+           echo "Caddy 已安装到系统，以后直接敲 caddy。常用法："
+           echo "  反代一个本机服务：先写 Caddyfile（例：example.com { reverse_proxy 127.0.0.1:8080 }）"
+           echo "  再运行：caddy run --config Caddyfile（会自动申请 HTTPS 证书，域名须先解析到本机）"
+           echo "  临时文件服务：caddy file-server --listen :8080 --browse"
+           printf '输入 caddy 参数直接运行（回车结束，之后自己敲 caddy 也行）：'; IFS= read -r args || args=""; if [ -n "$args" ]; then
              # shellcheck disable=SC2086  # 用户输入的参数串按空格拆分传给原生程序
              tool_run_tty "$bin" $args; rc=$?; else rc=0; fi ;;
+    restic) echo "restic 已安装。常用法（先设仓库密码，丢了无法恢复）："
+            echo "  初始化：restic -r /备份目录 init"
+            echo "  备份：restic -r /备份目录 backup /要备份的目录"
+            echo "  查看快照：restic -r /备份目录 snapshots"
+            printf '输入 restic 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
+            # shellcheck disable=SC2086
+            tool_run_tty "$bin" ${args:---help}; rc=$? ;;
+    rclone) echo "rclone 已安装。常用法："
+            echo "  先配云存储：rclone config（按提示选网盘并授权）"
+            echo "  查看远程：rclone lsd 远程名: ；复制：rclone copy 本地目录 远程名:目标目录"
+            echo "  sync 会删目标多余文件，先加 --dry-run 预览"
+            printf '输入 rclone 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
+            # shellcheck disable=SC2086
+            tool_run_tty "$bin" ${args:---help}; rc=$? ;;
     *) printf '输入 %s 参数（如 --help，回车看帮助）：' "$id"; IFS= read -r args || args=""
        # shellcheck disable=SC2086  # 用户输入的参数串按空格拆分传给原生程序
        tool_run_tty "$bin" ${args:---help}; rc=$? ;;
@@ -1877,19 +1937,30 @@ tool_run_archive() {
 # Docker：官方 apt 源安装（不用 get.docker.com 管道）
 tool_docker() {
   tool_is_tty || { echo "Docker 需要交互终端。" >&2; return 2; }
-  if command -v docker >/dev/null 2>&1; then docker --version; docker ps; return $?; fi
+  if command -v docker >/dev/null 2>&1; then
+    docker --version
+    if ! docker ps >/dev/null 2>&1; then
+      echo "Docker 已安装但服务没在运行，正在启动……"
+      systemctl enable --now docker 2>/dev/null || service docker start 2>/dev/null || true
+    fi
+    docker ps; return $?
+  fi
   [ "$(id -u)" = 0 ] || { echo "安装 Docker 需要 root。" >&2; return 2; }
   tool_require_fn confirm_danger "安装 Docker" || return 1
   confirm_danger "确认用官方 apt 源安装 Docker 吗？发布端口可能绕过 UFW 常规规则，输入 y 继续。" || { echo "已取消。"; return 2; }
   local os_id codename
   os_id=$(. /etc/os-release; echo "$ID"); codename=$(. /etc/os-release; echo "${VERSION_CODENAME:-}")
   case "$os_id" in debian|ubuntu) ;; *) echo "不支持的系统：$os_id" >&2; return 2 ;; esac
-  apt-get update && apt-get install -y ca-certificates curl gnupg || return 1
+  [ -n "$codename" ] || { echo "无法确认系统代号（VERSION_CODENAME 为空），不写软件源，未安装。" >&2; return 2; }
+  case "$(dpkg --print-architecture 2>/dev/null)" in amd64|arm64) ;; *) echo "Docker 官方源不支持当前架构，未安装。" >&2; return 2 ;; esac
+  echo "正在安装 Docker（官方 apt 源，详细输出进日志）……"
+  local docker_log="${TMPDIR:-/tmp}/vpsdazi-docker-apt.log"
+  if ! { apt-get update && apt-get install -y ca-certificates curl gnupg; } >"$docker_log" 2>&1; then tail -20 "$docker_log" >&2; return 1; fi
   install -m 0755 -d /etc/apt/keyrings
   curl -fsSL "https://download.docker.com/linux/$os_id/gpg" -o /etc/apt/keyrings/docker.asc || return 1
   chmod a+r /etc/apt/keyrings/docker.asc
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$os_id $codename stable" > /etc/apt/sources.list.d/docker.list
-  apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin || return 1
+  if ! { apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; } >>"$docker_log" 2>&1; then tail -20 "$docker_log" >&2; return 1; fi
   systemctl enable --now docker 2>/dev/null || service docker start 2>/dev/null || true
   docker --version && docker ps
 }
@@ -2215,6 +2286,14 @@ EOF
         return 2
       fi
       tool_capability_check "$id" "$@" || return 2
+      case "$id" in
+        overview|listeners|firewall-check|nat-ipv6)
+          # 缺 ss/ip 时在交互 root 下自动补 iproute2，选了就能看全；
+          # 非交互/非 root 不强装，照常只读降级显示。
+          if tool_is_tty && [ "$(tool_cap_uid)" = 0 ] && ! command -v ss >/dev/null 2>&1; then
+            tool_ensure_deps "$id" || true
+          fi ;;
+      esac
       case "$id" in
         apt-base|timezone-sync|journal-limit|swap-zram|bbr|ssh-key|fail2ban)
           tool_write_gate || return 2

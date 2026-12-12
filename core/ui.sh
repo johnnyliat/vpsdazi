@@ -83,10 +83,9 @@ ui_section() { # 小节标题
 ui_clear() { # 仅交互终端清屏；非交互/哑终端不清，失败不报错
   if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then clear 2>/dev/null || true; fi
 }
-# 原创 VPSDAZI 正常字体 Logo（v2.0.0 重做：斜杠/下划线/反斜杠字形语言，
-# figlet slant 风格手工原创，不复制任何上游字形；5 行、统一斜度字高、
-# 笔画连贯，黑白可读 VPSDAZI。三候选真实渲染 PNG 对比后选定本版：
-# 42 列完整版（>=44 列终端），35 列紧凑版（40-43 列），<40 纯文本。
+# VPSDAZI 线条字 Logo：保留原版斜杠/下划线/反斜杠线条字形与渐变配色，
+# 七个字母同为 5 行高，顶线与底线对齐；A 改平顶，不再向上突出。
+# 完整版宽 56 列，>=60 列终端显示；更窄时降级为纯文本 VPSDAZI。
 # 渐变青蓝->蓝紫->粉红->橙->金黄，按字母分 7 段；24bit/256/16/无色降级。
 ui_logo_paint() { # $1=文本 $2=段号0-6
   if ! ui_color_ok; then printf '%s' "$1"; return 0; fi
@@ -137,19 +136,18 @@ ui_logo_line() { # 七段（每字母一段）渐变拼一行，$1=左缩进
 ui_logo() {
   local w
   w=$(ui_width)
-  if [ "$w" -ge 68 ]; then
-    ui_logo_line '  ' '__   __ ' ' ____   ' ' ____   ' ' ____   ' '   /\   ' ' _____  ' ' ___  '
-    ui_logo_line '  ' '\ \ / / ' '|  _ \  ' '/ ___|  ' '|  _ \  ' '  /  \  ' '|__  /  ' '|_ _| '
-    ui_logo_line '  ' ' \ V /  ' '| |_) | ' '\___ \  ' '| | | | ' ' / /\ \ ' '  / /   ' ' | |  '
+  if [ "$w" -ge 60 ]; then
+    ui_logo_line '  ' '__   __ ' ' ____   ' ' ____   ' ' ____   ' '  ___   ' ' _____  ' ' ___  '
+    ui_logo_line '  ' '\ \ / / ' '|  _ \  ' '/ ___|  ' '|  _ \  ' ' /   \  ' '|__  /  ' '|_ _| '
+    ui_logo_line '  ' ' \ V /  ' '| |_) | ' '\___ \  ' '| | | | ' '/_____\ ' '  / /   ' ' | |  '
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' '  \ /   ' '|  __/  ' ' ___) | ' '| |_| | ' '/ ____ \' ' / /__  ' ' | |  '
-    ui_logo_line '  ' '   V    ' '|_|     ' '|____/  ' '|____/  ' '/_/  \_\ ' '/_____| ' '|___| '
+    ui_logo_line '  ' '  \ /   ' '|  __/  ' ' ___) | ' '| |_| | ' '/     \ ' ' / /__  ' ' | |  '
+    ui_logo_line '  ' '   V    ' '|_|     ' '|____/  ' '|____/  ' '/     \ ' '/_____| ' '|___| '
   else
     ui_paint '1;36' 'VPSDAZI' 2
   fi
   echo ""
-  ui_paint '1;36' 'VPS 搭子 · vpsdazi' 2
-  ui_paint '2' "v$(ui_version)" 2
+  ui_paint '1;36' "VPS 搭子 · vpsdazi · v$(ui_version)" 2
   ui_rule
 }
 # Render wrapped text with colour applied after wrapping; ANSI never counts as width.
@@ -173,17 +171,16 @@ ui_menu_item() {
 }
 # Single-line name and short note; narrow screens wrap into indented rows.
 ui_tool_item() {
-  local n="$1" name="$2" desc="$3" line label first=1
-  label="[$n] $name"
-  
-  while IFS= read -r line; do
-    if ui_color_ok && [ "$first" = 1 ]; then
-      if [[ "$line" == *"$label"* ]]; then
-        printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\033[37m%s\033[0m\n' "$n" "$name" "${line#*"$label"}"
-      else printf '%s\n' "$line"; fi
-    elif ui_color_ok; then printf '\033[37m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
-    first=0
-  done < <(ui_wrap_text "$label — $desc" 2)
+  # 名字一行，详细简介缩进在下一行：新手先看名字，再看它是干什么的、
+  # 适合什么时候用。简介自动折行，续行与简介首行对齐，不顶到左边。
+  local n="$1" name="$2" desc="$3" line
+  if ui_color_ok; then
+    printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\n' "$n" "$name"
+    while IFS= read -r line; do printf '\033[37m%s\033[0m\n' "$line"; done < <(ui_wrap_text "$desc" 6)
+  else
+    printf '  [%s] %s\n' "$n" "$name"
+    ui_wrap_text "$desc" 6
+  fi
 }
 ui_notice() { # 黄提醒
   if ui_color_ok; then printf '\033[33m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
@@ -351,9 +348,9 @@ ui_home() {
   ui_logo
   ui_paint '2' "${D_OS_PRETTY:-未知系统} · ${D_ARCH} · ${D_CPU} 核 / ${mem_gb}" 2
   echo ""
-  ui_menu_item 1 '新机一条龙优化' '先检查，再按需完成系统配置'
+  ui_menu_item 1 'VPS新开机一条龙优化' '刚买的 VPS 先选这个：先检查并给出方案，确认后一步步更新系统、设置防火墙与上海时间、限制日志、优化性能和登录防护'
   echo ""
-  ui_menu_item 2 '常用 VPS 工具箱' '查 IP、测线路、跑分、安装应用'
+  ui_menu_item 2 '精选常用VPS脚本合集' '查 IP、测线路和速度、整机跑分、装面板和证书等常用脚本都收在这里，选编号直接运行，不用到处找命令'
   echo ""
   ui_menu_item 0 '退出' ''
   echo ""
@@ -376,7 +373,7 @@ ui_home_detail() {
   echo "    适合：刚买 VPS 的新手，或想把旧机器状态理清的人。"
   echo "    说明：Debian 12/13 可执行一条龙；Ubuntu 先体检、看方案、用工具箱，"
   echo "            一条龙写入待真机实测后再开放；其他系统只读体检。"
-  echo "  2 常用VPS工具箱"
+  echo "  2 精选常用VPS脚本合集"
   echo "    做什么：按用途找工具，每个工具一张说明卡：好处、坏处和代价、适合谁、"
   echo "            会不会改系统/联网/上传/耗流量、结果不能说明什么。"
   echo "    好处：不用到处复制来路不明的脚本；可执行的工具锁定审核版本并校验（NodeQuality 例外：入口脚本锁定，但二次下载动态依赖未完整审核，运行前单独确认）。"
@@ -883,7 +880,7 @@ ui_toolbox_saved() {
 # 工具箱总览（CLI vpsdazi toolbox）：编号与交互菜单同一套，一屏看清
 ui_toolbox_list() {
   local cat menu_no n_exec n_ref n_cand n_high fav recent
-  ui_title "常用VPS工具箱"
+  ui_title "精选常用VPS脚本合集"
   echo "先看说明卡再决定用不用；未开放的只能看说明。"
   echo ""
   ui_section "我的常用"

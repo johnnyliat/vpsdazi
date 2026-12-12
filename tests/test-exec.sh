@@ -542,8 +542,8 @@ echo 1000 > "$FAKE_STATE/uid"
 out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
 assert_eq "1" "$rc" "preflight 非 root 拒绝"
 assert_contains "$out" "sudo" "preflight 非 root 提示 sudo 重跑"
-assert_contains "$out" "/usr/local" "preflight 非 root 推荐系统级安装到 /usr/local"
-assert_contains "$out" "install.sh | sudo bash" "preflight 非 root 给系统级安装一行命令"
+assert_contains "$out" "重跑一行安装命令" "preflight 非 root 提示切 root 后重跑一行安装"
+assert_contains "$out" "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i" "preflight 非 root 直接提示 sudo -i"
 assert_contains "$out" "sudo -i" "preflight 非 root 提示 sudo -i 切管理员"
 echo 0 > "$FAKE_STATE/uid"
 D_OS_ID=ubuntu; D_OS_VERSION=24.04
@@ -589,7 +589,7 @@ seed_base_except
 _EXEC_PKG_MODE="full"
 out=$(step_apt_base 2>&1); rc=$?
 assert_eq "0" "$rc" "apt 全能包可选安装成功"
-assert_file_contains "$FAKE_LOG" "install --no-remove -y git nano tar python3" "全能包含可选工具"
+assert_file_contains "$FAKE_LOG" "install --no-remove -y git nano python3" "全能包含可选工具"
 reset_case
 seed_base_except curl
 touch "$FAKE_STATE/fail-apt-update"
@@ -996,10 +996,10 @@ assert_contains "$out" "一条龙方案（7 个模块" "一条龙先一屏方案
 for _m in 1 2 3 4 5 6 7; do
   assert_contains "$out" "[$_m/7]" "方案表模块 [$_m/7]"
 done
-assert_contains "$out" "[3/7] 上海时区与时间同步" "逐项模块3 时间"
-assert_contains "$out" "[4/7] 系统日志限制" "逐项模块4 日志"
-assert_contains "$out" "[5/7] 内存与网络性能优化" "逐项模块5 性能"
-assert_contains "$out" "[7/7] Fail2ban 登录防护" "逐项模块7 Fail2ban"
+assert_contains "$out" "[3/7] 校正上海时间同步" "逐项模块3 时间"
+assert_contains "$out" "[4/7] 限制日志防撑爆盘" "逐项模块4 日志"
+assert_contains "$out" "[5/7] 内存网络性能优化" "逐项模块5 性能"
+assert_contains "$out" "[7/7] 防爆破守护登录口" "逐项模块7 Fail2ban"
 assert_eq "8" "$(printf '%s\n' "$out" | grep -c '^ *当前：')" "逐项当前共8行"
 assert_eq "7" "$(printf '%s\n' "$out" | grep -c '^ *建议：')" "逐项建议共7行"
 assert_eq "8" "$(printf '%s\n' "$out" | grep -c '^ *用途：')" "逐项用途共8行"
@@ -1008,9 +1008,9 @@ assert_contains "$out" "建议：" "逐项提示-建议"
 assert_contains "$out" "用途：" "逐项提示-用途"
 assert_contains "$out" "回车=推荐" "逐项三行-回车推荐"
 assert_eq "7" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "执行步一行结果共7行"
-assert_contains "$out" "TCPFIT-FAKE-RAN" "模块5 回车运行 tcpfit 原代码（假curl）"
+assert_contains "$out" "TOOL_RUN_CALLED tcpfit" "模块5 回车经锁定入口运行 tcpfit"
 case "$out" in *"APT-RAW-OUTPUT"*) not_ok "一条龙 apt 不刷屏" ;; *) ok "一条龙 apt 不刷屏" ;; esac
-assert_file_contains "$FAKE_LOG" "tcpfit.sh" "tcpfit 原代码地址经 curl 获取（测试假curl）"
+case "$out" in *"raw.githubusercontent.com/Kylin010/tcpfit/main"*) not_ok "tcpfit 不裸拉 main" ;; *) ok "tcpfit 不裸拉 main" ;; esac
 assert_contains "$out" "本次优化结果" "结束结果单"
 assert_contains "$out" "按回车结束" "结果单停住等回车"
 assert_contains "$out" "完整记录：" "结果单说明记录位置"
@@ -1053,7 +1053,7 @@ out=$(
   printf 'n\nn\nn\nn\n\nn\n\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "模块5 tcpfit 流程成功"
-assert_contains "$out" "TCPFIT-FAKE-RAN" "回车运行 tcpfit 原代码（假curl）"
+assert_contains "$out" "TOOL_RUN_CALLED tcpfit" "回车经锁定入口运行 tcpfit"
 assert_absent "$VPSDAZI_SYSROOT/swapfile" "选 tcpfit 跳过 Swap"
 assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "选 tcpfit 跳过 BBR"
 
@@ -1205,11 +1205,11 @@ out=$(
 )
 assert_eq "8" "$(printf '%s\n' "$out" | grep -cE '^\[[1-7]/7\] ')" "逐项七模块标题共8行（性能含Swap/BBR两子项）"
 # 方案表在执行提示之前：首个 [1/7] 标题后紧跟当前/建议/用途三行
-assert_eq "[1/7] 系统更新与基础组件" "$(printf '%s\n' "$out" | grep -m1 '^\[1/7\]')" "方案表首模块系统更新"
+assert_eq "[1/7] 更新软件源与组件" "$(printf '%s\n' "$out" | grep -m1 '^\[1/7\]')" "方案表首模块系统更新"
 assert_contains "$out" "tcpfit 含 Swap/BBR 调优" "方案含 tcpfit 性能调优"
 assert_contains "$out" "回车=推荐（不改）" "方案 SSH 默认不改"
 assert_contains "$out" "按实际登录方式防护反复尝试登录" "方案 Fail2ban 用途"
-assert_contains "$out" "系统日志：当前" "方案日志分档建议"
+assert_contains "$out" "限制日志防撑爆盘：当前" "方案日志分档建议"
 
 # sudo 完整路径提示（家目录安装）
 reset_case
@@ -1217,9 +1217,9 @@ mkdir -p "$WORK/fakehome/.local/lib/vpsdazi/current/bin"
 printf '#!/bin/sh\nexit 0\n' > "$WORK/fakehome/.local/lib/vpsdazi/current/bin/vpsdazi"
 chmod +x "$WORK/fakehome/.local/lib/vpsdazi/current/bin/vpsdazi"
 out=$(HOME="$WORK/fakehome" VPSDAZI_HOME="$WORK/fakehome/.local/lib/vpsdazi/current" _exec_sudo_hint 2>&1)
-assert_contains "$out" "不要 sudo 家目录" "sudo 提示拒绝家目录代码"
-assert_contains "$out" "普通用户可改" "sudo 提示警告家目录代码风险"
-assert_contains "$out" "install.sh | sudo bash" "sudo 提示推荐系统级安装一行命令"
+assert_contains "$out" "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i" "sudo 提示直接给 root 错误"
+assert_contains "$out" "没有执行任何修改" "sudo 提示说明未修改"
+assert_contains "$out" "切到 root 后再运行 vpsdazi" "sudo 提示切 root 后运行"
 case "$out" in *"sudo vpsdazi check"*) not_ok "sudo 提示不只给裸 sudo vpsdazi" ;; *) ok "sudo 提示不只给裸 sudo vpsdazi" ;; esac
 
 # ---------- v1.1 第二轮：写入守卫 / 七态 / SSH 事务 / baseline ----------
@@ -1536,8 +1536,8 @@ out=$(
   PATH="$IDBIN:$PATH"; export PATH
   printf 'n\nn\nn\nn\nn\n\nn\n\n' | run_oneclick 2>&1
 )
-assert_contains "$out" "[2/7] UFW 防火墙" "跳过模块1继续模块2"
-assert_contains "$out" "[7/7] Fail2ban 登录防护" "逐项走到模块7 Fail2ban"
+assert_contains "$out" "[2/7] 配置防火墙保安全" "跳过模块1继续模块2"
+assert_contains "$out" "[7/7] 防爆破守护登录口" "逐项走到模块7 Fail2ban"
 assert_contains "$out" "本次优化结果" "最后结果单"
 
 assert_eq "$HOST_SNAPSHOT_BEFORE" "$(host_snapshot)" "测前后宿主机关键文件不变"

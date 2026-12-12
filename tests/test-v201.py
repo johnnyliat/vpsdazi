@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory(prefix='vpsdazi-v210-') as temp:
             over=[l for l in s.splitlines() if width(l)>w]
             check(f'{mode} {w} columns / no ANSI / exit 0',result.returncode==0 and not over and '\x1b' not in s)
             if over: print('  overflowing:', over)
-            if mode=='home': check(f'home {w} two entries',all(x in s for x in ['[1] 新机一条龙优化','[2] 常用 VPS 工具箱','[0] 退出']) and not re.search(r'\[(3|4|h)\]',s))
+            if mode=='home': check(f'home {w} two entries',all(x in s for x in ['[1] VPS新开机一条龙优化','[2] 精选常用VPS脚本合集','[0] 退出']) and not re.search(r'\[(3|4|h)\]',s))
             if mode=='toolbox': check(f'toolbox {w} stable slots',all(f'[{i}]' in s for i in range(1,19)))
     result=run('bash','bin/vpsdazi',data='2\n01\n0\n0\n',extra=env)
     check('numeric input 01 accepted / non-tty refusal and return',result.returncode==0 and '不是交互终端' in result.stdout and '[10] acme.sh' in result.stdout)

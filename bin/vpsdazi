@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
 # 2.1.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
-# 常用VPS工具箱五工具锁定版本可执行，其余说明卡；VPS故障排查；操作记录与恢复。
+# 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
 
@@ -59,7 +59,7 @@ fi
 
 usage() {
   cat <<'EOF'
-VPS 搭子 · 新机一条龙，常用脚本随手用
+VPS 搭子 · VPS新开机一条龙优化，精选常用VPS脚本合集
   vpsdazi                 打开中文菜单
   vpsdazi check --plan    只看本机优化方案
   vpsdazi check           逐项优化（交互、需 root）
@@ -201,11 +201,11 @@ menu_render_group() {
 menu_tool_row() {
   local n="$1" id="$2" name desc line
   line=$(tool_catalog_line "$id")
-  name=$(cut -f3 <<< "$line"); desc=$(cut -f10 <<< "$line")
+  name=$(cut -f3 <<< "$line"); desc="$(cut -f7 <<< "$line")。适合：$(cut -f12 <<< "$line")"
   ui_tool_item "$n" "$name" "$desc"
 }
 menu_toolbox_home() {
-  ui_title_compact '常用 VPS 工具箱'
+  ui_title_compact '精选常用VPS脚本合集'
   ui_section '常用精选'
   local i
   for i in "${!menu_common_ids[@]}"; do menu_tool_row "$((i+1))" "${menu_common_ids[i]}"; done
@@ -238,7 +238,7 @@ menu_toolbox_cat() {
   while true; do
     ui_clear; menu_render_group "$group"
     ids=("${menu_group_current_ids[@]}")
-    echo ""; ui_menu_item 0 '返回工具箱' ''; echo ""
+    echo ""; ui_menu_item 0 '返回脚本合集' ''; echo ""
     while true; do
       ui_prompt '请选择：'; IFS= read -r input || return 0
       n=$(menu_number "$input") || n=-1
@@ -322,6 +322,13 @@ cmd_uninstall() {
 }
 
 menu_main() {
+  # 主菜单里的优化和多数脚本都要改系统配置，必须 root 才能运行；
+  # 不是 root 直接提示退出，不进菜单、不给只能看不能用的预览。
+  # 只读命令（--version、doctor、check --plan）不受此限；测试模式放行。
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$EUID" -ne 0 ]; then
+    echo "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i" >&2
+    return 1
+  fi
   local input
   while true; do
     ui_clear; ui_home
@@ -332,7 +339,7 @@ menu_main() {
         1) run_oneclick; _rc=$?; [ "$_rc" -eq 0 ] || ui_pause; break ;;
         2) menu_toolbox; break ;;
         0) echo "再见。"; return 0 ;;
-        *) ui_notice '输入 1 一条龙、2 工具箱、0 退出。' ;;
+        *) ui_notice '输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、0 退出。' ;;
       esac
     done
   done

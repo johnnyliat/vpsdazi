@@ -389,6 +389,25 @@ else
 bad "PIN 占位时没有尝试下载"
 fi
 
+# ---------- 默认安装必须 root：非 root 直接提示，不下载不写入 ----------
+# CI 本身是非 root 直接跑；本地以 root 跑测试时用 runuser 切 nobody。
+# 仓库路径对 nobody 不可读时跳过真实运行，只保留下方文案断言。
+ROOT_GATE_OUT=""; ROOT_GATE_RC=""
+if [ "$(id -u)" -ne 0 ]; then
+  ROOT_GATE_OUT=$(env -u VPSDAZI_TEST_MODE -u VPSDAZI_INSTALL_PREFIX HOME="$TMP/home" bash "$REPO_DIR/install.sh" --no-run 2>&1); ROOT_GATE_RC=$?
+elif command -v runuser >/dev/null 2>&1 && runuser -u nobody -- test -r "$REPO_DIR/install.sh" 2>/dev/null; then
+  ROOT_GATE_OUT=$(runuser -u nobody -- env -u VPSDAZI_TEST_MODE -u VPSDAZI_INSTALL_PREFIX HOME="$TMP/home" bash "$REPO_DIR/install.sh" --no-run 2>&1); ROOT_GATE_RC=$?
+fi
+if [ -n "$ROOT_GATE_RC" ]; then
+  assert_eq "非 root 默认安装退出码 1" "1" "$ROOT_GATE_RC"
+  assert_contains "非 root 默认安装直接提示 sudo -i" "$ROOT_GATE_OUT" "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i"
+  assert_not_contains "非 root 默认安装不下载" "$ROOT_GATE_OUT" "下载固定版本"
+else
+  echo "跳过：当前环境无法以非 root 身份运行安装器，root 门禁只查文案"
+fi
+assert_file_contains "安装器含 root 门禁文案" "$REPO_DIR/install.sh" "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i"
+assert_file_contains "主菜单含 root 门禁文案" "$REPO_DIR/bin/vpsdazi" "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i"
+
 # ---------- --help ----------
 OUT=$(bash "$REPO_DIR/install.sh" --help 2>&1)
 RC=$?
