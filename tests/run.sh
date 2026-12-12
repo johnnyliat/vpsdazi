@@ -284,6 +284,14 @@ done
 out=$(COLUMNS=30 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
 assert_contains "Logo 窄屏纯文本" "$out" "VPSDAZI"
 case "$out" in *$'\033'*) bad "Logo 无色无转义" ;; *) ok "Logo 无色无转义" ;; esac
+# Logo 行宽不超终端列数（按字符数计，中文副标题行除外只查字符画行）
+for w in 80 60 52 51 40; do
+  over=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo' | LC_ALL=C.UTF-8 awk -v w="$w" 'length($0)>w && $0 !~ /搭子|工具箱|─/ {c++} END{print c+0}')
+  if [ "$over" = "0" ]; then ok "Logo ${w}列不溢出"; else bad "Logo ${w}列不溢出（$over 行超宽）"; fi
+done
+out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
+assert_contains "Logo 副标题分行" "$out" "VPS 搭子 · vpsdazi"
+assert_contains "Logo 说明行含版本" "$out" "中文 VPS 初始化与精选工具箱 · "
 
 rm -rf "$TMP"
 unset VPSDAZI_STATE_DIR

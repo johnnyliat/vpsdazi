@@ -35,29 +35,35 @@ ui_section() { # 小节标题（蓝青）
 ui_clear() { # 仅交互终端清屏；非交互/哑终端不清，失败不报错
   if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then clear 2>/dev/null || true; fi
 }
-# 原创 VPSDAZI 斜体几何镂空线条 Logo（草案对比后选定镂空斜体版，
-# 不复制任何上游轮廓、不用 figlet 粗方块、无新依赖）。
-# 渐变：青蓝→蓝紫→粉红→橙→金黄；24bit 优先，256/16/无色逐级降级，
-# 每段后重置颜色不污染菜单。宽度：>=60 完整，40-59 紧凑，<40 纯文本。
-ui_logo_paint() { # $1=文本 $2=段号0-4
+# 原创 VPSDAZI 斜体几何镂空线条 Logo（v1.2.1 重设计：三套候选真实渲染
+# 对比后选定细线镂空版；统一字符网格、等高同倾斜、笔画连贯，
+# 纯文本无色也能一眼读出 VPSDAZI。不复制任何上游轮廓、不用 figlet、无新依赖）。
+# 渐变青蓝#38BDF8→蓝紫#818CF8→粉红#F472B6→橙#FB923C→金黄#FACC15，
+# 按字母分 7 段水平过渡；24bit 优先，256/16/无色逐级降级，每段重置不污染菜单。
+# 宽度：>=52 完整版（49 列），40-51 紧凑版（34 列），<40 纯文本。
+ui_logo_paint() { # $1=文本 $2=段号0-6
   if ! ui_color_ok; then printf '%s' "$1"; return 0; fi
   case "${COLORTERM:-}" in
     truecolor|24bit)
       case "$2" in
-        0) printf '\033[38;2;0;200;255m%s\033[0m' "$1" ;;
-        1) printf '\033[38;2;130;80;255m%s\033[0m' "$1" ;;
-        2) printf '\033[38;2;255;80;180m%s\033[0m' "$1" ;;
-        3) printf '\033[38;2;255;140;0m%s\033[0m' "$1" ;;
-        *) printf '\033[38;2;255;200;0m%s\033[0m' "$1" ;;
+        0) printf '\033[38;2;56;189;248m%s\033[0m' "$1" ;;
+        1) printf '\033[38;2;105;156;248m%s\033[0m' "$1" ;;
+        2) printf '\033[38;2;167;131;226m%s\033[0m' "$1" ;;
+        3) printf '\033[38;2;244;114;182m%s\033[0m' "$1" ;;
+        4) printf '\033[38;2;249;135;101m%s\033[0m' "$1" ;;
+        5) printf '\033[38;2;251;165;47m%s\033[0m' "$1" ;;
+        *) printf '\033[38;2;250;204;21m%s\033[0m' "$1" ;;
       esac ;;
     *)
       case "${TERM:-}" in
         *256color*)
           case "$2" in
-            0) printf '\033[38;5;45m%s\033[0m' "$1" ;;
-            1) printf '\033[38;5;99m%s\033[0m' "$1" ;;
-            2) printf '\033[38;5;205m%s\033[0m' "$1" ;;
-            3) printf '\033[38;5;208m%s\033[0m' "$1" ;;
+            0) printf '\033[38;5;75m%s\033[0m' "$1" ;;
+            1) printf '\033[38;5;111m%s\033[0m' "$1" ;;
+            2) printf '\033[38;5;140m%s\033[0m' "$1" ;;
+            3) printf '\033[38;5;205m%s\033[0m' "$1" ;;
+            4) printf '\033[38;5;209m%s\033[0m' "$1" ;;
+            5) printf '\033[38;5;214m%s\033[0m' "$1" ;;
             *) printf '\033[38;5;220m%s\033[0m' "$1" ;;
           esac ;;
         *)
@@ -65,38 +71,49 @@ ui_logo_paint() { # $1=文本 $2=段号0-4
             0) printf '\033[36m%s\033[0m' "$1" ;;
             1) printf '\033[34m%s\033[0m' "$1" ;;
             2) printf '\033[35m%s\033[0m' "$1" ;;
-            3) printf '\033[33m%s\033[0m' "$1" ;;
+            3) printf '\033[35m%s\033[0m' "$1" ;;
+            4) printf '\033[33m%s\033[0m' "$1" ;;
+            5) printf '\033[33m%s\033[0m' "$1" ;;
             *) printf '\033[1;33m%s\033[0m' "$1" ;;
           esac ;;
       esac ;;
   esac
 }
-ui_logo_line() { # 五段渐变拼一行
+ui_logo_line() { # 七段（每字母一段）渐变拼一行
   ui_logo_paint "$1" 0; ui_logo_paint "$2" 1; ui_logo_paint "$3" 2
-  ui_logo_paint "$4" 3; ui_logo_paint "$5" 4; printf '\n'
+  ui_logo_paint "$4" 3; ui_logo_paint "$5" 4; ui_logo_paint "$6" 5
+  ui_logo_paint "$7" 6; printf '\n'
 }
 ui_logo() {
   local w="${COLUMNS:-80}"
   case "$w" in ''|*[!0-9]*) w=80 ;; esac
   if [ "$w" -lt 40 ]; then
-    echo "VPSDAZI · VPS 搭子 vpsdazi $(ui_version)"
+    echo "VPSDAZI · VPS 搭子"
+    echo "vpsdazi $(ui_version)"
     return 0
   fi
   ui_rule
-  if [ "$w" -ge 60 ]; then
-    ui_logo_line ' ╲   ╱ ' '╱▔▔╲ ' '╱▔▔╲ ' '╱▔▔╲   ╱╲   ' '╱▔▔▔ ╱▔▔╲'
-    ui_logo_line '  ╲ ╱  ' '╲__╱ ' '╲__   ' '╲  ╱  ╱__╲    ' '╱    ╱ '
-    ui_logo_line '   ╳   ' '╱     ' '__╱  ' '╲__╱ ╱    ╲  ' '╱___ ╱__╱'
+  if [ "$w" -ge 52 ]; then
+    ui_logo_line '  ╲    ╱ ' '╭───╮  ' '╭───╮  ' '├───╮  ' '  ╱╲   ' '────╮  ' '╶─┬─╴ '
+    ui_logo_line '  ╲    ╱ ' '│   │  ' '│      ' '│   │  ' ' ╱  ╲  ' '   ╱   ' '  │   '
+    ui_logo_line '  ╲  ╱  ' '│   │  ' '╰───╮  ' '│   │  ' '╱    ╲ ' '  ╱    ' '  │   '
+    ui_logo_line '  ╲  ╱  ' '├───╯  ' '    │  ' '│   │  ' '├────┤ ' ' ╱     ' '  │   '
+    ui_logo_line '  ╲╱   ' '│      ' '    │  ' '│   │  ' '│    │ ' '╱      ' '  │   '
+    ui_logo_line '   ╲╱  ' '│      ' '╰───╯  ' '├───╯  ' '│    │ ' '╰────  ' '╶─┴─╴ '
   else
-    ui_logo_line '╲ ╱ ' '╱▔╲ ' '╱▔╲ ' '╱▔╲ ╱╲ ' '╱▔ ╱▔╲'
-    ui_logo_line ' ╳  ' '╲_╱ ' '╲_  ' '╲ ╱ ╱_╲ ' '╱  ╱ '
-    ui_logo_line '╱ ╲ ' '╱   ' '__╱ ' '╲_╱ ╱ ╲ ' '╱_ ╱_╱'
+    ui_logo_line ' ╲  ╱ ' '╭─╮  ' '╭─╮  ' '├─╮  ' ' ╱╲  ' '──╮  ' '╶┬╴ '
+    ui_logo_line ' ╲  ╱ ' '│ │  ' '│    ' '│ │  ' '│  │ ' '  ╱  ' ' │  '
+    ui_logo_line '╲  ╱ ' '├─╯  ' '╰─╮  ' '│ │  ' '├──┤ ' ' ╱   ' ' │  '
+    ui_logo_line ' ╲╱  ' '│    ' '  │  ' '│ │  ' '│  │ ' '╱    ' ' │  '
+    ui_logo_line ' ╲╱  ' '│    ' '╰─╯  ' '├─╯  ' '│  │ ' '╰──  ' '╶┴╴ '
   fi
-  if [ "$w" -ge 60 ]; then
-    if ui_color_ok; then printf '\033[1;36m  VPS 搭子\033[0m · vpsdazi %s · 陪小白配好、用好、管好 VPS\n' "$(ui_version)"
-    else echo "  VPS 搭子 · vpsdazi $(ui_version) · 陪小白配好、用好、管好 VPS"; fi
+  echo ""
+  if ui_color_ok; then printf '\033[1;36m  VPS 搭子\033[0m · vpsdazi\n'
+  else echo "  VPS 搭子 · vpsdazi"; fi
+  if [ "$w" -ge 52 ]; then
+    echo "  Debian / Ubuntu 中文 VPS 初始化与精选工具箱 · $(ui_version)"
   else
-    echo "  VPS 搭子 · vpsdazi $(ui_version)"
+    echo "  中文 VPS 初始化与精选工具箱 · $(ui_version)"
   fi
   ui_rule
 }
@@ -124,7 +141,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-1.2.0}"
+  echo "${VPSDAZI_VERSION:-1.2.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
