@@ -248,6 +248,17 @@ make_fake ss <<'EOF'
 #!/bin/sh
 echo "ss $*" >> "$FAKE_LOG"
 [ -f "$FAKE_STATE/fail-ss" ] && exit 1
+case "$*" in
+  *established*)
+    if [ -f "$FAKE_STATE/peer-seen" ]; then
+      echo "ESTAB 0 0 10.0.0.2:22 203.0.113.9:54321"
+      echo "ESTAB 0 0 10.0.0.2:2222 203.0.113.9:54322"
+    else
+      touch "$FAKE_STATE/peer-seen"
+      echo "ESTAB 0 0 10.0.0.2:22 198.51.100.1:11111"
+    fi
+    exit 0 ;;
+esac
 echo "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process"
 portconf="$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
 if [ -f "$portconf" ] && [ ! -f "$FAKE_STATE/ss-missing-new-port" ]; then
@@ -698,7 +709,7 @@ out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
 assert_eq "0" "$rc" "关密码成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "PasswordAuthentication no" "关密码配置已写入"
 assert_file_contains "$FAKE_LOG" "systemd-run --on-active=10min" "关密码挂 10 分钟自动恢复"
-assert_contains "$out" "systemctl stop vpsdazi-ssh-restore-" "关密码打印取消自动恢复命令"
+assert_contains "$out" "首页 4" "关密码提示记录菜单取消自动恢复"
 assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "ssh-password-off" "关密码有 history 记录"
 reset_case
 seed_pubkey
@@ -720,8 +731,9 @@ out=$(
   _exec_has_systemd_run() { return 1; }
   printf 'y\nverified\ny\n' | step_ssh_password_off 2>&1
 ); rc=$?
-assert_eq "0" "$rc" "关密码无自动恢复明确确认后执行"
-assert_contains "$out" "没有 systemd-run" "无自动恢复明确警告"
+assert_eq "2" "$rc" "关密码无自动恢复禁止执行"
+assert_contains "$out" "拒绝修改 SSH" "无自动恢复禁止并给只读建议"
+assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "无安全网禁止时不写配置"
 
 # ---------- step_ssh_port ----------
 reset_case
@@ -741,7 +753,7 @@ assert_eq "0" "$rc" "改端口成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 22" "改端口保留旧端口双监听"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 2222" "改端口写入新端口"
 allow_line=$(grep -n "ufw allow 2222/tcp" "$FAKE_LOG" | head -n 1 | cut -d: -f1)
-reload_line=$(grep -n "systemctl reload" "$FAKE_LOG" | head -n 1 | cut -d: -f1)
+reload_line=$(grep -n "^systemctl reload" "$FAKE_LOG" | head -n 1 | cut -d: -f1)
 if [ -n "$allow_line" ] && [ -n "$reload_line" ] && [ "$allow_line" -lt "$reload_line" ]; then
   ok "改端口先 UFW 放行新端口再 reload"
 else
@@ -875,7 +887,7 @@ assert_contains "$out" "openssl" "APT 升级预览清单摘要"
 assert_file_contains "$FAKE_LOG" "apt-get -s upgrade" "APT 升级先模拟预览"
 assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 upgrade -y" "APT 升级用 apt-get upgrade"
 if grep -q "dist-upgrade\|full-upgrade" "$FAKE_LOG"; then not_ok "APT 升级不用 dist-upgrade"; else ok "APT 升级不用 dist-upgrade"; fi
-assert_contains "$out" "没有检测到「待重启」" "APT 升级后提示待重启状态（无）"
+assert_contains "$out" "未发现「待重启」" "APT 升级后提示待重启状态（无）"
 reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 mkdir -p "$VPSDAZI_SYSROOT/var/run"
@@ -1058,7 +1070,7 @@ reset_case
 seed_pubkey
 out=$(printf 'y\nverified\nverified\n' | step_ssh_password_off 2>&1); rc=$?
 assert_eq "0" "$rc" "关密码+协助取消安全网成功"
-assert_contains "$out" "安全网已启动并验证存在" "SSH timer 注册后验证存在"
+assert_contains "$out" "安全网已在修改前启动并验证存在" "SSH timer 注册后验证存在"
 assert_contains "$out" "自动恢复已取消并验证" "SSH 验证后程序协助取消恢复"
 assert_file_contains "$FAKE_LOG" "systemctl stop vpsdazi-ssh-restore-" "协助取消真的停 timer"
 assert_file_contains "$FAKE_LOG" "timed-restore-fired" "超时恢复命令含执行后核验写 history"
@@ -1067,7 +1079,7 @@ seed_pubkey
 touch "$FAKE_STATE/fail-timer-verify"
 out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
 assert_contains "$out" "验证不存在" "SSH timer 验证失败明说无安全网"
-assert_contains "$out" "手动恢复命令" "SSH timer 验证失败给手动恢复"
+assert_contains "$out" "拒绝修改 SSH" "SSH timer 验证失败中止修改"
 reset_case
 D_FW=ufw-active; D_SSH_SOCKET=no
 out=$(printf '2222\ny\n\n' | step_ssh_port 2>&1); rc=$?
@@ -1307,6 +1319,44 @@ for _pat in 'warp-cli' 'xanmod' 'liquorix' 'ufw allow 80' 'ufw allow 443' \
   fi
 done
 assert_eq "2" "$(grep -c '^net\.' "$REPO_DIR/core/exec.sh")" "sysctl 只写 BBR 两项，不套参数表"
+
+# 8) 1.3.1 安全修复
+reset_case
+D_SSH_PORTS_CONFIDENCE=partial
+out=$(printf 'y\n1\n' | step_ufw 2>&1); rc=$?
+assert_eq "2" "$rc" "UFW partial 置信度不启用"
+reset_case
+out=$(
+  _exec_has_systemd_run() { return 1; }
+  printf '2222\ny\n' | step_ssh_port 2>&1
+); rc=$?
+assert_eq "2" "$rc" "改端口无安全网禁止执行"
+assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "改端口无安全网不写配置"
+reset_case
+if state_mutation_lock; then
+  ok "全局修改锁可获取"
+  if VPSDAZI_STATE_DIR="$VPSDAZI_STATE_DIR" VPSDAZI_TEST_MODE=1 /bin/bash -c '. "$1/core/state.sh"; state_mutation_lock' _ "$REPO_DIR"; then not_ok "全局修改锁防并发"; else ok "全局修改锁防并发"; fi
+  state_mutation_unlock
+else
+  not_ok "全局修改锁可获取"
+fi
+reset_case
+_EXEC_STEP_STATE=""; _EXEC_STEP_FAIL_CLASS=""
+_exec_run_step "示例" "true" "example" "apply" >/dev/null 2>&1
+assert_eq "unknown" "$_EXEC_LAST_STATE" "通用执行器默认未验证不标 success_verified"
+reset_case
+_EXEC_STEP_STATE=""; _EXEC_STEP_FAIL_CLASS=""
+_exec_run_step "示例" "false" "example" "apply" >/dev/null 2>&1
+assert_eq "unconfirmed" "$_EXEC_LAST_FAIL_CLASS" "通用执行器失败默认恢复未确认"
+# 一条龙普通项取消后不逐个问可选：输入 n 后回车默认不继续
+reset_case
+out=$(
+  detect_collect() { set_d_defaults; D_PKG_MISSING=curl; }
+  PATH="$IDBIN:$PATH"; export PATH
+  printf 'n\n\n' | run_oneclick 2>&1
+)
+assert_contains "$out" "整体退出" "一条龙取消普通项整体退出可选"
+case "$out" in *"可选/危险项单独确认"*"[y/N]"*) not_ok "取消后不逐个问可选" ;; *) ok "取消后不逐个问可选" ;; esac
 
 assert_eq "$HOST_SNAPSHOT_BEFORE" "$(host_snapshot)" "测前后宿主机关键文件不变"
 

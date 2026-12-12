@@ -80,6 +80,45 @@ _state_unlock() {
   return 0
 }
 
+# 系统修改全局事务锁：一条龙/工具改系统前抢锁，防两个搭子并发写。
+# 非阻塞：抢不到直接拒绝并说明，不排队偷偷改。只读查看不加此锁。
+_MUTATION_LOCK_FD=""
+_MUTATION_LOCK_DIR=""
+state_mutation_lock() {
+  local dir
+  [ -n "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ] && return 0
+  dir=$(state_ensure_dir) || return 1
+  if _state_has_flock; then
+    exec {_MUTATION_LOCK_FD}>"$dir/.mutation.lock" || return 1
+    if ! flock -n "$_MUTATION_LOCK_FD"; then
+      exec {_MUTATION_LOCK_FD}>&-
+      _MUTATION_LOCK_FD=""
+      echo "拒绝并发修改：另一个 vpsdazi 正在改这台机器，等它结束再跑。" >&2
+      return 1
+    fi
+    return 0
+  fi
+  _MUTATION_LOCK_DIR="$dir/.mutation.lock.d"
+  if ! mkdir "$_MUTATION_LOCK_DIR" 2>/dev/null; then
+    _MUTATION_LOCK_DIR=""
+    echo "拒绝并发修改：另一个 vpsdazi 正在改这台机器，等它结束再跑。" >&2
+    return 1
+  fi
+  return 0
+}
+state_mutation_unlock() {
+  if [ -n "${_MUTATION_LOCK_FD:-}" ]; then
+    flock -u "$_MUTATION_LOCK_FD" 2>/dev/null || true
+    exec {_MUTATION_LOCK_FD}>&-
+    _MUTATION_LOCK_FD=""
+  fi
+  if [ -n "${_MUTATION_LOCK_DIR:-}" ]; then
+    rmdir "$_MUTATION_LOCK_DIR" 2>/dev/null || true
+    _MUTATION_LOCK_DIR=""
+  fi
+  return 0
+}
+
 _state_now() { date '+%Y-%m-%d %H:%M:%S'; }
 
 # 记录字段里不许出现分隔符和换行，避免把一行记录拆坏
@@ -209,8 +248,18 @@ backup_file() {
     return 1
   fi
   manifest_line=$(printf '%s\t%s\t%s\t%s' "$path" "$dest" "$sha" "$(_state_now)")
-  printf '%s\n' "$manifest_line" >> "$bdir/manifest.tsv"
-  printf '%s\n' "$manifest_line" >> "$dir/backups/manifest.tsv"
+  if ! printf '%s\n' "$manifest_line" >> "$bdir/manifest.tsv" \
+     || ! printf '%s\n' "$manifest_line" >> "$dir/backups/manifest.tsv"; then
+    echo "备份清单写入失败，备份未完整登记：$dest" >&2
+    _state_unlock
+    return 1
+  fi
+  # 登记后复核：备份文件校验和与原文件一致才算备份完成
+  if [ "$(_state_sha256 "$dest")" != "$sha" ]; then
+    echo "备份校验失败：备份文件与原文件校验和不一致：$dest" >&2
+    _state_unlock
+    return 1
+  fi
   chmod 600 "$bdir/manifest.tsv" "$dir/backups/manifest.tsv" 2>/dev/null
   _state_unlock
   echo "$dest"

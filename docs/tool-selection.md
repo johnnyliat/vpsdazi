@@ -82,7 +82,7 @@
 
 逐项来源核对见 [tool-source-audit.md](tool-source-audit.md)：NodeSeek 四帖（528874、183694、788832、724033 曼波保姆级初始化 v2）、meowvps.com/blog/script、github sky22333 issue18、nodescripts.net、bandwh.com/tools/vps、spiritLHLS/one-click-installation-script、BeacherZ/vps99.sh、BeacherZ/key.sh、kejilion/sh，每条记用途、与现有重复、选型决定（正式目录/候选库/不收录）、不收录原因、审核日期与核实状态。
 
-与 catalog 现状对齐（1.3.0）：`catalog/tools.tsv` 共 42 条 = 内置 21 + 第三方完整审核 6 + 第三方受限 3（可执行合计 30）+ 已审未开放 1 + 未审候选 9 + 高风险隔离 2。不收录项只留台账选型记录，理由包括高风险隔离、游戏/云厂商专属、重复选优、未审核、默认密码、上游已归档、与安全定位冲突。
+与 catalog 现状对齐（1.3.1）：`catalog/tools.tsv` 共 42 条 = 内置 21 + 第三方完整审核 6 + 第三方受限 3（可执行合计 30）+ 已审未开放 1 + 未审候选 9 + 高风险隔离 2。不收录项只留台账选型记录，理由包括高风险隔离、游戏/云厂商专属、重复选优、未审核、默认密码、上游已归档、与安全定位冲突。
 
 注意：台账按 11 来源整理，逐项核实状态见台账；未核实原文的如实标注，不宣布任何来源已收齐。
 

@@ -636,6 +636,17 @@ out=$(VPSDAZI_STATE_DIR="$HIST_TMP/state" "${BIN[@]}" history)
 case "$out" in *"操作记录与恢复"*) ok "CLI history 只读兼容" ;; *) bad "CLI history 只读兼容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
+# 1.3.1 CLI
+out=$("${BIN[@]}" doctor)
+case "$out" in *"自检（只读）"*"没有改动"*) ok "CLI doctor 只读自检" ;; *) bad "CLI doctor 只读自检" ;; esac
+out=$("${BIN[@]}" rollback 2>&1)
+case "$out" in *"没有可回退"*) ok "CLI rollback 无上一版说明" ;; *) bad "CLI rollback 无上一版说明" ;; esac
+out=$(printf '' | "${BIN[@]}" uninstall 2>&1)
+case "$out" in *"交互确认"*) ok "CLI uninstall 非交互拒绝" ;; *) bad "CLI uninstall 非交互拒绝" ;; esac
+out=$("${BIN[@]}" toolbox search 晚上慢)
+case "$out" in *tcpquality*|*netquality*) ok "搜索别名晚上慢命中三网" ;; *) bad "搜索别名晚上慢命中三网" ;; esac
+
+
 
 echo ""
 echo "test-toolbox：通过 $PASS，失败 $FAIL"

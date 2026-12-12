@@ -199,7 +199,7 @@ plan_generate() {
     echo "later|内存保护|暂无明显内存压力证据（内存较充足、无 OOM 记录），保持现状；有 OOM 或卡顿时再评估"
   fi
 
-  # BBR：无影响的纯正向调优，默认直接开、不用单独提示；已开保留；
+  # BBR：常用调优（不保证每条线路都改善），默认直接开、不用单独提示；已开保留；
   # 内核不支持/容器不适用不判失败；不承诺改善跨境延迟或速度
   if [ "${D_BBR:-unknown}" = "bbr" ]; then
     echo "ok|网络拥塞控制|已启用 BBR，保持现状，不重复修改"
@@ -208,7 +208,7 @@ plan_generate() {
   elif [ "${D_BBR:-unknown}" = "unknown" ]; then
     echo "later|网络拥塞控制|无法确认当前算法，先确认再决定，不盲目改"
   elif [ "$bbr_avail" = "yes" ]; then
-    echo "suggest|网络拥塞控制|当前 ${D_BBR} 且内核支持 BBR，默认直接启用原生 BBR（纯正向调优，不用单独确认）；它只改变拥塞控制算法，不承诺改善跨境延迟或速度；不换内核、不套参数表"
+    echo "suggest|网络拥塞控制|当前 ${D_BBR} 且内核支持 BBR，默认直接启用原生 BBR（常用调优（不保证每条线路都改善），不用单独确认）；它只改变拥塞控制算法，不承诺改善跨境延迟或速度；不换内核、不套参数表"
   elif [ "$bbr_avail" = "no" ]; then
     echo "later|网络拥塞控制|当前 ${D_BBR}，内核不支持原生 BBR，不为它换内核，保持现状（不适用，不判失败）"
   else
@@ -469,7 +469,7 @@ plan_actions() {
     echo "apply|journal|系统日志上限|当前上限 ${journal_limit} 大于建议的 ${limit_mb}M，改为 ${limit_mb}M"
   fi
 
-  # BBR：纯正向调优默认直接开（apply，随普通项整体确认，不单独提示）；
+  # BBR：常用调优（不保证每条线路都改善）默认直接开（apply，随普通项整体确认，不单独提示）；
   # 内核不支持/容器不适用不判失败；不承诺改善跨境
   if [ "${D_TCPFIT:-no}" = "yes" ]; then
     echo "blocked|bbr|BBR|检测到 tcpfit 已安装/调优痕迹：BBR/TCP 参数可能由 tcpfit 管理，搭子不自动接管覆盖；用 tcpfit 自身快照/回滚，搭子只记录验收"
@@ -478,7 +478,7 @@ plan_actions() {
   elif [ "$is_container" = "yes" ]; then
     echo "blocked|bbr|BBR|容器里拥塞控制由宿主机决定，本机改不了（不适用，不判失败）"
   elif [ "${D_BBR_AVAILABLE:-unknown}" = "yes" ]; then
-    echo "apply|bbr|BBR|内核支持原生 BBR，默认直接启用（纯正向调优，不用单独确认）；只改拥塞控制算法，不承诺改善跨境延迟或速度，不换内核、不套参数表"
+    echo "apply|bbr|BBR|内核支持原生 BBR，默认直接启用（常用调优（不保证每条线路都改善），不用单独确认）；只改拥塞控制算法，不承诺改善跨境延迟或速度，不换内核、不套参数表"
   elif [ "${D_BBR_AVAILABLE:-unknown}" = "no" ]; then
     echo "blocked|bbr|BBR|内核不支持原生 BBR，不为它换内核，保持现状（不适用，不判失败）"
   else

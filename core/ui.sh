@@ -62,7 +62,7 @@ ui_section() { # 小节标题（蓝青）
 ui_clear() { # 仅交互终端清屏；非交互/哑终端不清，失败不报错
   if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then clear 2>/dev/null || true; fi
 }
-# 原创 VPSDAZI 紧凑斜体 Logo（v1.3.0 重做：斜杠/下划线/反斜杠字形语言，
+# 原创 VPSDAZI 紧凑斜体 Logo（v1.3.1 重做：斜杠/下划线/反斜杠字形语言，
 # figlet slant 风格手工原创，不复制任何上游字形；5 行、统一斜度字高、
 # 笔画连贯，黑白可读 VPSDAZI。三候选真实渲染 PNG 对比后选定本版：
 # 42 列完整版（>=44 列终端），35 列紧凑版（40-43 列），<40 纯文本。
@@ -166,7 +166,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-1.3.0}"
+  echo "${VPSDAZI_VERSION:-1.3.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -906,8 +906,19 @@ ui_toolbox_list() {
 
 # 搜索命中的工具 ID（每行一个，顺序与展示一致）
 ui_search_ids() {
+  # 中文别名/同义词展开：晚上慢->三网，面板打不开->面板，鸡->IP 等
+  local q="$1"
+  case "$q" in
+    *晚上慢*|*晚高峰*|*绕路*) q="三网" ;;
+    *面板打不开*|*面板*) q="面板" ;;
+    *硬盘满*|*磁盘满*|*空间不足*) q="磁盘" ;;
+    *IP脏*|*IP干净*|*查IP*) q="IP" ;;
+    *测速*|*带宽*) q="测速" ;;
+    *备份*|*搬家*|*迁移*) q="备份" ;;
+    *被爆破*|*防爆破*) q="Fail2ban" ;;
+  esac
   # 先匹配度（ID/名称精确 > 名称包含 > 关键词 > 描述），再类内 priority 推荐度
-  awk -F'\t' -v q="$1" '
+  awk -F'\t' -v q="$q" '
     !/^#/ {
       score=0
       if ($1==q || $3==q) score=100
@@ -1347,6 +1358,43 @@ ui_hist_export_report() {
   echo "求助时把这个文件内容和你的问题一起发；不要另外贴敏感信息。"
 }
 
+ui_hist_ssh_restore() {
+  echo "== SSH 限时自动恢复状态 =="
+  local f unit module armed deadline now remain
+  f="$(state_dir)/ssh-restore.state"
+  if [ ! -f "$f" ]; then
+    echo "当前没有待触发的 SSH 自动恢复（没有改 SSH，或已取消/已触发）。"
+    return 0
+  fi
+  unit=$(sed -n 's/^unit=//p' "$f" | head -n1)
+  module=$(sed -n 's/^module=//p' "$f" | head -n1)
+  armed=$(sed -n 's/^armed_at=//p' "$f" | head -n1)
+  deadline=$(sed -n 's/^deadline_epoch=//p' "$f" | head -n1)
+  now=$(date +%s)
+  remain="无法确认"
+  case "$deadline" in ''|*[!0-9]*) ;; *) remain="$((deadline - now)) 秒" ;; esac
+  echo "模块：${module:-无法确认}｜启动：${armed:-无法确认}｜剩余：$remain｜timer：${unit:-无法确认}.timer"
+  if [ -n "$unit" ] && command -v systemctl >/dev/null 2>&1; then
+    echo "timer 实际状态：$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)"
+  fi
+  echo "确认新登录方式可用后可取消；不取消则到时自动恢复旧配置。"
+  printf '输入 1 取消自动恢复（回车=保留）：'
+  local ans=""
+  IFS= read -r ans || ans=""
+  if [ "$ans" = "1" ]; then
+    if [ -n "$unit" ] && systemctl stop "${unit}.timer" >/dev/null 2>&1 \
+       && [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" != "active" ]; then
+      rm -f "$f"
+      echo "自动恢复已取消并验证 timer 已停，新配置保留。"
+    else
+      echo "取消失败或验证未通过，timer 可能还在；手动 systemctl stop ${unit}.timer" >&2
+      return 1
+    fi
+  else
+    echo "保留自动恢复。"
+  fi
+}
+
 ui_history_menu() {
   local choice rc
   while true; do
@@ -1357,8 +1405,9 @@ ui_history_menu() {
     echo "  4 配置变化（改过什么、和基线差在哪）"
     echo "  5 选备份恢复（先预览将覆盖什么，危险确认+先备份现状）"
     echo "  6 导出脱敏报告（求助用，不含密码私钥）"
+    echo "  7 SSH 自动恢复状态（查看/取消限时恢复）"
     echo "  0 返回"
-    printf '请选择 [0-6]：'
+    printf '请选择 [0-7]：'
     if ! IFS= read -r choice; then echo ""; return 0; fi
     rc=0
     case "$choice" in
@@ -1369,7 +1418,8 @@ ui_history_menu() {
       4) ui_hist_changes || rc=$? ;;
       5) ui_hist_restore_pick || rc=$? ;;
       6) ui_hist_export_report || rc=$? ;;
-      *) echo "没看懂「$choice」，输入 1-6 选择，0 返回。" ;;
+      7) ui_hist_ssh_restore || rc=$? ;;
+      *) echo "没看懂「$choice」，输入 1-7 选择，0 返回。" ;;
     esac
     : "$rc" # 子项失败已在上面说明，菜单继续，不退出
     echo ""

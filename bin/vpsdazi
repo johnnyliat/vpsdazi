@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 1.3.0 公共预览：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 1.3.1 公共预览：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 常用VPS工具箱五工具锁定版本可执行，其余说明卡；VPS故障排查；操作记录与恢复。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
 
-VPSDAZI_VERSION="1.3.0"
+VPSDAZI_VERSION="1.3.1"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -101,6 +101,10 @@ VPS 搭子 · vpsdazi
   vpsdazi report       脱敏诊断报告（只含允许字段，可复制去论坛求助）
   vpsdazi history      操作记录与恢复（只读）；菜单首页 4 是数字菜单版，可选备份恢复/导出报告
   vpsdazi update       更新搭子本身（确认后才替换，不悄悄更新；日常打开只敲 vpsdazi）
+  vpsdazi update --check  只检查有没有新版本，不更新
+  vpsdazi rollback     切回上一版本搭子（本地切换，不用重找安装脚本）
+  vpsdazi doctor       自检：版本/目录/状态/锁/恢复状态（只读）
+  vpsdazi uninstall    卸载搭子本身（确认后删程序目录，不动系统配置与备份）
   vpsdazi --help       显示帮助
   vpsdazi --version    显示版本
 
@@ -274,6 +278,76 @@ menu_diagnose() {
   done
 }
 
+cmd_rollback() {
+  local base
+  base=$(dirname "$VPSDAZI_HOME")
+  # versions/current 布局：VPSDAZI_HOME=.../current，上一版在 previous 链接
+  if [ -L "$base/previous" ] && [ -d "$base/previous" ]; then
+    local target
+    target=$(readlink -f "$base/previous" 2>/dev/null)
+    echo "上一版本：$target"
+    if [ ! -t 0 ]; then echo "回退需要交互确认。"; return 1; fi
+    confirm_yes "切回上一版本吗？（当前版本保留，可再切回）" || { echo "已取消。"; return 0; }
+    local cur_target tmp_link
+    cur_target=$(readlink -f "$base/current" 2>/dev/null)
+    tmp_link="$base/.current.tmp.$$"
+    if ! ln -s "$target" "$tmp_link" || ! mv -T "$tmp_link" "$base/current"; then
+      echo "切换失败，当前版本未动。" >&2; return 1
+    fi
+    if ln -s "$cur_target" "$base/.previous.tmp.$$"; then
+      mv -T "$base/.previous.tmp.$$" "$base/previous" || true
+    fi
+    echo "已切回上一版本。敲 vpsdazi --version 确认。"
+    return 0
+  fi
+  echo "没有可回退的上一版本（$base/previous 不存在）。当前版本 $VPSDAZI_VERSION 继续可用。"
+  return 1
+}
+
+cmd_doctor() {
+  echo "== vpsdazi 自检（只读）=="
+  echo "版本：$VPSDAZI_VERSION"
+  echo "程序目录：$VPSDAZI_HOME"
+  local f
+  for f in bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/exec.sh core/toolbox.sh core/ui.sh catalog/tools.tsv catalog/locks.tsv; do
+    if [ -f "$VPSDAZI_HOME/$f" ]; then echo "  文件 $f：存在"; else echo "  文件 $f：缺失（安装不完整，重跑一行安装修复）"; fi
+  done
+  echo "状态目录：$(state_dir)"
+  if [ -f "$(state_dir)/ssh-restore.state" ]; then
+    echo "SSH 自动恢复：待触发（首页 4 菜单 7 查看/取消）"
+    cat "$(state_dir)/ssh-restore.state"
+  else
+    echo "SSH 自动恢复：无待触发"
+  fi
+  if [ -e "$(state_dir)/.mutation.lock.d" ]; then
+    echo "修改锁：有进程持有（或残留），并发修改会被拒绝"
+  else
+    echo "修改锁：空闲（flock 锁无残留文件判断）"
+  fi
+  echo "系统：$(uname -srm 2>/dev/null || echo 无法确认)"
+  echo "自检完成：以上只读，没有改动。"
+}
+
+cmd_uninstall() {
+  echo "卸载只删搭子程序本身，不动系统配置、不删状态目录里的备份与记录（$(state_dir)）。"
+  if [ ! -t 0 ]; then echo "卸载需要交互确认。"; return 1; fi
+  confirm_danger "确认卸载 vpsdazi $VPSDAZI_VERSION 吗？" || { echo "已取消，没有卸载。"; return 0; }
+  local base
+  base=$(dirname "$VPSDAZI_HOME")
+  case "$VPSDAZI_HOME" in
+    /usr/local/lib/vpsdazi/*|"$HOME"/.local/lib/vpsdazi/*)
+      rm -rf "$base"
+      # 命令入口软链接
+      rm -f /usr/local/bin/vpsdazi "$HOME/.local/bin/vpsdazi" 2>/dev/null || true
+      echo "已卸载程序目录 $base。备份与记录保留在 $(state_dir)，需要时手动删。"
+      ;;
+    *)
+      echo "当前从 $VPSDAZI_HOME 运行（不是标准安装目录），不自动删。手动删这个目录即可，备份在 $(state_dir)。"
+      return 1
+      ;;
+  esac
+}
+
 menu_main() {
   # 菜单本身不改系统；选 1 进入一条龙后，执行前会整体确认、危险项单独确认。
   # 管道输入也能导航只读部分；真正执行需要交互终端，执行引擎会把关。
@@ -302,7 +376,9 @@ menu_main() {
 # 更新搭子本身：先下载新版安装器到临时目录，显示版本，你确认后才运行。
 # 安装器内部固定 commit 并逐文件校验和验证，不会悄悄替换正在运行的代码。
 cmd_update() {
-  if [ ! -t 0 ]; then
+  local check_only=0
+  [ "${1:-}" = "--check" ] && check_only=1
+  if [ "$check_only" -eq 0 ] && [ ! -t 0 ]; then
     echo "更新需要交互终端确认（日常打开只敲 vpsdazi，不用更新）。直接重跑一行安装也可以更新："
     echo "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)"
     return 1
@@ -327,6 +403,11 @@ cmd_update() {
   echo "目标固定 commit：${pin:-无法确认}（安装器将下载该 commit 并逐文件校验；清单在安装器内，防不了仓库账号被盗，无签名）。"
   if [ "$newver" = "$VPSDAZI_VERSION" ]; then
     echo "已经是目标版本，不用更新。"
+    rm -rf "$tmp"
+    return 0
+  fi
+  if [ "$check_only" -eq 1 ]; then
+    echo "有新版本 $newver 可更新（只检查，没有更新）。敲 vpsdazi update 更新。"
     rm -rf "$tmp"
     return 0
   fi
@@ -388,7 +469,10 @@ main() {
     ports) ui_ports ;;
     report) ui_report ;;
     history) ui_history ;;
-    update) cmd_update ;;
+    update) cmd_update "${2:-}" ;;
+    rollback) cmd_rollback ;;
+    doctor) cmd_doctor ;;
+    uninstall) cmd_uninstall ;;
     --help|-h|help) usage ;;
     --version|-V|version) echo "vpsdazi $VPSDAZI_VERSION" ;;
     *) echo "不认识的命令：$cmd"; echo ""; usage; return 2 ;;

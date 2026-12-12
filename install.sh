@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VPS 搭子 vpsdazi 1.3.0 公共预览一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 1.3.1 公共预览一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -17,13 +17,13 @@
 #     传输篡改和内容与发布版本不一致。
 #   - 这不能防仓库账号本身被盗：如果攻击者能改仓库，也能改 install.sh 里
 #     的 commit 号和 MANIFEST。真正的签名验证（如 minisign/GPG）是后续项，
-#     1.3.0 尚未提供，不要把校验和当成签名。
+#     1.3.1 尚未提供，不要把校验和当成签名。
 #   - install.sh 自身不在 MANIFEST 内（避免自引用：填入清单会改变自身哈希）。
 #     它的可信度来自用户获取它的那条通道（HTTPS 到 GitHub 官方域名）。
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="1.3.0"
+VPSDAZI_RELEASE_VERSION="1.3.1"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
 VPSDAZI_PIN_COMMIT="7463cf5493d356cbc2d3f19c65eed9f0795eb56d"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
@@ -32,23 +32,23 @@ VPSDAZI_PIN_COMMIT="7463cf5493d356cbc2d3f19c65eed9f0795eb56d"
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md a2ed548a35a875738c20b8a31aa59c4b66b2897a635ee58cfadc43a1d2249f16
-bin/vpsdazi fd47fda2bd12f5eec3fbef07b11519cc84609dfc28423554e2ecabd2ccffe73c
+README.md 270c4ae1b5d70a55a8b3e2d2d3af7fd765a2e4d99228f52695a741fbd0ebbb0d
+bin/vpsdazi 5aadabc153906c69807d06656910f1e6886cbe10503c5ba96cdac227f25f3a98
 catalog/locks.tsv 2e563a45986be329d2052123efc2c3a8cec3d0281656809c313adf56c07bfbb3
 catalog/tools.tsv 73d78de6aa1543a47c2551d0e2a291f90615e279a506aace8370832eb7fdfe32
 core/detect.sh 9701222854bfbc91b25144fc1d1a3398b5877f1546c2797c74052e33206aa6fc
 core/diagnostics.sh 0b63a62ba5f703a5ae67931a21911e634a6f570a8a970a4c7687d2388e2d56a9
-core/exec.sh 6429d519cbd8b055bd8276083dfab1d5b3e8a87dac6cabe6711543e37eb830b3
-core/rules.sh 254005e1dd7054dc3977a95273b178bd1b71ab618bd20f33c7223f526454fd70
-core/state.sh 3f2c5e5a231d563d4ce40733b66ba4b2bc03129b88fe2b1f4c47556531caf5df
-core/toolbox.sh d68805550e70c2d5d1f3397f36155223c4da586f10456d38b2cd6cda8ab9c373
-core/ui.sh 10b63d13a53968fde023b6ec9ef6b9c0e1f1cf373120d693fadc22e90baa1c39
-docs/beginner-guide.md c14708450a85d4e61d01573e5464d9738fa5c8a2087f1abf455de24b1de2a924
+core/exec.sh 10395e37c5a41c73a42b1283b44715d7d4de8c27bee2a1c9575192247586ffd5
+core/rules.sh 9635700c99da9e04e9224289d2a655d93c6746d640f08882c379563be9ed9c7a
+core/state.sh 0cb51ef95984aec22b7e8cb5b1a762a427f221e884b411cec1a3a60f3260146d
+core/toolbox.sh d3eaa7d608b275cdd770a848269d38b3a6eb923e19d03d6f5a9924e6355d09cb
+core/ui.sh 5a2e641108ab78132a0d1da6701d84ddf0ea75358eac2ea40a5ab9380ba33ccb
+docs/beginner-guide.md c81347189c4475b53bae9e8d83ea66aa550d0ffcbe8660a9b7213b3e6e673820
 docs/recovery-guide.md 3a99b0e75fcfa64b3cdc915f608c0c1c210d41d3011abedbdd2dda0bacf0e328
-docs/roadmap.md dcdb22b69a54931629f4b3375c3877fb3358400fac1d8e5cb4f1607722409d76
-docs/security-model.md 08072ffaa9dbd7eaa26f1c81a02033ffd07708d2844486985d92fee56d8501c8
-docs/tool-selection.md 110c7cfea55addd3232aef9f882b5d270e765e30c1b3568692aa911585128407
-docs/tool-source-audit.md c31dcaafce85be583b7c8100ca8322040cf6e31ed461115ba6f0c2dbcb1e40c2
+docs/roadmap.md 6d208729e6a22680297bb08986a1d58b2bda8eba46f7fd194c2eb93709b772c1
+docs/security-model.md cfdff1cb80cfe69429f6c9a985cdde8e81ba262e8026340c837a814d459eec96
+docs/tool-selection.md b7211241c1efe20ca042716f6fb99a516b0b18e09cbd46781bfda9231c5eec5b
+docs/tool-source-audit.md 7cd2dce107fab8d3ec28963e0fc4d3bbe2baa2fc3f1e93a164b1af4d7d04c8a0
 scripts/gen-manifest.sh 40dd56d58e66e3f01f7ce795251880fb7bc24a609c280eadea05cf5dbad129ae
 __MANIFEST_END__
 __VPSDAZI_MANIFEST_EOF__

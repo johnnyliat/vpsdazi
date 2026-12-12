@@ -580,9 +580,45 @@ tool_run_pkg_tool() {
       ;;
     rsync)
       if [ "$#" -eq 0 ]; then
-        echo "rsync 需要源和目标参数，例如：vpsdazi run rsync -av /源目录/ user@主机:/目标目录/"
-        echo "先加 -n 预览（只看不动）确认没问题，再去掉 -n 真跑。含 --delete 的命令会同步删除目标多余文件，务必先预览。"
-        return 2
+        # 数字交互向导：默认先预览、不删除目标文件
+        if ! tool_is_tty; then
+          echo "rsync 需要源和目标参数，例如：vpsdazi run rsync -av /源目录/ user@主机:/目标目录/"
+          return 2
+        fi
+        echo "文件同步与迁移 · rsync（默认先预览，不删除目标文件）"
+        echo "  1 本机目录备份（预览后确认同步）"
+        echo "  2 预览同步差异（只看不动）"
+        echo "  0 返回"
+        local rchoice rsrc rdst
+        printf '请选择 [0-2]：'
+        IFS= read -r rchoice || return 2
+        case "$rchoice" in
+          1|2) ;;
+          *) echo "已返回，没有运行 rsync。"; return 2 ;;
+        esac
+        printf '源目录（例如 /srv/data/）：'
+        IFS= read -r rsrc || return 2
+        printf '目标目录（例如 /backup/data/ 或 user@主机:/backup/data/）：'
+        IFS= read -r rdst || return 2
+        case "$rsrc" in ''|-*) echo "源目录不合法：$rsrc" >&2; return 2 ;; esac
+        case "$rdst" in ''|-*) echo "目标目录不合法：$rdst" >&2; return 2 ;; esac
+        echo "先预览差异（rsync -av -n，只看不动）："
+        if ! rsync -av -n "$rsrc" "$rdst"; then
+          echo "预览失败，没有同步。" >&2; return 1
+        fi
+        if [ "$rchoice" = "2" ]; then
+          echo "预览完成，没有改动任何文件。"
+          tool_history run "rsync preview exit=0"
+          return 0
+        fi
+        tool_require_fn confirm_yes "rsync 同步" || return 1
+        if ! confirm_yes "预览如上，确认同步吗？（不删除目标多余文件）"; then
+          echo "已取消，没有同步。"; return 2
+        fi
+        rsync -av "$rsrc" "$rdst"
+        local rrc=$?
+        tool_history run "rsync wizard exit=$rrc"
+        return "$rrc"
       fi
       local arg
       for arg in "$@"; do
@@ -590,7 +626,7 @@ tool_run_pkg_tool() {
           -e|-[!-]*e*|--rsh|--rsh=*|-e*|--rsync-path|--rsync-path=*|--daemon|--config|--config=*|--password-file|--password-file=*|--write-batch|--write-batch=*|--only-write-batch|--only-write-batch=*|--read-batch|--read-batch=*|--filter|--filter=*|--exclude-from|--exclude-from=*|--files-from|--files-from=*)
             echo "拒绝：rsync 参数 $arg 可执行任意命令或改配置（-e/--rsh 等），搭子不透传。要用请自己在终端直接跑 rsync 并自担风险。" >&2
             return 2 ;;
-          --delete|--delete-*)
+          --delete|--delete-*|--remove-source-files|--remove-sent-files|--del|--force|--ignore-existing|--existing|--inplace|--append|--append-verify|--partial-dir|--partial-dir=*|--temp-dir|--temp-dir=*|--backup-dir|--backup-dir=*|--link-dest|--link-dest=*|--copy-dest|--copy-dest=*|--compare-dest|--compare-dest=*|--chmod|--chmod=*|--chown|--chown=*|--usermap|--usermap=*|--groupmap|--groupmap=*)
             tool_require_fn confirm_danger "rsync 删除同步" || return 1
             if ! confirm_danger "参数里有 $arg：目标端多余文件会被删除。确认已经用 -n 预览过并继续吗？"; then
               echo "已取消，没有运行 rsync。"
@@ -921,17 +957,27 @@ tool_xui_backup_internal() {
   mkdir -p "$dest_dir/etc-x-ui" || { echo "建备份目录失败：$dest_dir" >&2; return 1; }
   chmod 700 "$dest_dir" 2>/dev/null || true
   local copied=0 f base rel
-  # 数据库：优先 sqlite3 在线备份，失败退回复制并明说
-  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v sqlite3 >/dev/null 2>&1; then
-    if sqlite3 "$db" ".backup '$dest_dir/etc-x-ui/x-ui.db'" 2>/dev/null \
-       && [ -s "$dest_dir/etc-x-ui/x-ui.db" ]; then
-      echo "数据库已用 sqlite3 在线备份。"
-    else
-      echo "sqlite3 在线备份失败，退回直接复制（面板运行中可能不一致）。" >&2
-      cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { echo "数据库复制失败。" >&2; return 1; }
-    fi
-  else
+  # 数据库一致性：sqlite3 在线备份；失败绝不复制运行中库冒充备份。
+  # 无 sqlite3 时仅当服务已停止才复制；测试模式用复制（隔离假数据）。
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
     cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { echo "数据库复制失败。" >&2; return 1; }
+  elif command -v sqlite3 >/dev/null 2>&1; then
+    if sqlite3 "$db" ".backup '$dest_dir/etc-x-ui/x-ui.db'" 2>/dev/null \
+       && [ -s "$dest_dir/etc-x-ui/x-ui.db" ] \
+       && [ "$(sqlite3 "$dest_dir/etc-x-ui/x-ui.db" 'PRAGMA integrity_check;' 2>/dev/null | head -n 1)" = "ok" ]; then
+      echo "数据库已用 sqlite3 在线备份并通过完整性检查。"
+    else
+      echo "sqlite3 在线备份或完整性检查失败，已中止备份，不复制运行中的数据库冒充一致备份。" >&2
+      rm -rf "$dest_dir"
+      return 1
+    fi
+  elif [ "$(tool_xui_service_state)" != "active" ]; then
+    cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { echo "数据库复制失败。" >&2; return 1; }
+    echo "无 sqlite3 且服务未运行，已复制数据库；内部完整性无法确认，恢复前需装 sqlite3 验证。"
+  else
+    echo "没有 sqlite3 且面板运行中，无法做一致性备份，已中止。先装 sqlite3，或停服后再备份。" >&2
+    rm -rf "$dest_dir"
+    return 1
   fi
   copied=$((copied + 1))
   if [ -f "$cfg" ]; then
@@ -1056,10 +1102,28 @@ tool_xui_verify_backup() {
       ok=0
     fi
   elif [ -s "$db" ]; then
-    echo "  本机没有 sqlite3，数据库内部完整性无法确认。"
+    echo "  本机没有 sqlite3，数据库内部完整性无法确认，不标校验成功。" >&2
+    ok=0
   fi
-  echo "  版本兼容提示：本机当前版本 $(tool_xui_version)；备份版本见上。"
-  echo "  跨大版本恢复可能因数据库结构变化失败，搭子无法保证兼容；未验证通过前不要标可直接恢复。"
+  local bak_ver cur_ver
+  bak_ver=$(sed -n 's/^xui_version=//p' "$dir/backup-info.txt" 2>/dev/null | head -n 1)
+  cur_ver=$(tool_xui_version)
+  echo "  版本兼容：备份版本 ${bak_ver:-无法确认}，本机版本 $cur_ver。"
+  case "$bak_ver" in ''|unknown|无法确认)
+    echo "  备份版本无法确认，版本兼容无法验证，不标可直接恢复。" >&2; ok=0 ;;
+  esac
+  case "$cur_ver" in ''|unknown|无法确认)
+    echo "  本机版本无法确认，版本兼容无法验证，不标可直接恢复。" >&2; ok=0 ;;
+  esac
+  if [ -n "$bak_ver" ] && [ -n "$cur_ver" ]; then
+    local bak_mm cur_mm
+    bak_mm=$(printf '%s' "$bak_ver" | sed 's/^v//' | cut -d. -f1,2)
+    cur_mm=$(printf '%s' "$cur_ver" | sed 's/^v//' | cut -d. -f1,2)
+    if [ "$bak_mm" != "$cur_mm" ]; then
+      echo "  版本不兼容：备份 $bak_ver 与本机 $cur_ver 主次版本不同，拒绝标可直接恢复；先装回备份版本再恢复。" >&2
+      ok=0
+    fi
+  fi
   [ "$ok" -eq 1 ]
 }
 
@@ -1134,7 +1198,15 @@ tool_xui_restore_dir() {
   cfg_dst=$(tool_sysroot_path /usr/local/x-ui/bin/config.json)
   etc_dst=$(tool_sysroot_path /etc/x-ui)
   if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl stop x-ui || echo "警告：停服失败，继续恢复可能拿到不一致状态。" >&2
+    if ! systemctl stop x-ui; then
+      echo "停服失败，已中止恢复，现有 3x-ui 未动（现状备份在 $pre_restore）。" >&2
+      tool_history run "xui restore stop-failed"
+      return 1
+    fi
+    if [ "$(systemctl is-active x-ui 2>/dev/null)" = "active" ]; then
+      echo "服务仍在运行，已中止恢复，现有 3x-ui 未动。" >&2
+      return 1
+    fi
   fi
   mkdir -p "$etc_dst" "$(dirname "$db_dst")" || { echo "建目标目录失败，恢复中止。" >&2; return 1; }
   local restore_ok=1
@@ -1155,6 +1227,15 @@ tool_xui_restore_dir() {
     systemctl start x-ui || restore_ok=0
     sleep 2
     [ "$(systemctl is-active x-ui 2>/dev/null)" = "active" ] || restore_ok=0
+    # 面板与节点验收：服务 active 不够，还要有监听端口
+    if [ "$restore_ok" -eq 1 ]; then
+      local listen_lines
+      listen_lines=$(tool_xui_listener_lines)
+      case "$listen_lines" in
+        ''|*无法确认*|*没有*) echo "验收未通过：服务在运行但没核对到面板/业务监听。" >&2; restore_ok=0 ;;
+        *) echo "验收：服务 active 且有监听：$listen_lines" ;;
+      esac
+    fi
   fi
   if [ "$restore_ok" -ne 1 ]; then
     echo "恢复后验证未通过，尝试退回现状备份 $pre_restore ……" >&2
@@ -1162,11 +1243,20 @@ tool_xui_restore_dir() {
       if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
         systemctl stop x-ui || true
       fi
+      # 完整回退：数据库+配置+证书一起退回现状备份
       cp "$pre_restore/etc-x-ui/x-ui.db" "$db_dst" || true
+      if [ -f "$pre_restore/usr-local-x-ui-bin/config.json" ]; then
+        mkdir -p "$(dirname "$cfg_dst")"
+        cp "$pre_restore/usr-local-x-ui-bin/config.json" "$cfg_dst" || true
+      fi
+      for f in "$pre_restore"/etc-x-ui/*.pem "$pre_restore"/etc-x-ui/*.crt "$pre_restore"/etc-x-ui/*.key "$pre_restore"/etc-x-ui/*.cer; do
+        [ -f "$f" ] || continue
+        cp "$f" "$etc_dst/$(basename "$f")" || true
+      done
       if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
         systemctl start x-ui || true
       fi
-      echo "已尝试退回现状数据库，服务状态：$(tool_xui_service_state)。请登录面板核对。" >&2
+      echo "已退回现状备份（数据库+配置+证书），服务状态：$(tool_xui_service_state)。请登录面板核对。" >&2
     else
       echo "现状备份里没有数据库可退回，请手动处理，现状备份在 $pre_restore。" >&2
     fi
@@ -1313,7 +1403,7 @@ tool_run_binary() {
   local tmpdir file actual rc target=""
   tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || return 1
   file="$tmpdir/pkg"
-  if ! curl -fsSL "$url" -o "$file"; then echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; tool_history run "$id download-failed"; return 1; fi
+  if ! curl -fsSL --connect-timeout 15 --max-time 300 "$url" -o "$file"; then echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; tool_history run "$id download-failed"; return 1; fi
   actual=$(tool_sha256_of "$file")
   if [ "$actual" != "$sha" ]; then echo "校验不符，已中止，未执行。期望 $sha，实际 ${actual:-无法计算}。" >&2; rm -rf "$tmpdir"; tool_history run "$id sha256-mismatch"; return 1; fi
   echo "校验通过。"
@@ -1435,7 +1525,7 @@ tool_run_external() {
   tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || {
     echo "无法创建临时目录，未执行。" >&2; return 1; }
   script="$tmpdir/$path"
-  if ! curl -fsSL "$url" -o "$script"; then
+  if ! curl -fsSL --connect-timeout 15 --max-time 120 "$url" -o "$script"; then
     echo "下载失败：$url，未执行任何第三方代码。" >&2
     rm -rf "$tmpdir"
     tool_history run "$id download-failed"
@@ -1632,6 +1722,21 @@ tool_result_summary() {
 }
 
 tool_run() {
+  case "${1:-}" in
+    overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6|ipquality|nexttrace)
+      _tool_run_inner "$@" ;;
+    *)
+      if declare -F state_mutation_lock >/dev/null 2>&1; then
+        state_mutation_lock || return 1
+        _tool_run_inner "$@"
+        local _rc=$?
+        state_mutation_unlock
+        return $_rc
+      fi
+      _tool_run_inner "$@" ;;
+  esac
+}
+_tool_run_inner() {
   tool_run_dispatch "$@"
   local rc=$?
   # 只对真正执行过（成功/失败）的可执行工具做总结；拒绝/取消（2）不总结
