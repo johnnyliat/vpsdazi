@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 1.1.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 1.2.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 常用VPS工具箱五工具锁定版本可执行，其余说明卡；VPS故障排查；操作记录与恢复。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
 
-VPSDAZI_VERSION="1.1.0"
+VPSDAZI_VERSION="1.2.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -161,26 +161,26 @@ menu_toolbox_pick() {
 }
 
 menu_toolbox_home() {
-  echo "== 常用VPS工具箱 =="
+  ui_title "常用VPS工具箱"
   echo "输入数字选择。先看说明卡，再决定用不用；真正执行前会说明影响并请你确认。"
   echo ""
-  echo "-- 我的常用（固定顺序）--"
-  echo "  1 安装/管理 3x-ui（xui）"
-  echo "  2 查 IP 信誉（ipquality）"
-  echo "  3 测三网线路（tcpquality）"
-  echo "  4 综合测评（nodequality，入口锁定、二次下载未完整审核）"
-  echo "  5 进阶调优（tcpfit，改网络参数，慎用）"
+  ui_section "我的常用（固定顺序）"
+  ui_menu_item 1 "安装/管理 3x-ui（xui）"
+  ui_menu_item 2 "查 IP 信誉（ipquality）"
+  ui_menu_item 3 "测三网线路（tcpquality）"
+  ui_menu_item 4 "综合测评（nodequality，入口锁定、二次下载未完整审核）"
+  ui_menu_item 5 "进阶调优（tcpfit，改网络参数，慎用）"
   echo ""
-  echo "-- 按用途找 --"
+  ui_section "按用途找"
   local cat
   for cat in $(ui_categories_sorted); do
-    echo "  $((10 + 10#$cat)) $(ui_category_name "$cat")"
+    ui_menu_item $((10 + 10#$cat)) "$(ui_category_name "$cat")" "$(ui_category_short "$cat")"
   done
   echo ""
   echo "  20 候选库（计划接入，只看说明）  21 高风险专区（隔离，只看说明）"
   echo "  22 搜索工具                      23 我的收藏    24 最近使用"
   echo ""
-  echo "-- 任务向导（逐步确认、可跳过）--"
+  ui_section "任务向导（逐步确认、可跳过）"
   echo "  25 新机验收    26 网络排查    27 3x-ui 安装后检查"
   echo "  0 返回"
   echo "也可直接输入工具ID看说明卡，run <ID> 运行工具。"
@@ -227,7 +227,7 @@ menu_toolbox() {
 }
 
 menu_diagnose() {
-  echo "== VPS故障排查 =="
+  ui_title "VPS故障排查"
   echo "不知道问题在哪，从症状进。只读检查，先定位再动手。"
   echo "  1 机器变慢    2 硬盘空间不足  3 面板打不开  4 线路变慢"
   echo "  5 SSH登不上   6 IPv6不通      7 重启后服务没起来  8 经常OOM"
@@ -249,10 +249,11 @@ menu_diagnose() {
 menu_main() {
   # 菜单本身不改系统；选 1 进入一条龙后，执行前会整体确认、危险项单独确认。
   # 管道输入也能导航只读部分；真正执行需要交互终端，执行引擎会把关。
+  ui_clear
   ui_home
   local input
   while true; do
-    printf "请选择 [0-4，h 看详细说明]："
+    printf "请选择 [0-4，h 详细说明，r 重新检查]："
     if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
       1) run_oneclick ;;
@@ -260,6 +261,7 @@ menu_main() {
       3) menu_diagnose ;;
       4) ui_history_menu ;;
       h|H) ui_home_detail ;;
+      r|R) VPSDAZI_HOME_RECHECK=1 ;;
       0) echo "再见。"; return 0 ;;
       "") echo "输入数字选择：1 新机初始化，2 工具箱，3 故障排查，4 操作记录，0 退出。" ;;
       *) echo "没看懂「$input」。输入 1-4 选择，0 退出。" ;;

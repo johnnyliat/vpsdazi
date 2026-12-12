@@ -127,7 +127,7 @@ tool_write_gate() {
 # 风险项（资源偏紧或无法确认/已有业务/高流量）单独危险确认；只读工具只提示不拦。
 tool_cap_table() {
   case "$1" in
-    overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local)
+    overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6)
       echo "no|any|0|0|none|none|只读检查，不改系统，无需恢复" ;;
     htop|ncdu|vnstat)
       echo "install|any|64|0|none|none|只读查看；缺包安装后可用 apt 卸载该包" ;;
@@ -159,6 +159,14 @@ tool_cap_table() {
       echo "yes|x86_64,aarch64|512|2|very-high|running|临时系统挂载测试，退出清理；报告上传后不可撤回，入口脚本锁定但二次下载动态依赖未完整审核" ;;
     tcpfit)
       echo "yes|x86_64,aarch64|256|0|high|business+running|改网络参数前脚本留记录，可用其菜单 rollback 回滚；业务高峰别调" ;;
+    netquality)
+      echo "yes|x86_64,aarch64|256|1|high|running|受限低数据隐私模式不改系统；二次数据浮动、计数关不掉，全量测速不开放" ;;
+    hardwarequality)
+      echo "yes|x86_64,aarch64|256|1|low|running|快速隐私模式不跑基准不改系统；标准/深度模式不开放" ;;
+    nexttrace)
+      echo "no|x86_64,aarch64|64|0|low|none|只探测路径不改系统；路径IP发给官方API标注，Ctrl-C停" ;;
+    speedtest)
+      echo "no|x86_64,aarch64|128|0|high|running|测速耗流量、结果上传Ookla；不改系统配置" ;;
     *) echo "no|any|0|0|none|none|无法确认" ;;
   esac
 }
@@ -280,9 +288,10 @@ EOF
         blockers="${blockers}已有同类进程在跑（$id），并发跑会互相干扰结果或抢资源，等它结束；"
       fi ;;
   esac
-  if [ "$id" = "nodequality" ]; then
-    warnings="${warnings}审核范围降级：入口脚本锁定，但二次下载动态依赖未完整审核，不称完整审核；"
-  fi
+  case "$id" in
+    nodequality|netquality|hardwarequality)
+      warnings="${warnings}审核范围降级：入口脚本锁定，但二次下载动态依赖未完整审核，不称完整审核；" ;;
+  esac
   echo "运行前检查（$id）：架构 $arch（支持 $archs）｜权限需求 $root_req（当前 uid=$uid）｜可用内存 ${mem_avail:-无法确认}MB（下限 ${min_mem}MB）｜可用磁盘 ${disk_free:-无法确认}GB（下限 ${min_disk}GB）｜流量风险 $traffic"
   echo "恢复路径：$recovery"
   if [ -n "$blockers" ]; then
@@ -297,7 +306,7 @@ EOF
     echo "运行前风险提示（$id）：$warnings"
     # 只读/管理中心只提示不拦；下游已有危险确认的（xui 安装、tcpfit、tcpquality 测速）不重复确认
     case "$id" in
-      overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|xui|tcpfit)
+      overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6|xui|tcpfit)
         return 0 ;;
     esac
     if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then return 0; fi
@@ -448,6 +457,29 @@ tool_readonly_dns_cert() {
   echo "说明：这里只能看，不能替你改域名商的解析设置。"
 }
 
+tool_readonly_nat_ipv6() {
+  tool_detect_refresh
+  echo "== NAT 与 IPv6 诊断（只读，不改网络）=="
+  echo "NAT 证据状态：${D_NAT_STATE:-unknown}（none=本机未见 NAT 规则证据，present=见 NAT 规则，unknown=无法确认）"
+  echo "IPv6：${D_IPV6:-unknown}　全局地址：${D_IPV6_GLOBAL:-unknown}　默认路由：${D_IPV6_ROUTE:-unknown}"
+  echo "虚拟化：${D_VIRT:-unknown}　防火墙：${D_FW:-unknown}　Docker 发布：${D_DOCKER_PUBLISHED:-unknown}"
+  case "${D_NAT_STATE:-unknown}" in
+    present) echo "判断：本机存在 NAT 规则，端口转发/映射可能影响入站；外部映射端口本机看不到，改 SSH/防火墙前先确认服务商映射。" ;;
+    none) echo "判断：本机未见 NAT 规则证据，但服务商侧端口映射（如 NAT 小鸡）在本机不可见，不能据此断定公网直达。" ;;
+    *) echo "判断：NAT 状态无法确认，不自动改 SSH 端口/防火墙默认策略，先确认服务商是独立 IP 还是端口映射。" ;;
+  esac
+  if [ "${D_IPV6_GLOBAL:-unknown}" = "yes" ] && [ "${D_IPV6_ROUTE:-unknown}" = "no" ]; then
+    echo "IPv6 提示：有全局地址没默认路由，出网大概率不通，先查网关/路由配置。"
+  elif [ "${D_IPV6_GLOBAL:-unknown}" = "no" ]; then
+    echo "IPv6 提示：没有全局地址，可能是服务商没分配或系统没启用，本机定不了是哪种。"
+  elif [ "${D_IPV6_GLOBAL:-unknown}" = "yes" ] && [ "${D_IPV6_ROUTE:-unknown}" = "yes" ]; then
+    echo "IPv6 提示：地址与默认路由都在，本机段齐了；不通再查防火墙、DNS 与外部路径。"
+  else
+    echo "IPv6 提示：地址/路由状态无法确认，先拿到确切状态再判断。"
+  fi
+  echo "说明：只读诊断不改配置；云安全组与服务商映射外部不可见，明确标无法确认不猜。"
+}
+
 tool_backup_list() {
   local dir=""
   if declare -F state_dir >/dev/null 2>&1; then
@@ -596,7 +628,7 @@ tool_lock_field() {
     ipquality:sha256) echo "7e2004d84d42d154da92ddcf24fc0408eea18992d38e5e17aeec528d11f46363" ;;
     ipquality:args) echo "-p" ;;
     ipquality:env) echo "" ;;
-    ipquality:impact) echo "联网把本机 IP 发给外部数据源查询信誉；-p 隐私模式不生成在线报告链接；缺依赖（jq/curl/bc 等）时脚本会询问是否安装；少量流量，不改系统配置" ;;
+    ipquality:impact) echo "只测本机出口IP（Check.Place菜单的-I是菜单选择符，不是ip.sh参数）；-p隐私模式不生成在线报告链接，计数与第三方IP库查询关不掉；缺依赖（jq/curl/bc 等）时脚本会询问是否安装；少量流量，不改系统配置" ;;
 
     tcpquality:repo) echo "ibsgss/TcpQuality" ;;
     tcpquality:commit) echo "fb421a605f3e9490c49bffdf7048486c88452625" ;;
@@ -1266,6 +1298,54 @@ tool_xui_center() {
   done
 }
 
+
+# 锁定二进制适配器：NextTrace v1.7.7 / Ookla Speedtest 1.2.0。
+# 不用官方一键安装器（浮动latest/改apt源），直下锁定资产+SHA256校验失败即停。
+tool_run_binary() {
+  local id="$1"; shift
+  if [ "$#" -gt 0 ]; then echo "$id 不接受额外参数：$*。" >&2; return 2; fi
+  if ! tool_is_tty; then echo "$id 需要交互确认；当前不是交互终端，已拒绝。" >&2; return 2; fi
+  local arch url sha name impact
+  arch=$(uname -m 2>/dev/null || echo unknown)
+  case "$id:$arch" in
+    nexttrace:x86_64) url="https://github.com/nxtrace/NTrace-core/releases/download/v1.7.7/nexttrace_linux_amd64"; sha="69d65ad1dfbbf25e7b59247e2c36bbc522b4f38080fe7813269d57acb72b897e" ;;
+    nexttrace:aarch64) url="https://github.com/nxtrace/NTrace-core/releases/download/v1.7.7/nexttrace_linux_arm64"; sha="24779f3c79a6d87b46c9b8b8dff5ffb5f6a781404f706f6c7385fa2bb8d50c8f" ;;
+    speedtest:x86_64) url="https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz"; sha="5690596c54ff9bed63fa3732f818a05dbc2db19ad36ed68f21ca5f64d5cfeeb7" ;;
+    speedtest:aarch64) url="https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-aarch64.tgz"; sha="3953d231da3783e2bf8904b6dd72767c5c6e533e163d3742fd0437affa431bd3" ;;
+    *) echo "$id 不支持架构 $arch，未执行。" >&2; return 2 ;;
+  esac
+  if [ "$id" = "nexttrace" ]; then
+    name="NextTrace v1.7.7"; impact="探测到目标的路径；每跳IP会发给NextTrace官方API标注地理/线路；ICMP模式可能需要root，普通用户先用默认模式"
+  else
+    name="Ookla Speedtest 1.2.0"; impact="官方测速耗流量（宽带大时可达GB级），结果上传Ookla并生成链接；将以 --accept-license --accept-gdpr 运行"
+  fi
+  echo "== 运行已审核工具：$id（$name，锁定资产+SHA256）=="
+  echo "下载：$url"
+  echo "影响：$impact"
+  tool_require_fn confirm_danger "运行 $id" || return 1
+  if ! confirm_danger "确认运行 $id 吗？这是危险确认，输入 y 才继续。"; then echo "已取消，没有下载也没有运行。"; return 2; fi
+  command -v curl >/dev/null 2>&1 || { echo "没有 curl，未执行。" >&2; return 1; }
+  local tmpdir file actual rc target=""
+  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || return 1
+  file="$tmpdir/pkg"
+  if ! curl -fsSL "$url" -o "$file"; then echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; tool_history run "$id download-failed"; return 1; fi
+  actual=$(tool_sha256_of "$file")
+  if [ "$actual" != "$sha" ]; then echo "校验不符，已中止，未执行。期望 $sha，实际 ${actual:-无法计算}。" >&2; rm -rf "$tmpdir"; tool_history run "$id sha256-mismatch"; return 1; fi
+  echo "校验通过。"
+  if [ "$id" = "nexttrace" ]; then
+    chmod +x "$file"
+    printf '输入要追踪的目标域名或IP（回车取消）：'
+    IFS= read -r target || target=""
+    case "$target" in ''|*[[:space:]]*|-*) echo "目标为空或不合法，已取消。" >&2; rm -rf "$tmpdir"; return 2 ;; esac
+    "$file" "$target"; rc=$?
+  else
+    if ! mkdir -p "$tmpdir/x" || ! tar -xzf "$file" -C "$tmpdir/x" speedtest 2>/dev/null; then echo "解包失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; fi
+    chmod +x "$tmpdir/x/speedtest"
+    "$tmpdir/x/speedtest" --accept-license --accept-gdpr; rc=$?
+  fi
+  rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; return "$rc"
+}
+
 # 外部适配器通用流程：说明 -> 确认 -> 下载 -> 校验 -> 运行 -> 清理 -> 记录
 tool_run_external() {
   local id="$1"; shift
@@ -1289,7 +1369,7 @@ tool_run_external() {
   # tcpquality 测速模式：单独危险确认，默认仅查线路
   local danger=0
   case "$id" in
-    xui|tcpfit) danger=1 ;;
+    xui|tcpfit|netquality|hardwarequality) danger=1 ;;
   esac
   if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then
     args_str="--no-rank-upload --speedtest"
@@ -1301,12 +1381,19 @@ tool_run_external() {
     return 2
   fi
 
-  local url="https://raw.githubusercontent.com/$repo/$commit/$path"
-  if [ "$id" = "nodequality" ]; then
-    echo "== 运行工具：$id（入口脚本锁定，但二次下载动态依赖未完整审核）=="
-  else
-    echo "== 运行已审核工具：$id =="
+  if [ "$id" = "tcpfit" ]; then
+    # 配置所有权协调：搭子管的 BBR/Swap 配置存在时先告知可能被接管
+    if [ -e "$(tool_sysroot_path /etc/sysctl.d/99-vpsdazi-bbr.conf)" ]; then
+      echo "注意：检测到搭子管理的 BBR 配置（/etc/sysctl.d/99-vpsdazi-bbr.conf）。tcpfit 调优可能接管 BBR/TCP 参数与 Swap，之后以 tcpfit 自身快照/回滚为准，搭子不再自动覆盖这些参数。"
+    fi
+    if [ "${D_TCPFIT:-no}" = "yes" ]; then
+      echo "检测到 tcpfit 已有痕迹：优先用它自身的状态查看、快照与 rollback，不要和搭子的 BBR/Swap 步骤叠加管理同一批参数。"
+    fi
   fi
+  local url="https://raw.githubusercontent.com/$repo/$commit/$path"
+  case "$id" in nodequality|netquality|hardwarequality)
+    echo "== 运行工具：$id（入口脚本锁定，但二次下载动态依赖未完整审核）==" ;; *)
+    echo "== 运行已审核工具：$id ==" ;; esac
   echo "来源：https://github.com/$repo"
   echo "锁定版本：commit $commit"
   echo "脚本：$path（sha256 $sha）"
@@ -1593,7 +1680,10 @@ EOF
         tool_xui_center "$@"
         return $?
       fi
-      tool_run_external "$id" "$@"
+      case "$id" in
+        nexttrace|speedtest) tool_run_binary "$id" "$@" ;;
+        *) tool_run_external "$id" "$@" ;;
+      esac
       return $?
       ;;
     enabled)
@@ -1634,6 +1724,7 @@ EOF
         apt-diagnose) tool_readonly_apt_diagnose; return $? ;;
         dns-cert) tool_readonly_dns_cert "${1:-}"; return $? ;;
         backup-local) tool_backup_list; return $? ;;
+        nat-ipv6) tool_readonly_nat_ipv6; return $? ;;
         htop|ncdu|mtr|iperf3|rsync|vnstat)
           tool_run_pkg_tool "$id" "$@"; return $? ;;
         *)

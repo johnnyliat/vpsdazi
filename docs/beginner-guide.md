@@ -1,6 +1,6 @@
 # 新手指南
 
-目标：小白跟着走，就能把机器配到老手认可的状态，还能看懂结果。1.1.0 正式版，一行安装：
+目标：小白跟着走，就能把机器配到老手认可的状态，还能看懂结果。1.2.0 正式版，一行安装：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)

@@ -667,6 +667,12 @@ step_swap() {
   mem=$(_d D_MEM_MB unknown)
   swap_mb=$(_d D_SWAP_MB 0)
   oom=$(_d D_OOM_COUNT unknown)
+  if [ "$(_d D_TCPFIT no)" = "yes" ]; then
+    _EXEC_STEP_STATE="blocked"
+    echo "检测到 tcpfit 痕迹：Swap 可能由 tcpfit 管理，搭子不自动接管、不重复创建。用 tcpfit 自身状态/快照/回滚管理。"
+    history_append "swap" "blocked" "tcpfit 所有权，不接管 Swap" || true
+    return 2
+  fi
   if _exec_is_container; then
     echo "这是容器环境（$(_d D_VIRT)），Swap 由宿主机管理，里面改不了，这一步跳过。"
     return 2
@@ -911,6 +917,12 @@ compression-algorithm = zstd
 # 不判失败；不承诺改善跨境延迟或速度。失败删配置并恢复原值。
 step_bbr() {
   local path content backup old_cc old_qdisc current
+  if [ "$(_d D_TCPFIT no)" = "yes" ]; then
+    _EXEC_STEP_STATE="blocked"
+    echo "检测到 tcpfit 痕迹：BBR/TCP 参数可能由 tcpfit 管理，搭子不自动接管覆盖。用 tcpfit 自身快照/回滚，搭子只记录验收。"
+    history_append "bbr" "blocked" "tcpfit 所有权，不接管 BBR" || true
+    return 2
+  fi
   if [ "$(_d D_BBR unknown)" = "bbr" ]; then
     _EXEC_STEP_STATE="already_ok"
     echo "已启用 BBR，保持现状。"
@@ -1979,12 +1991,12 @@ _exec_print_plan() {
       danger_titles="${danger_titles:+$danger_titles、}${_EXEC_PLAN_TITLES[$i]}"
     fi
   done
-  echo "---- 一条龙五步 ----"
-  echo "第 1 步 检查：${D_OS_PRETTY:-未知系统}，保护模式 $(_d D_PROTECT_MODE no)，SSH 端口 $(_d D_SSH_PORTS)（置信度 $(_d D_SSH_PORTS_CONFIDENCE)），防火墙 $(_d D_FW)"
-  echo "第 2 步 方案：下面三张清单就是这次的执行计划，执行只按它走，不临时加项。"
-  echo "第 3 步 基础：${normal_titles:-（无）}"
-  echo "第 4 步 调优与安全：${danger_titles:-（无）}（危险项逐个确认，默认不做）"
-  echo "第 5 步 验收：重新检测一遍，给交接单（改了什么、备份在哪、怎么退）。"
+  if declare -F ui_section >/dev/null 2>&1; then ui_section "一条龙五步（真实状态，无假百分比；原始输出见操作记录）"; else echo "---- 一条龙五步 ----"; fi
+  echo "进度 [1/5] 检查：${D_OS_PRETTY:-未知系统}，保护模式 $(_d D_PROTECT_MODE no)，SSH 端口 $(_d D_SSH_PORTS)（置信度 $(_d D_SSH_PORTS_CONFIDENCE)），防火墙 $(_d D_FW)"
+  echo "进度 [2/5] 方案：下面三张清单就是这次的执行计划，执行只按它走，不临时加项。"
+  echo "进度 [3/5] 基础：${normal_titles:-（无）}"
+  echo "进度 [4/5] 调优与安全：${danger_titles:-（无）}（危险项逐个确认，默认不做）"
+  echo "进度 [5/5] 验收：重新检测一遍，给交接单（改了什么、备份在哪、怎么退）。"
   echo ""
   echo "【将执行】"
   _exec_plan_list "apply"

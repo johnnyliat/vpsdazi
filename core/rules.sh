@@ -432,7 +432,9 @@ plan_actions() {
   case "${D_VIRT:-unknown}" in
     lxc|docker|openvz|podman|container*|systemd-nspawn) is_container=yes ;;
   esac
-  if [ "$is_container" = "yes" ]; then
+  if [ "${D_TCPFIT:-no}" = "yes" ]; then
+    echo "blocked|swap|内存兜底（Swap/ZRAM）|检测到 tcpfit 已安装/调优痕迹：Swap 可能由 tcpfit 管理，搭子不自动接管、不重复创建；用 tcpfit 自身状态/快照/回滚管理，搭子只记录验收"
+  elif [ "$is_container" = "yes" ]; then
     echo "blocked|swap|内存兜底（Swap/ZRAM）|容器环境由宿主机管理，本机改不了（不适用，不算失败）"
   elif [ "${D_ZRAM:-unknown}" = "yes" ]; then
     echo "keep|swap|内存兜底（Swap/ZRAM）|已启用 ZRAM，保留现状，不叠加第二种机制"
@@ -469,7 +471,9 @@ plan_actions() {
 
   # BBR：纯正向调优默认直接开（apply，随普通项整体确认，不单独提示）；
   # 内核不支持/容器不适用不判失败；不承诺改善跨境
-  if [ "${D_BBR:-unknown}" = "bbr" ]; then
+  if [ "${D_TCPFIT:-no}" = "yes" ]; then
+    echo "blocked|bbr|BBR|检测到 tcpfit 已安装/调优痕迹：BBR/TCP 参数可能由 tcpfit 管理，搭子不自动接管覆盖；用 tcpfit 自身快照/回滚，搭子只记录验收"
+  elif [ "${D_BBR:-unknown}" = "bbr" ]; then
     echo "keep|bbr|BBR|已启用 BBR，保持现状"
   elif [ "$is_container" = "yes" ]; then
     echo "blocked|bbr|BBR|容器里拥塞控制由宿主机决定，本机改不了（不适用，不判失败）"

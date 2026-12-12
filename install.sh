@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VPS 搭子 vpsdazi 1.1.0 一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 1.2.0 一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：小白不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -17,13 +17,13 @@
 #     传输篡改和内容与发布版本不一致。
 #   - 这不能防仓库账号本身被盗：如果攻击者能改仓库，也能改 install.sh 里
 #     的 commit 号和 MANIFEST。真正的签名验证（如 minisign/GPG）是后续项，
-#     1.1.0 尚未提供，不要把校验和当成签名。
+#     1.2.0 尚未提供，不要把校验和当成签名。
 #   - install.sh 自身不在 MANIFEST 内（避免自引用：填入清单会改变自身哈希）。
 #     它的可信度来自用户获取它的那条通道（HTTPS 到 GitHub 官方域名）。
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="1.1.0"
+VPSDAZI_RELEASE_VERSION="1.2.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
 VPSDAZI_PIN_COMMIT="2c211b5319994bf2cee1d749d5a05091fcd5d5d8"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
@@ -280,10 +280,9 @@ OLD_PREVIOUS_REL=$(normalize_version_target "$prev_raw") || OLD_PREVIOUS_REL=""
 fi
 
 if [ "$OLD_LABEL" = "未安装" ]; then
-echo "VPS 搭子 · 首次安装（只装搭子本身，不改你的服务器配置）"
-echo "装完以后日常敲 vpsdazi 打开菜单，不用再敲这一行；更新时敲 vpsdazi update。"
+echo "VPS 搭子 · 首次安装（日常敲 vpsdazi 打开菜单，不用再敲这一行）"
 else
-echo "VPS 搭子 · 更新安装（只更新搭子本身，不改你的服务器配置；日常打开只敲 vpsdazi）"
+echo "VPS 搭子 · 更新安装（只更新搭子本身，不改服务器配置）"
 fi
 echo "版本：$OLD_LABEL → vpsdazi $VPSDAZI_RELEASE_VERSION"
 
@@ -301,7 +300,7 @@ if [ -n "$USE_TARBALL_URL" ]; then
 echo "正在下载测试包：$USE_TARBALL_URL"
 curl -fsSL --connect-timeout 15 "$USE_TARBALL_URL" -o "$TMP/vpsdazi.tar.gz" || die "下载失败，停止安装，没有改动现有安装。"
 else
-echo "正在下载固定版本：$DOWNLOAD_URL"
+echo "下载固定版本：$DOWNLOAD_URL"
 curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
 "$DOWNLOAD_URL" -o "$TMP/vpsdazi.tar.gz" || die "下载失败，停止安装，没有改动现有安装。"
 fi
@@ -451,33 +450,11 @@ print_path_hints() {
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *)
-      echo "提示：$BIN_DIR 不在 PATH 里，现在请敲完整路径：$BIN_LINK"
-      echo "想以后直接敲 vpsdazi，可自己把 $BIN_DIR 加进 PATH（搭子不替你改 shell 配置）："
-      case "${SHELL:-}" in
-        */zsh)
-          echo "  1 先备份：cp ~/.zshrc ~/.zshrc.bak-vpsdazi（文件不存在可跳过）"
-          echo "  2 把这一行加到 ~/.zshrc 末尾：export PATH=\"$BIN_DIR:\$PATH\""
-          echo "  3 新开一个终端，敲 command -v vpsdazi 验证能找到，再敲 vpsdazi 打开"
-          ;;
-        */fish)
-          echo "  1 先备份：cp ~/.config/fish/config.fish ~/.config/fish/config.fish.bak-vpsdazi（文件不存在可跳过）"
-          echo "  2 运行这一行：fish_add_path $BIN_DIR"
-          echo "  3 新开一个终端，敲 command -v vpsdazi 验证能找到，再敲 vpsdazi 打开"
-          ;;
-        *)
-          echo "  1 先备份：cp ~/.bashrc ~/.bashrc.bak-vpsdazi（文件不存在可跳过）"
-          echo "  2 把这一行加到 ~/.bashrc 末尾：export PATH=\"$BIN_DIR:\$PATH\""
-          echo "  3 新开一个终端，敲 command -v vpsdazi 验证能找到，再敲 vpsdazi 打开"
-          echo "  当前窗口立刻生效可先运行：export PATH=\"$BIN_DIR:\$PATH\"（只影响当前窗口）"
-          ;;
-      esac
-      echo "  改错了把备份拷回去即可；不想改配置就一直敲完整路径 $BIN_LINK，功能一样。"
+      echo "提示：$BIN_DIR 不在 PATH 里，现在敲完整路径 $BIN_LINK；PATH 设置步骤在菜单 h 详细说明里（搭子不替你改 shell 配置）。"
       ;;
   esac
   if [ "$BIN_DIR" != "/usr/local/bin" ]; then
-    echo "需要管理员权限时请敲完整路径：sudo $BIN_LINK"
-    echo "（sudo 的 PATH 通常不含普通用户的 ~/.local/bin，直接 sudo vpsdazi 可能找不到命令；"
-    echo "  推荐用 root 重新运行一行安装装到 /usr/local，之后 sudo vpsdazi 就能直接用。）"
+    echo "需要管理员权限时敲：sudo $BIN_LINK"
   fi
 }
 
@@ -495,7 +472,7 @@ print_daily_command() {
 }
 
 verify_tree "$STAGING" || exit 1
-echo "校验通过：$manifest_count 个文件 sha256 全部对上，脚本语法正常，版本为 $VPSDAZI_RELEASE_VERSION。"
+echo "校验通过：$manifest_count 个文件 sha256 全部对上，版本 $VPSDAZI_RELEASE_VERSION。"
 
 # ---- 进入版本目录并原子切换 ----
 # 同版本目录已存在：内容与校验清单一致 -> 已是当前版本，不重装、
@@ -550,13 +527,8 @@ fi
 if [ "$ALREADY_CURRENT" -eq 1 ]; then
   echo "已是当前版本：vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致，不重装、没有生成旧副本。日常敲 vpsdazi 打开；想查有没有更新敲 vpsdazi update。"
 else
-  echo "已安装到：$VERSION_DIR"
+  echo "安装完成：vpsdazi $VPSDAZI_RELEASE_VERSION（命令 $BIN_LINK${PREVIOUS_TARGET:+，上一版本可 --rollback 切回}）"
 fi
-echo "当前版本链接：$LIB_DIR/current → versions/$VPSDAZI_RELEASE_VERSION"
-if [ -n "$PREVIOUS_TARGET" ]; then
-  echo "上一版本保留在：$LIB_DIR/$PREVIOUS_TARGET（bash install.sh --rollback 可切回）"
-fi
-echo "命令入口：$BIN_LINK"
 
 print_path_hints
 
@@ -569,10 +541,8 @@ fi
 # 装完有终端才打开菜单；没有终端就只报告，不硬闯。
 print_daily_command
 if [ -t 0 ]; then
-  echo "正在打开菜单。进入菜单不会修改系统，输入 0 退出。"
   "$BIN_LINK"
 elif (exec </dev/tty) 2>/dev/null; then
-  echo "正在打开菜单。进入菜单不会修改系统，输入 0 退出。"
   "$BIN_LINK" </dev/tty
 else
   echo "安装完成。当前没有可用终端，未打开菜单；按上面日常启动命令打开。"

@@ -222,3 +222,32 @@
 3. `ddns`、`dd-reinstall`、`kernel-change` 的 catalog 上游只写「仅供参考」，无锁定上游；ddns 接入前须补上游与审核。
 4. Realm、Frp、sing-box、Hysteria 等第二类网络搭建候选，草稿记为待确认宽度，未进 catalog；确认后再补台账行。
 5. spiritLHLS 的 NAT64 说明、开发环境等草稿候选未进 catalog，本台账按不收录记录；若日后收录须先补审核。
+
+## v1.2 增量核实（2026-12-12 实读 11 来源）
+
+本轮逐个试读 li 新增 11 来源，全部能读到正文（NodeSeek 未遇 403/登录墙）；bandwh 为 2026-12-01 抓取副本非实时；nodescripts.net 仅首页快速入口 6 条可见，全站目录未核实，不编造。其余来源条目清单已实读核对，去重结论如下（覆盖上文「未核实原文」旧口径中对应来源）：
+
+| 来源 | 实读状态 | 关键条目与去向 |
+|---|---|---|
+| NodeSeek 724033 曼波初始化v2 | 全文可读 | 初始化流程：基础包/UFW/时区/journal/ZRAM/SWAP/BBR/SSH/Fail2ban/WARP/Docker/NodeQuality/解锁/NextTrace，多为已有内置或候选；tmux 防断线属基础包 |
+| NodeSeek 297125 NodeQuality发布 | 全文可读 | NodeQuality 整合 YABS+IP+网络+融合怪部分功能，chroot 无痕；NetQuality 为其组件，v1.2 单列专项 |
+| NodeSeek 528874 MJJ常用脚本合集 | 全文可读 | ecs/NodeQuality/kejilion/IP质量/NetQuality/解锁/bench.sh/yabs/BBR/TCP调参/DDNS；kejilion 全能工具箱只参考不嵌套 |
+| NodeSeek 584268 HardwareQuality | 正文可读 | xykt 硬件深检：CPU/GPU/内存/硬盘/SMART/Geekbench；v1.2 单列专项，与 NodeQuality 硬件段/YABS 重叠定位区分 |
+| NodeSeek 287967 NetQuality | 正文可读 | xykt 网络体检：BGP/上游/31省三网延迟/回程/国际互连，约6-8分钟；v1.2 单列专项 |
+| NodeSeek 183694 常用VPS脚本 | 全文可读 | DD三件/综合测试/解锁变体/测速/回程/调参/面板/kejilion/SKY-BOX 等，与 bandwh/waka 高度同源 |
+| bandwh.com/tools/vps | 抓取副本可读 | 同 183694 套；注 Debian13 不读 sysctl.conf、BBR 写 sysctl.d（搭子已如此）；i-abc speedtest 已归档不收 |
+| meowvps.com/blog/script | 全文可读 | 测试方法与指标解读为主；查询网站组只作外链参考 |
+| nodescripts.net | 仅首页6条 | Realm/KEJILION/inst.sh/Caddy/dlm/Frp；全站未核实 |
+| spiritLHLS/one-click | README可读 | 修复类思路可借（apt源/journal/NAT64）自研只读诊断；网络修复/删监控/开root不开放；升级目标版本已过时 |
+| blog.wakaplus.com/posts/vps-bash | 全文可读(2025-01) | 与183694同模板，独有1Panel；仅交叉印证不作收录依据 |
+
+### 去重结论（v1.2 定版）
+
+- 综合类：NodeQuality 首选；融合怪 ecs、bench.sh、LemonBench、NodeBench 备选/不收，不并列推。HardwareQuality 为硬件深检专项，YABS 标准基准备选。
+- 线路类：TcpQuality 快速三网首选；NetQuality 完整网络体检专项；NextTrace 具体路径；MTR 延迟丢包；backtrace/AutoTrace/testrace 备选不默认展示。
+- IP/解锁：IPQuality 首选（只测本机 IP 默认）；流媒体解锁一个入口，Media.Check.Place/1-stream 变体备选记录。
+- 调优类：内置 Swap/ZRAM/BBR/Fail2ban 为主，不重复接入一键脚本；tcpfit 进阶独立且与搭子做配置所有权协调；换内核/BBRv3/激进调参不收。
+- 全能工具箱（kejilion/SKY-BOX/inst.sh）：只参考分类与功能，不在搭子里嵌套另一个菜单。
+- DD 重装/换内核：高风险隔离，只留说明不提供执行。
+- 查询网站（itdog/ping.pe/bgp.tools/IPLARK/IPQS/ipdata）：只作说明卡外链参考，不做一键执行。
+- 面板/虚拟化（宝塔/1Panel/极光/PVE）：超出一条龙范围不收；Docker/Caddy/哪吒候选。

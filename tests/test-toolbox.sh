@@ -26,7 +26,7 @@ else
   bad "catalog 表头与每行都是 22 列"
 fi
 rows=$(awk '!/^#/' "$CATALOG" | wc -l | tr -d ' ')
-if [ "$rows" -eq 39 ]; then ok "catalog 共 39 个工具"; else bad "catalog 共 39 个工具（实际 $rows）"; fi
+if [ "$rows" -eq 42 ]; then ok "catalog 共 42 个工具"; else bad "catalog 共 42 个工具（实际 $rows）"; fi
 if awk -F'\t' '!/^#/ {if (seen[$1]++) exit 1}' "$CATALOG"; then
   ok "工具 ID 唯一"
 else
@@ -323,7 +323,7 @@ case "$out" in *"IP 信誉"*) ok "分类2列可执行 ipquality" ;; *) bad "分�
 case "$out" in *流媒体解锁检查*) bad "分类2不混排计划接入" ;; *) ok "分类2不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 3)
 case "$out" in *vnstat*iperf3*) ok "分类3含 iperf3/vnstat" ;; *) bad "分类3含 iperf3/vnstat" ;; esac
-case "$out" in *NextTrace*|*Speedtest*) bad "分类3不混排计划接入" ;; *) ok "分类3不混排计划接入" ;; esac
+case "$out" in *backtrace*|*AutoTrace*) bad "分类3不混排计划接入" ;; *) ok "分类3不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 13)
 case "$out" in *线路延迟与测速*) ok "toolbox 13 与菜单编号一致" ;; *) bad "toolbox 13 与菜单编号一致" ;; esac
 out=$("${BIN[@]}" toolbox candidates)
@@ -359,7 +359,7 @@ case "$out" in *子类*|*三大类*) bad "菜单无旧分类词" ;; *) ok "菜�
 # 常用固定顺序：1=xui 直达管理中心，2=ipquality 进卡片取消不执行
 mkdir -p "$TMP/empty-sysroot2"
 out=$(printf '2\n1\n0\n0\n' | VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$TMP/empty-sysroot2" "${BIN[@]}" 2>&1)
-case "$out" in *"1 安装/管理 3x-ui"*"未检测到 3x-ui"*) ok "常用1是xui管理中心" ;; *) bad "常用1是xui管理中心" ;; esac
+case "$out" in *"[1] 安装/管理 3x-ui"*"未检测到 3x-ui"*) ok "常用1是xui管理中心" ;; *) bad "常用1是xui管理中心" ;; esac
 out=$(printf '2\n2\n0\n0\n0\n' | "${BIN[@]}")
 case "$out" in *"IP 信誉"*开始提示*) ok "常用2进ipquality卡片" ;; *) bad "常用2进ipquality卡片" ;; esac
 case "$out" in *不是交互终端*) bad "常用2取消不执行" ;; *) ok "常用2取消不执行" ;; esac
@@ -538,13 +538,13 @@ else
 fi
 # 首选置顶 + 更多选择（分类3 tcpquality 首选，mtr 次之）
 out=$("${BIN[@]}" toolbox 3)
-case "$out" in *"首选推荐"*"1 三网回程"*"更多选择"*"2 延迟丢包"*) ok "分类首选置顶其余更多选择" ;; *) bad "分类首选置顶其余更多选择" ;; esac
+case "$out" in *"首选推荐"*"1 三网回程"*"更多选择"*"2 网络体检"*) ok "分类首选置顶其余更多选择" ;; *) bad "分类首选置顶其余更多选择" ;; esac
 # 稳定排序不依赖 TSV 行序：打乱 catalog 行，类内顺序不变
 grep '^#' "$CATALOG" > "$TMP/shuffled.tsv"
 grep -v '^#' "$CATALOG" | sort -r >> "$TMP/shuffled.tsv"
 ids_orig=$(CATALOG_FILE="$CATALOG" VPSDAZI_HOME="$ROOT" bash -c '. "$1/core/ui.sh"; ui_category_tool_ids 3' _ "$ROOT" | paste -sd, -)
 ids_shuf=$(CATALOG_FILE="$TMP/shuffled.tsv" VPSDAZI_HOME="$ROOT" bash -c '. "$1/core/ui.sh"; ui_category_tool_ids 3' _ "$ROOT" | paste -sd, -)
-if [ "$ids_orig" = "tcpquality,mtr,vnstat,iperf3" ] && [ "$ids_shuf" = "$ids_orig" ]; then
+if [ "$ids_orig" = "tcpquality,netquality,mtr,vnstat,iperf3,nexttrace,speedtest" ] && [ "$ids_shuf" = "$ids_orig" ]; then
   ok "类内排序稳定不依赖TSV行序"
 else
   bad "类内排序稳定不依赖TSV行序（orig=$ids_orig shuf=$ids_shuf）"

@@ -123,7 +123,7 @@ out=$("${BIN[@]}" toolbox 2); assert_contains "toolbox 2 IP信息" "$out" "IP �
 case "$out" in *流媒体解锁检查*) bad "toolbox 2 不混排计划接入" ;; *) ok "toolbox 2 不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 3); assert_contains "toolbox 3 线路测速" "$out" "三网回程"
 assert_contains "toolbox 3 含iperf3" "$out" "iperf3"
-case "$out" in *NextTrace*|*Speedtest*) bad "toolbox 3 不混排计划接入" ;; *) ok "toolbox 3 不混排计划接入" ;; esac
+case "$out" in *backtrace*|*AutoTrace*) bad "toolbox 3 不混排计划接入" ;; *) ok "toolbox 3 不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 6); assert_contains "toolbox 6 面板管理" "$out" "3x-ui 管理"
 case "$out" in *Docker*) bad "toolbox 6 不混排计划接入" ;; *) ok "toolbox 6 不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 高风险" "$out" "DD 重装系统"
@@ -177,7 +177,7 @@ HOME_TMP=$(mktemp -d)
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
 export VPSDAZI_STATE_DIR="$HOME_TMP/first"
 out=$(printf '0\n' | COLUMNS=40 NO_COLOR=1 "${BIN[@]}")
-for name in "1 新机初始化（一条龙）" "2 常用VPS工具箱" "3 VPS故障排查" "4 操作记录与恢复" "查 IP、测三网、跑分、管 3x-ui、做备份" "h 详细说明" "0 退出"; do
+for name in "[1] 新机初始化（一条龙）" "[2] 常用VPS工具箱" "[3] VPS故障排查" "[4] 操作记录与恢复" "查 IP、测三网、跑分、管 3x-ui、做备份" "[h] 详细说明" "[0] 退出"; do
   assert_contains "首页含 $name" "$out" "$name"
 done
 assert_contains "首页推荐初次选1" "$out" "推荐下一步：没找到搭子的初始化记录，第一次用选 1"
@@ -188,12 +188,12 @@ if [ "$status_lines" -eq 1 ]; then ok "首页状态一行化（COLUMNS=40）"; e
 case "$out" in *$'\033'*) bad "首页无颜色转义（NO_COLOR）" ;; *) ok "首页无颜色转义（NO_COLOR）" ;; esac
 # 顺序：名称版本 → 机器简况 → 状态 → 推荐 → 四入口 → 帮助退出
 order=$(printf '%s\n' "$out" | awk '
-  /^VPS 搭子 · vpsdazi/ && !a {a=NR}
+  /VPS 搭子 · vpsdazi/ && !a {a=NR}
   /^本机：/ && !b {b=NR}
   /^状态：/ && !c {c=NR}
   /^推荐下一步：/ && !d {d=NR}
-  /^  1 新机初始化/ && !e {e=NR}
-  /^  h 详细说明/ && !f {f=NR}
+  /^  \[1\] 新机初始化/ && !e {e=NR}
+  /^  \[h\] 详细说明/ && !f {f=NR}
   END {print (a<b && b<c && c<d && d<e && e<f) ? "ok" : "bad"}')
 if [ "$order" = "ok" ]; then ok "首页顺序 名称→简况→状态→推荐→入口→帮助"; else bad "首页顺序"; fi
 # 已完成：基线 + 结束记录无待处理 → 选1查变化或选2
@@ -211,9 +211,9 @@ assert_contains "首页推荐未完成继续" "$out" "上次初始化还没全�
 # 已有业务保护模式：先检查，文案与执行限制一致（不自动接管、非全程只预览）
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/unknown-business"
 out=$(printf '0\n' | COLUMNS=40 NO_COLOR=1 VPSDAZI_STATE_DIR="$HOME_TMP/protect" "${BIN[@]}")
-assert_contains "首页保护模式提醒" "$out" "重要提醒：检测到已有业务，进入保护模式"
-assert_contains "首页保护模式防火墙不自动接管" "$out" "防火墙不自动接管（只预览说明"
-assert_contains "首页保护模式危险项默认不做" "$out" "SSH/防火墙等危险项逐个确认、默认不做"
+assert_contains "首页保护模式提醒" "$out" "提醒：检测到已有业务，保护模式"
+assert_contains "首页保护模式防火墙不自动接管" "$out" "防火墙不自动接管（详情按 h）"
+assert_contains "首页保护模式危险项默认不做" "$out" "危险项逐个确认"
 assert_contains "首页推荐已有业务先检查" "$out" "检测到已有业务，先选 1 只看体检和方案预览"
 assert_not_contains "首页保护模式不谎称全程只预览" "$out" "保护模式下只预览"
 rm -rf "$HOME_TMP"
@@ -253,7 +253,7 @@ if grep -q "支持版本" README.md; then ok "README 支持版本"; else bad "RE
 if grep -q -- "--rollback" README.md; then ok "README 回滚说明"; else bad "README 回滚说明"; fi
 if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
 if grep -q "只读预览" README.md; then bad "README 无只读预览旧表述"; else ok "README 无只读预览旧表述"; fi
-for name in "1 新机初始化（一条龙）" "2 常用VPS工具箱" "3 VPS故障排查" "4 操作记录与恢复" "日常启动" "vpsdazi update"; do
+for name in "[1] 新机初始化（一条龙）" "[2] 常用VPS工具箱" "[3] VPS故障排查" "[4] 操作记录与恢复" "日常启动" "vpsdazi update"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
 if grep -q "MIT License" LICENSE; then ok "LICENSE MIT"; else bad "LICENSE MIT"; fi
@@ -275,6 +275,15 @@ else
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
+
+# UI Logo 宽度降级与无色
+for w in 80 60 40; do
+  out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
+  assert_contains "Logo ${w}列含品牌" "$out" "VPS 搭子"
+done
+out=$(COLUMNS=30 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
+assert_contains "Logo 窄屏纯文本" "$out" "VPSDAZI"
+case "$out" in *$'\033'*) bad "Logo 无色无转义" ;; *) ok "Logo 无色无转义" ;; esac
 
 rm -rf "$TMP"
 unset VPSDAZI_STATE_DIR

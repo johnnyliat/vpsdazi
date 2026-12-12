@@ -151,10 +151,8 @@ RC=$?
 assert_eq "装好的命令 --version 退出码 0" "0" "$RC"
 assert_contains "装好的命令报 1.0.0" "$VER" "1.0.0"
 assert_contains "PATH 不在时给完整路径" "$OUT" "$PREFIX/bin/vpsdazi"
-assert_contains "PATH 不在时给可复制的加入 PATH 命令" "$OUT" 'export PATH="'
-assert_contains "PATH 设置说明先备份" "$OUT" "先备份：cp "
-assert_contains "PATH 设置说明不擅改 shell 配置" "$OUT" "搭子不替你改 shell 配置"
-assert_contains "PATH 设置说明新终端验证" "$OUT" "command -v vpsdazi"
+assert_contains "PATH 不在时安装输出精简指向详细说明" "$OUT" "PATH 设置步骤在菜单 h 详细说明里"
+assert_contains "PATH 精简提示不擅改 shell 配置" "$OUT" "搭子不替你改 shell 配置"
 assert_contains "sudo 给完整路径" "$OUT" "sudo $PREFIX/bin/vpsdazi"
 (cd "$PREFIX/lib/vpsdazi/versions/1.0.0" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$TMP/installed-files.txt"
 cut -d' ' -f1 "$INST1.manifest" > "$TMP/manifest-files.txt"

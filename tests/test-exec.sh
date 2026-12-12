@@ -834,8 +834,8 @@ out=$(
 ); rc=$?
 assert_eq "0" "$rc" "一条龙全流程成功"
 assert_contains "$out" "测试模式" "一条龙打印测试模式横幅"
-assert_contains "$out" "第 1 步 检查" "一条龙打印五步摘要-检查"
-assert_contains "$out" "第 5 步 验收" "一条龙打印五步摘要-验收"
+assert_contains "$out" "进度 [1/5] 检查" "一条龙打印五步摘要-检查"
+assert_contains "$out" "进度 [5/5] 验收" "一条龙打印五步摘要-验收"
 assert_contains "$out" "【将执行】" "一条龙打印将执行清单"
 assert_contains "$out" "【保持现状】" "一条龙打印保持清单"
 assert_contains "$out" "【暂不处理" "一条龙打印暂不处理清单"
@@ -1285,7 +1285,7 @@ assert_contains "$out" "[需你处理]" "交接表有需你处理状态"
 assert_contains "$out" "[已确认]" "交接表有已确认状态"
 
 # 7) 不加清单 grep 自查：核心三文件无这些默认行为
-for _pat in 'tcpfit' 'warp-cli' 'xanmod' 'liquorix' 'ufw allow 80' 'ufw allow 443' \
+for _pat in 'warp-cli' 'xanmod' 'liquorix' 'ufw allow 80' 'ufw allow 443' \
             'journalctl --vacuum' 'apt-get clean' 'apt-get autoclean' \
             'install -y docker' 'portainer' '1panel' 'sysbench' 'stress-ng' \
             'RANDOM' 'shuf'; do

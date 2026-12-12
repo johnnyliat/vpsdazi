@@ -5,8 +5,126 @@
 
 CATALOG_FILE="${CATALOG_FILE:-${VPSDAZI_HOME:-.}/catalog/tools.tsv}"
 
+# ---------- 统一视觉（克制配色，无颜色/窄终端自动降级）----------
+# 只在交互终端且未设 NO_COLOR、TERM 非 dumb 时上色；信息靠文字本身，
+# 颜色只做标题强调。分隔线宽度随终端收窄（40-64），窄终端不溢出。
+ui_color_ok() {
+  [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]
+}
+ui_width() {
+  local w="${COLUMNS:-64}"
+  case "$w" in ''|*[!0-9]*) w=64 ;; esac
+  [ "$w" -gt 64 ] && w=64
+  [ "$w" -lt 40 ] && w=40
+  echo "$w"
+}
+ui_rule() {
+  local w i line=""
+  w=$(ui_width)
+  i=0; while [ "$i" -lt "$w" ]; do line="${line}─"; i=$((i+1)); done
+  if ui_color_ok; then printf '\033[2m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
+}
+ui_title() { # $1=标题文字（不含 == 包裹）
+  ui_rule
+  if ui_color_ok; then printf '\033[1;36m  %s\033[0m\n' "$1"; else printf '  %s\n' "$1"; fi
+  ui_rule
+}
+ui_section() { # 小节标题（蓝青）
+  if ui_color_ok; then printf '\033[1;36m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
+}
+ui_clear() { # 仅交互终端清屏；非交互/哑终端不清，失败不报错
+  if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then clear 2>/dev/null || true; fi
+}
+# 原创 VPSDAZI 斜体几何镂空线条 Logo（草案对比后选定镂空斜体版，
+# 不复制任何上游轮廓、不用 figlet 粗方块、无新依赖）。
+# 渐变：青蓝→蓝紫→粉红→橙→金黄；24bit 优先，256/16/无色逐级降级，
+# 每段后重置颜色不污染菜单。宽度：>=60 完整，40-59 紧凑，<40 纯文本。
+ui_logo_paint() { # $1=文本 $2=段号0-4
+  if ! ui_color_ok; then printf '%s' "$1"; return 0; fi
+  case "${COLORTERM:-}" in
+    truecolor|24bit)
+      case "$2" in
+        0) printf '\033[38;2;0;200;255m%s\033[0m' "$1" ;;
+        1) printf '\033[38;2;130;80;255m%s\033[0m' "$1" ;;
+        2) printf '\033[38;2;255;80;180m%s\033[0m' "$1" ;;
+        3) printf '\033[38;2;255;140;0m%s\033[0m' "$1" ;;
+        *) printf '\033[38;2;255;200;0m%s\033[0m' "$1" ;;
+      esac ;;
+    *)
+      case "${TERM:-}" in
+        *256color*)
+          case "$2" in
+            0) printf '\033[38;5;45m%s\033[0m' "$1" ;;
+            1) printf '\033[38;5;99m%s\033[0m' "$1" ;;
+            2) printf '\033[38;5;205m%s\033[0m' "$1" ;;
+            3) printf '\033[38;5;208m%s\033[0m' "$1" ;;
+            *) printf '\033[38;5;220m%s\033[0m' "$1" ;;
+          esac ;;
+        *)
+          case "$2" in
+            0) printf '\033[36m%s\033[0m' "$1" ;;
+            1) printf '\033[34m%s\033[0m' "$1" ;;
+            2) printf '\033[35m%s\033[0m' "$1" ;;
+            3) printf '\033[33m%s\033[0m' "$1" ;;
+            *) printf '\033[1;33m%s\033[0m' "$1" ;;
+          esac ;;
+      esac ;;
+  esac
+}
+ui_logo_line() { # 五段渐变拼一行
+  ui_logo_paint "$1" 0; ui_logo_paint "$2" 1; ui_logo_paint "$3" 2
+  ui_logo_paint "$4" 3; ui_logo_paint "$5" 4; printf '\n'
+}
+ui_logo() {
+  local w="${COLUMNS:-80}"
+  case "$w" in ''|*[!0-9]*) w=80 ;; esac
+  if [ "$w" -lt 40 ]; then
+    echo "VPSDAZI · VPS 搭子 vpsdazi $(ui_version)"
+    return 0
+  fi
+  ui_rule
+  if [ "$w" -ge 60 ]; then
+    ui_logo_line ' ╲   ╱ ' '╱▔▔╲ ' '╱▔▔╲ ' '╱▔▔╲   ╱╲   ' '╱▔▔▔ ╱▔▔╲'
+    ui_logo_line '  ╲ ╱  ' '╲__╱ ' '╲__   ' '╲  ╱  ╱__╲    ' '╱    ╱ '
+    ui_logo_line '   ╳   ' '╱     ' '__╱  ' '╲__╱ ╱    ╲  ' '╱___ ╱__╱'
+  else
+    ui_logo_line '╲ ╱ ' '╱▔╲ ' '╱▔╲ ' '╱▔╲ ╱╲ ' '╱▔ ╱▔╲'
+    ui_logo_line ' ╳  ' '╲_╱ ' '╲_  ' '╲ ╱ ╱_╲ ' '╱  ╱ '
+    ui_logo_line '╱ ╲ ' '╱   ' '__╱ ' '╲_╱ ╱ ╲ ' '╱_ ╱_╱'
+  fi
+  if [ "$w" -ge 60 ]; then
+    if ui_color_ok; then printf '\033[1;36m  VPS 搭子\033[0m · vpsdazi %s · 陪小白配好、用好、管好 VPS\n' "$(ui_version)"
+    else echo "  VPS 搭子 · vpsdazi $(ui_version) · 陪小白配好、用好、管好 VPS"; fi
+  else
+    echo "  VPS 搭子 · vpsdazi $(ui_version)"
+  fi
+  ui_rule
+}
+ui_header() { ui_title "$1"; }
+ui_menu_item() { # $1=编号 $2=标题 $3=一句话说明；[编号] 格式，绿编号，说明另行不靠空格对齐
+  if ui_color_ok; then printf '  \033[1;32m[%s]\033[0m %s\n' "$1" "$2"; else printf '  [%s] %s\n' "$1" "$2"; fi
+  [ -n "${3:-}" ] && printf '      %s\n' "$3"
+  return 0
+}
+ui_notice() { # 黄提醒
+  if ui_color_ok; then printf '\033[33m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
+}
+ui_error() { # 红错误（stderr）
+  if ui_color_ok; then printf '\033[31m错误：%s\033[0m\n' "$1" >&2; else printf '错误：%s\n' "$1" >&2; fi
+}
+ui_success() { # 绿成功
+  if ui_color_ok; then printf '\033[32m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
+}
+ui_dim() { # 灰说明
+  if ui_color_ok; then printf '\033[2m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
+}
+ui_prompt() { printf '%s' "$1"; }
+ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
+  ui_section "进度 [$1/$2] $3"
+}
+
 ui_version() {
-  echo "${VPSDAZI_VERSION:-1.0.0}"
+  echo "${VPSDAZI_VERSION:-1.2.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -117,7 +235,12 @@ ui_home_recommendation() {
 }
 
 ui_home() {
-  detect_collect
+  # 轻量检查缓存：同一进程内返回首页不全扫描；r 重新检查时由 bin 清缓存标记
+  if [ -z "${_UI_HOME_CACHE_AT:-}" ] || [ "${VPSDAZI_HOME_RECHECK:-}" = "1" ]; then
+    detect_collect
+    _UI_HOME_CACHE_AT=$(date '+%H:%M:%S' 2>/dev/null || echo "")
+    VPSDAZI_HOME_RECHECK=""
+  fi
   local mem_gb="未知" plan="" counts="" n_suggest="" n_later=0 n_ok=0
   local n_problem=0 n_advice=0 n_pref=0 n_unknown=0
   if [ "${D_MEM_MB:-unknown}" != "unknown" ]; then
@@ -132,7 +255,7 @@ ui_home() {
   fi
   # 顺序：名称版本 → 机器简况 → 状态一行 → 重要提醒 → 推荐 → 四入口 → 帮助退出
   # 不用颜色传信息（NO_COLOR / 窄终端下同样可读，靠文字本身区分）。
-  echo "VPS 搭子 · vpsdazi $(ui_version)"
+  ui_logo
   echo "本机：${D_OS_PRETTY:-未知系统} ｜ ${D_CPU:-未知} 核 CPU ｜ ${mem_gb} 内存 ｜ 系统盘已用 ${D_DISK_USED_PCT:-未知}%"
   if [ -n "$n_suggest" ]; then
     echo "状态：${n_suggest} 项可完善（问题 ${n_problem} · 建议 ${n_advice} · 偏好 ${n_pref}）· ${n_later} 项需确认（其中无法确认 ${n_unknown} 项，其余暂不处理/可选，不等于故障）· ${n_ok} 项已符合"
@@ -140,10 +263,7 @@ ui_home() {
     echo "状态：无法确认（方案生成不可用，先选 1 体检看清，不猜机器好坏）"
   fi
   if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-    echo "重要提醒：检测到已有业务，进入保护模式，不当空机器处理。"
-    echo "  保护模式下：普通项仍须你整体确认才做；已有软件包升级先预览、单独危险确认；"
-    echo "  SSH/防火墙等危险项逐个确认、默认不做；Docker 已发布端口、未知监听或 SSH"
-    echo "  入口未确认时，防火墙不自动接管（只预览说明，先逐个确认业务端口）。"
+    ui_notice "检测到已有业务，保护模式：危险项逐个确认、防火墙不自动接管（详情按 h）。"
   fi
   if [ "${D_CLOUD_INIT_RUNNING:-no}" = "yes" ]; then
     echo "重要提醒：cloud-init 还在运行，等它完成再执行写入，避免互相覆盖。"
@@ -156,18 +276,18 @@ ui_home() {
   fi
   ui_home_recommendation "$n_suggest"
   echo ""
-  echo "  1 新机初始化（一条龙）— 体检、看本机方案，确认后配基础与安全，最后验收交接"
-  echo "  2 常用VPS工具箱 — 查 IP、测三网、跑分、管 3x-ui、做备份，先看说明卡再用"
-  echo "  3 VPS故障排查 — 机器慢、硬盘满、面板打不开、SSH 登不上，按症状只读排查"
-  echo "  4 操作记录与恢复 — 看改过什么、备份在哪，选备份恢复、导出脱敏报告"
-  echo "  h 详细说明    0 退出"
+  ui_menu_item 1 "新机初始化（一条龙）" "体检、看本机方案，确认后配基础与安全，最后验收交接"
+  ui_menu_item 2 "常用VPS工具箱" "查 IP、测三网、跑分、管 3x-ui、做备份，先看说明卡再用"
+  ui_menu_item 3 "VPS故障排查" "机器慢、硬盘满、面板打不开、SSH 登不上，按症状只读排查"
+  ui_menu_item 4 "操作记录与恢复" "看改过什么、备份在哪，选备份恢复、导出脱敏报告"
+  echo "  [h] 详细说明  [r] 重新检查  [0] 退出"
   echo ""
-  echo "输入数字选择。进入菜单不会修改系统；真正执行前会先给方案并请你确认。日常打开敲 vpsdazi，更新敲 vpsdazi update。"
+  ui_dim "检查时间 ${_UI_HOME_CACHE_AT:-无法确认}（返回首页用缓存，r 重新检查）。进入菜单不会修改系统；执行前会先给方案并请你确认。"
 }
 
 # 输入 h 时由 bin 调用的详细说明
 ui_home_detail() {
-  echo "== 详细说明（vpsdazi $(ui_version) 正式版）=="
+  ui_title "详细说明（vpsdazi $(ui_version) 正式版）"
   echo ""
   echo "  1 新机初始化（一条龙）"
   echo "    做什么：先体检这台机器，给出本机方案，你确认后按顺序执行："
@@ -197,12 +317,22 @@ ui_home_detail() {
   echo "    代价：只读展示；真正恢复前还会再确认，不会直接覆盖在线配置。"
   echo "    适合：改过配置想确认或退回的人。"
   echo ""
+  echo "  保护模式详情"
+  echo "    普通项仍须整体确认；已有软件包升级先预览、单独危险确认；SSH/防火墙危险项"
+  echo "    逐个确认、默认不做；Docker 已发布端口、未知监听或 SSH 入口未确认时，"
+  echo "    防火墙不自动接管（只预览，先逐个确认业务端口）。"
+  echo "  PATH 设置（普通用户装到 ~/.local 且敲 vpsdazi 找不到时）"
+  echo "    先备份：cp ~/.bashrc ~/.bashrc.bak-vpsdazi（zsh 改 ~/.zshrc，fish 用 fish_add_path ~/.local/bin）"
+  echo "    把 export PATH=\"$HOME/.local/bin:\$PATH\" 加到 ~/.bashrc 末尾，新开终端敲 command -v vpsdazi 验证。"
+  echo "    搭子不替你改 shell 配置；不想改就一直敲完整路径 ~/.local/bin/vpsdazi，功能一样。"
+  echo "    需要管理员权限敲 sudo ~/.local/bin/vpsdazi；推荐用 root 重跑一行安装装到 /usr/local。"
+  echo ""
   echo "原则：自动做该做的，不折腾已经好的；危险操作有保护，操作结束有解释。"
 }
 
 ui_status() {
   detect_collect
-  echo "== 本机状态（本命令只查看，不修改系统）=="
+  ui_title "本机状态（本命令只查看，不修改系统）"
   echo "版本：vpsdazi $(ui_version)"
   echo "系统：${D_OS_PRETTY:-未知}（${D_OS_ID:-unknown} ${D_OS_VERSION:-unknown}，${D_ARCH:-unknown}，内核 ${D_KERNEL:-unknown}）"
   echo "虚拟化：${D_VIRT:-unknown}（决定能不能改内核相关参数；容器里很多参数改不了）"
@@ -367,6 +497,22 @@ ui_category_intro() {
 }
 
 # 旧函数名保留为别名，避免其他调用方断裂；语义已是九分类
+# 分类一句话说明（菜单选项旁，窄终端也一行）
+ui_category_short() {
+  case "$(ui_category_norm "$1")" in
+    01) echo "状态、磁盘、端口、NAT/IPv6" ;;
+    02) echo "IP 信誉与流媒体解锁" ;;
+    03) echo "三网、延迟、测速、网络体检" ;;
+    04) echo "综合测评与硬件深检" ;;
+    05) echo "SSH、防火墙、Fail2ban" ;;
+    06) echo "3x-ui、Docker、Caddy、监控" ;;
+    07) echo "Swap/ZRAM、BBR、tcpfit、WARP" ;;
+    08) echo "解析、证书、DDNS" ;;
+    09) echo "备份、恢复、迁移" ;;
+    10) echo "DD/换内核，隔离不执行" ;;
+    *) echo "" ;;
+  esac
+}
 ui_group_name() { ui_category_name "$1"; }
 ui_group_intro() { ui_category_intro "$1"; }
 
@@ -387,6 +533,7 @@ ui_tool_card() {
   if [ -z "$line" ]; then echo "没找到工具：$id"; return 2; fi
   cat=$(printf '%s' "$line" | cut -f2)
   if ui_tool_is_top "$id"; then top_label="（本类首选推荐）"; fi
+  ui_rule
   printf '%s\n' "$line" | awk -F'\t' -v id="$id" -v catname="$(ui_category_name "$cat")" -v top="$top_label" "$UI_AWK_STATUS"'{
     print "== " $3 "（" id "）" top " =="
     print "分类：" catname
@@ -543,7 +690,7 @@ ui_toolbox_group() {
   local cat ids n_ref
   cat=$(ui_category_norm "$1")
   if [ -z "$cat" ]; then echo "没这个分类：$1（用 1-9 或 10 高风险）"; return 2; fi
-  echo "== $(ui_category_name "$cat") =="
+  ui_title "$(ui_category_name "$cat")"
   ui_category_intro "$cat"
   echo ""
   ids=$(ui_category_tool_ids "$cat")
@@ -580,15 +727,15 @@ ui_toolbox_candidates() {
   local mode="${1:-all}" ids
   case "$mode" in
     reference)
-      echo "== 候选库（计划接入，尚未开放执行）=="
+      ui_title "候选库（计划接入，尚未开放执行）"
       echo "这些工具已收录说明但还没审核锁定，只能看说明卡，不能通过搭子执行。收录不等于已审核。"
       ;;
     disabled)
-      echo "== 高风险专区（隔离，不提供执行）=="
+      ui_title "高风险专区（隔离，不提供执行）"
       echo "这些操作可能清空机器或开不了机，搭子不提供执行入口，只能看说明卡帮你判断。"
       ;;
     *)
-      echo "== 候选库与高风险专区 =="
+      ui_title "候选库与高风险专区"
       echo "计划接入的尚未开放执行，高风险的隔离不执行；都只能看说明卡。收录不等于已审核。"
       ;;
   esac
@@ -644,13 +791,13 @@ ui_toolbox_saved() {
   local kind="$1" ids
   ids=$(ui_saved_tool_ids "$kind")
   if [ "$kind" = "fav" ]; then
-    echo "== 我的收藏 =="
+    ui_title "我的收藏"
     if [ -z "$ids" ]; then
       echo "暂无收藏。收藏办法：vpsdazi toolbox fav <工具ID>，例如 vpsdazi toolbox fav tcpquality。"
       return 0
     fi
   else
-    echo "== 最近使用 =="
+    ui_title "最近使用"
     if [ -z "$ids" ]; then
       echo "暂无记录。用过的工具会出现在这里。"
       return 0
@@ -663,13 +810,13 @@ ui_toolbox_saved() {
 # 工具箱总览（CLI vpsdazi toolbox）：编号与交互菜单同一套，一屏看清
 ui_toolbox_list() {
   local cat menu_no n_exec n_ref n_cand n_high fav recent
-  echo "== 常用VPS工具箱 =="
+  ui_title "常用VPS工具箱"
   echo "按用途找工具，先看说明卡再决定用不用。可执行的运行前会确认；计划接入的只能看说明，收录不等于已审核。"
   echo ""
-  echo "-- 我的常用 --"
+  ui_section "我的常用"
   ui_favorite_five
   echo ""
-  echo "-- 按用途找 --"
+  ui_section "按用途找"
   for cat in $(ui_categories_sorted); do
     menu_no=$((10 + 10#$cat))
     n_exec=$(ui_category_tool_ids "$cat" | grep -c . || true)
@@ -702,7 +849,7 @@ ui_toolbox_list() {
     echo "  24 最近使用（暂无记录）"
   fi
   echo ""
-  echo "-- 任务向导（逐步确认、可跳过）--"
+  ui_section "任务向导（逐步确认、可跳过）"
   echo "  25 新机验收（状态 → IP 信誉 → 三网回程 → 端口）"
   echo "  26 网络排查（三网回程 → MTR → 端口监听）"
   echo "  27 3x-ui 安装后检查（状态 → 端口 → 安全 → 备份提醒）"
@@ -743,7 +890,7 @@ ui_toolbox_search() {
 }
 
 ui_history() {
-  echo "== 操作记录与恢复 =="
+  ui_title "操作记录与恢复"
   echo "做什么：看搭子改过什么、备份在哪、怎么恢复。好处是改错有退路；本页只读展示，不执行恢复。"
   echo ""
   local dir=""

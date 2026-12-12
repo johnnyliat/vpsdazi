@@ -95,7 +95,7 @@ detect_collect() {
   D_DNS="unknown"; D_TIMEZONE="unknown"; D_TIMESYNC="unknown"
   D_TIMESYNC_SERVICE="unknown"
   D_FAILED_SERVICES="unknown"; D_REBOOT_REQUIRED="unknown"
-  D_HAS_3XUI="no"; D_HAS_DOCKER="no"; D_HAS_NGINX="no"
+  D_HAS_3XUI="no"; D_HAS_DOCKER="no"; D_HAS_NGINX="no"; D_TCPFIT="no"
   D_DOCKER_PUBLISHED="unknown"
   D_LISTENERS="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
   D_CONFIG_SOURCE="unknown"; D_PROTECT_MODE="no"; D_PROTECT_REASONS="none"
@@ -170,6 +170,7 @@ detect_from_fixture() {
   detect_fixture_assign D_HAS_3XUI has_3xui || true
   detect_fixture_assign D_HAS_DOCKER has_docker || true
   detect_fixture_assign D_HAS_NGINX has_nginx || true
+  detect_fixture_assign D_TCPFIT tcpfit || true
   detect_fixture_assign D_DOCKER_PUBLISHED docker_published || true
   detect_fixture_assign D_LISTENERS listeners || true
   if v=$(fixture_get_all listener_detail); then D_LISTENER_DETAIL="$v"; fi
@@ -379,6 +380,15 @@ detect_basic() {
   [ -d "$(detect_sys_path /usr/local/x-ui)" ] && D_HAS_3XUI="yes"
   command -v docker >/dev/null 2>&1 && D_HAS_DOCKER="yes"
   command -v nginx >/dev/null 2>&1 && D_HAS_NGINX="yes"
+  # tcpfit 配置所有权：自装入口/配置痕迹任一存在即视为它可能管理
+  # BBR/TCP 参数/Swap，一条龙不自动接管（见 rules/exec）。
+  if command -v tcpfit >/dev/null 2>&1 \
+     || [ -e "$(detect_sys_path /usr/local/bin/tcpfit)" ] \
+     || [ -e "$(detect_sys_path /etc/tcpfit)" ] \
+     || [ -e "$(detect_sys_path /var/lib/tcpfit)" ] \
+     || [ -e "$(detect_sys_path /etc/sysctl.d/99-tcpfit.conf)" ]; then
+    D_TCPFIT="yes"
+  fi
 
   if command -v journalctl >/dev/null 2>&1; then
     v=$(ro journalctl --disk-usage | sed -n 's/.*take up \([0-9.]*\)M.*/\1/p')
