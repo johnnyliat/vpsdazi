@@ -16,7 +16,7 @@ name: Release
       version:
         description: "版本号（不带 v 前缀，如 1.0.0）"
         required: true
-        default: "1.0.0"
+        default: "1.3.0"
         type: string
   push:
     tags:
@@ -89,7 +89,7 @@ jobs:
             "$tarball" "${tarball}.sha256" \
             --target "$GITHUB_SHA" \
             --title "vpsdazi v${VERSION}" \
-            --notes "vpsdazi v${VERSION} 正式版。
+            --notes "vpsdazi v${VERSION} 公共预览（不称生产稳定）。
 
           安装与使用见 README.md。下载后可用 sha256sum -c ${tarball}.sha256 校验文件完整性。"
           echo "已发布：v${VERSION}（${tarball} + ${tarball}.sha256）"

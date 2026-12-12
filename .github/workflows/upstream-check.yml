@@ -1,4 +1,4 @@
-# 上游检查：每周看一次五个常用工具的上游仓库有没有新提交，
+# 上游检查：每周看一次已开放第三方工具的上游仓库有没有新提交，
 # 以及 catalog/tools.tsv 里的链接还能不能打开。
 #
 # 为什么只警告、不自动改代码、不硬失败：
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   upstream:
-    name: 五工具上游版本与目录链接检查（只警告，不改代码）
+    name: 已开放工具上游版本与目录链接检查（只警告，不改代码）
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -34,7 +34,7 @@ jobs:
       #    相同 = 一致；不同 = 上游有新版（警告）；
       # 3. 按行解析不到时（多行表写法），看 HEAD 是否出现在锁定表任意处，出现视为一致；
       #    仍找不到 = 锁定表写法变了或文件还没写（警告，不硬失败）。
-      - name: 检查五工具上游 HEAD 与 core/toolbox.sh 锁定 commit 是否一致
+      - name: 检查已开放工具上游 HEAD 与 core/toolbox.sh 锁定 commit 是否一致
         env:
           # 用自带 token 调 API，避免匿名限流；只需读公开仓库，contents: read 已足够
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -46,11 +46,19 @@ jobs:
             "tcpquality|ibsgss/TcpQuality"
             "nodequality|LloydAsp/NodeQuality"
             "tcpfit|Kylin010/tcpfit"
+            "netquality|xykt/NetQuality"
+            "hardwarequality|xykt/HardwareQuality"
+            "nexttrace|nxtrace/NTrace-core"
           )
+          # xui 锁定版本 v3.12.0：上游有新版时除功能更新外，还要人工查该版本
+          # 是否有已知 CVE/安全公告（面板是管理入口，旧版漏洞风险高），
+          # 确认后再更新锁定；本工作流只提醒，不自动升级、不自动改锁定。
+          # nexttrace 锁定发布资产 v1.7.7；speedtest 锁定 Ookla 官方资产 1.2.0
+          # （install.speedtest.net，无 GitHub 仓库可查 HEAD，人工核对新资产，不自动跟进）。
           lock_file="core/toolbox.sh"
           summary_file="${GITHUB_STEP_SUMMARY:-/dev/null}"
           {
-            echo "## 五工具上游检查"
+            echo "## 已开放工具上游检查"
             echo ""
             echo "| 工具 | 上游仓库 | 锁定 commit | 上游 HEAD | 状态 |"
             echo "|---|---|---|---|---|"

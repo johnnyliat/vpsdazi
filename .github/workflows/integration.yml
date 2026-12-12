@@ -11,6 +11,8 @@
 name: Integration
 
 "on":
+  push:
+    branches: [main]
   pull_request:
   schedule:
     # 每周一 03:17 UTC 跑一次（避开整点，减少排队）；发现上游镜像/工具变化导致的回归
