@@ -115,7 +115,7 @@ tool_write_gate() {
     echo "没有交互终端，不执行写入。需要执行时请在终端里手动运行。" >&2
     return 1
   fi
-  if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
+  if [ "$(tool_cap_uid)" != "0" ]; then
     echo "修改系统需要管理员权限。" >&2
     # tool_xui_sudo_hint 在本文件后面定义，运行时已全部加载；完整路径+系统级安装推荐
     if declare -F tool_xui_sudo_hint >/dev/null 2>&1; then

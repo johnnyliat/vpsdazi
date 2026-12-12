@@ -281,10 +281,10 @@ done
 for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明"; do
   if grep -qF "$absent" README.md; then bad "README无旧入口 $absent"; else ok "README无旧入口 $absent"; fi
 done
-# README 收尾：截图提前（安装之前）、分类编号表、候选警告只首屏一处（一个引用块）
-shot_line=$(grep -n 'docs/assets/home.png' README.md | head -n1 | cut -d: -f1)
+# README 收尾：首页预览提前（安装之前；真实截图待验收后补入，不引用不存在的图片）、分类编号表、候选警告只首屏一处（一个引用块）
+shot_line=$(grep -n '^\[1\] 新机一条龙优化' README.md | head -n1 | cut -d: -f1)
 install_line=$(grep -n '^## 安装与启动' README.md | head -n1 | cut -d: -f1)
-if [ -n "$shot_line" ] && [ -n "$install_line" ] && [ "$shot_line" -lt "$install_line" ]; then ok "README截图在安装之前"; else bad "README截图提前（截图$shot_line 安装$install_line）"; fi
+if [ -n "$shot_line" ] && [ -n "$install_line" ] && [ "$shot_line" -lt "$install_line" ]; then ok "README首页预览在安装之前"; else bad "README首页预览提前（预览$shot_line 安装$install_line）"; fi
 for row in '| 11 | 系统状态与磁盘 |' '| 12 | 网络检测与测速 |' '| 18 | 备份与数据迁移 |' '| 10 | 预留 | 建议 acme.sh，未验收，不执行 |' 'NextTrace | 路由追踪，需 root'; do
   if grep -qF "$row" README.md; then ok "README分类编号表含 $row"; else bad "README分类编号表含 $row"; fi
 done

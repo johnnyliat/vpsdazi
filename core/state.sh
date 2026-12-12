@@ -25,7 +25,7 @@ state_ensure_dir() {
   dir=$(state_dir)
   [ ! -L "$dir" ] || return 1
   mkdir -p "$dir" 2>/dev/null || return 1
-  [ "$(stat -c %u "$dir")" = "$(id -u)" ] || return 1
+  [ "$(stat -c %u "$dir")" = "$EUID" ] || return 1
   chmod 700 "$dir" 2>/dev/null || return 1
   echo "$dir"
 }
