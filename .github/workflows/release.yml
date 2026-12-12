@@ -16,7 +16,7 @@ name: Release
       version:
         description: "版本号（不带 v 前缀，如 1.0.0）"
         required: true
-        default: "1.3.0"
+        default: "2.2.0"
         type: string
   push:
     tags:
@@ -52,6 +52,17 @@ jobs:
           fi
           echo "本次发版版本：v${version}"
           echo "VERSION=${version}" >> "$GITHUB_ENV"
+
+      - name: 版本一致与发布清单校验
+        run: |
+          bin_ver=$(sed -n 's/^VPSDAZI_VERSION="\(.*\)"/\1/p' bin/vpsdazi | head -n1)
+          install_ver=$(sed -n 's/^VPSDAZI_RELEASE_VERSION="\(.*\)"/\1/p' install.sh | head -n1)
+          changelog_ver=$(sed -n 's/^## \([0-9][0-9.]*\).*/\1/p' CHANGELOG.md | head -n1)
+          if [ "$VERSION" != "$bin_ver" ] || [ "$VERSION" != "$install_ver" ] || [ "$VERSION" != "$changelog_ver" ]; then
+            echo "::error::版本不一致：发版=$VERSION bin=$bin_ver install=$install_ver CHANGELOG=$changelog_ver"
+            exit 1
+          fi
+          bash scripts/check-release.sh .
 
       - name: 安装 shellcheck（测试套件可能用到）
         run: |
@@ -89,7 +100,7 @@ jobs:
             "$tarball" "${tarball}.sha256" \
             --target "$GITHUB_SHA" \
             --title "vpsdazi v${VERSION}" \
-            --notes "vpsdazi v${VERSION} 公共预览（不称生产稳定）。
+            --notes "vpsdazi v${VERSION} 正式版。
 
           安装与使用见 README.md。下载后可用 sha256sum -c ${tarball}.sha256 校验文件完整性。"
           echo "已发布：v${VERSION}（${tarball} + ${tarball}.sha256）"
