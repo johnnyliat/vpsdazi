@@ -62,7 +62,7 @@ ui_section() { # 小节标题（蓝青）
 ui_clear() { # 仅交互终端清屏；非交互/哑终端不清，失败不报错
   if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then clear 2>/dev/null || true; fi
 }
-# 原创 VPSDAZI 紧凑斜体 Logo（v1.3.1 重做：斜杠/下划线/反斜杠字形语言，
+# 原创 VPSDAZI 紧凑斜体 Logo（v2.0.0 重做：斜杠/下划线/反斜杠字形语言，
 # figlet slant 风格手工原创，不复制任何上游字形；5 行、统一斜度字高、
 # 笔画连贯，黑白可读 VPSDAZI。三候选真实渲染 PNG 对比后选定本版：
 # 42 列完整版（>=44 列终端），35 列紧凑版（40-43 列），<40 纯文本。
@@ -166,7 +166,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-1.3.1}"
+  echo "${VPSDAZI_VERSION:-2.0.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -291,55 +291,16 @@ ui_home_recommend_short() {
 }
 
 ui_home() {
-  if [ -z "${_UI_HOME_CACHE_AT:-}" ] || [ "${VPSDAZI_HOME_RECHECK:-}" = "1" ]; then
-    detect_collect
-    _UI_HOME_CACHE_AT=$(date '+%H:%M:%S' 2>/dev/null || echo "")
-    VPSDAZI_HOME_RECHECK=""
-  fi
-  local mem_gb="未知" plan="" counts="" n_suggest="" n_later=0 n_ok=0
-  local n_problem=0 n_advice=0 n_pref=0 n_unknown=0 remind="暂无重要提醒"
-  if [ "${D_MEM_MB:-unknown}" != "unknown" ]; then
-    mem_gb=$(awk -v m="$D_MEM_MB" 'BEGIN{printf "%.1f GB", m/1024}')
-  fi
-  if command -v plan_generate >/dev/null 2>&1; then
-    plan=$(plan_generate 2>/dev/null)
-    if [ -n "$plan" ]; then
-      counts=$(ui_home_plan_counts "$plan")
-      read -r n_suggest n_later n_ok n_problem n_advice n_pref n_unknown <<<"$counts"
-    fi
-  fi
-  _UI_HOME_DETAIL_COUNTS="可完善 ${n_suggest:-无法确认}（问题${n_problem}·建议${n_advice}·偏好${n_pref}）需确认 ${n_later}（无法确认${n_unknown}）已符合 ${n_ok}"
-  # 最重要的一条提醒（其余在 h 详细说明）
-  if [ "${D_CLOUD_INIT_RUNNING:-no}" = "yes" ]; then remind="cloud-init 还在运行，等它完成再写入"
-  elif [ "${D_APT_BUSY:-no}" = "yes" ]; then remind="软件包管理器被占用，等结束再装包"
-  elif [ "${D_PROTECT_MODE:-no}" = "yes" ]; then remind="已有业务保护模式，危险项逐个确认（详情按 h）"
-  elif [ "${D_REBOOT_REQUIRED:-no}" = "yes" ]; then remind="系统待重启，选低峰自己重启（不自动重启）"
-  fi
+  detect_collect
+  local mem_gb="未知"
+  [ "${D_MEM_MB:-unknown}" != "unknown" ] && mem_gb=$(awk -v m="$D_MEM_MB" 'BEGIN{printf "%.1fG", m/1024}')
   ui_logo
-  ui_wrap_text "系统：${D_OS_PRETTY:-未知系统} · ${D_ARCH:-未知架构} · 内核 ${D_KERNEL:-未知}"
-  ui_wrap_text "资源：${D_CPU:-未知} 核 · 内存 ${mem_gb} · 盘已用 ${D_DISK_USED_PCT:-未知}% · 负载 ${D_LOAD%% *}"
-  # 状态人话短句+红绿灯（细项计数在 h 详细说明）
-  if [ -z "$n_suggest" ]; then
-    ui_wrap_text "状态：○ 还没体检，选 1 看看机器怎么样"
-  elif [ "$n_problem" -gt 0 ]; then
-    if ui_color_ok; then printf '\033[31m状态：● 有 %s 个问题要处理\033[0m（细项按 h）\n' "$n_problem"
-    else echo "状态：● 有 ${n_problem} 个问题要处理（细项按 h）"; fi
-  elif [ "$n_suggest" -gt 0 ]; then
-    if ui_color_ok; then printf '\033[33m状态：● 基本可用，%s 项可完善\033[0m（细项按 h）\n' "$n_suggest"
-    else echo "状态：● 基本可用，${n_suggest} 项可完善（细项按 h）"; fi
-  else
-    if ui_color_ok; then printf '\033[32m状态：● 已配好，没什么要处理的\033[0m\n'
-    else echo "状态：● 已配好，没什么要处理的"; fi
-  fi
-  ui_wrap_text "提醒：$remind"
-  ui_wrap_text "$(ui_home_recommend_short "$n_suggest")"
+  ui_wrap_text "  ${D_OS_PRETTY:-未知系统} · ${D_CPU:-?}核 ${mem_gb} · 盘已用 ${D_DISK_USED_PCT:-?}%"
   echo ""
-  ui_menu_item 1 "新机初始化（一条龙）" "体检、看本机方案，确认后配基础与安全，最后验收交接"
-  ui_menu_item 2 "常用VPS工具箱" "查 IP、测三网、跑分、管 3x-ui、做备份，先看说明卡再用"
-  ui_menu_item 3 "VPS故障排查" "机器慢、硬盘满、面板打不开、SSH 登不上，按症状只读排查"
-  ui_menu_item 4 "操作记录与恢复" "看改过什么、备份在哪，选备份恢复、导出脱敏报告"
+  ui_menu_item 1 "新机一条龙优化" "更新、防火墙、上海时间、日志、Swap/BBR、SSH、Fail2ban"
+  ui_menu_item 2 "常用 VPS 工具箱" "选数字直接运行：查IP、测三网、跑分、3x-ui、WARP"
   echo ""
-  echo "  [h] 详细说明  [r] 重新检查  [0] 退出"
+  echo "  [0] 退出"
 }
 
 # 输入 h 时由 bin 调用的详细说明

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 桩函数与 D_* 字段由被测脚本间接消费，shellcheck 看不到调用点
-# shellcheck disable=SC2034,SC2317,SC2013
+# shellcheck disable=SC2034,SC2317,SC2013,SC2016,SC2059
 # 工具箱测试：catalog 22 列 schema、五工具锁定表、tool_run 分发、
 # 适配器校验不符中止、非 tty 拒绝。独立可运行，不真跑五工具本身。
 set -u
@@ -103,10 +103,23 @@ for id in $(awk -F'\t' '!/^#/ && $15=="external" && ($16=="reviewed" || $16=="re
       else bad "锁定条目缺失：$id"; fi ;;
   esac
 done
-if [ "$(tool_lock_field netquality args)" = "-p -L -n" ]; then ok "netquality 受限参数 -p -L -n"; else bad "netquality 受限参数"; fi
-if [ "$(tool_lock_field hardwarequality args)" = "-F -p -n" ]; then ok "hardwarequality 受限参数 -F -p -n"; else bad "hardwarequality 受限参数"; fi
-# 参数依据断言：ipquality 隐私是 -p 不是 -I；tcpquality 默认不测速不上传
-if [ "$(tool_lock_field ipquality args)" = "-p" ]; then ok "ipquality 默认参数 -p 隐私模式"; else bad "ipquality 默认参数 -p 隐私模式"; fi
+if [ "$(tool_lock_field netquality args)" = "-p -L -y" ]; then ok "netquality 受限参数 -p -L -y 自动补依赖"; else bad "netquality 受限参数"; fi
+if [ "$(tool_lock_field hardwarequality args)" = "-F -p -y" ]; then ok "hardwarequality 受限参数 -F -p -y 自动补依赖"; else bad "hardwarequality 受限参数"; fi
+# 参数依据断言：ipquality 隐私是 -p 不是 -I，-y 自动装依赖不卡确认；tcpquality 默认不测速不上传
+if [ "$(tool_lock_field ipquality args)" = "-p -y" ]; then ok "ipquality 默认参数 -p -y 隐私+自动补依赖"; else bad "ipquality 默认参数 -p -y"; fi
+# WARP / 流媒体解锁：restricted 可直接运行，锁定 commit+sha256，二次下载如实标注
+for id in warp unlock-media; do
+  st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' "$CATALOG")
+  if [ "$st" = "restricted" ]; then ok "$id 受限可执行 restricted"; else bad "$id 受限可执行 restricted（实际 $st）"; fi
+  c=$(tool_lock_field "$id" commit); h=$(tool_lock_field "$id" sha256)
+  if [ "${#c}" -eq 40 ] && [ "${#h}" -eq 64 ]; then ok "$id 锁定 commit+sha256"; else bad "$id 锁定 commit+sha256"; fi
+  case "$(tool_lock_field "$id" impact)" in
+    *二次下载*未*审核*|*二次下载*未锁定*) ok "$id 二次下载如实标注" ;;
+    *) bad "$id 二次下载如实标注" ;;
+  esac
+done
+if [ "$(tool_lock_field warp repo)" = "gitlab.com/fscarmen/warp" ]; then ok "warp 官方源 GitLab fscarmen/warp"; else bad "warp 官方源 GitLab"; fi
+case "$(tool_dep_spec ipquality)" in *jq:jq*bc:bc*nc:netcat-openbsd*dig:dnsutils*ip:iproute2*) ok "ipquality 依赖表 jq/curl/bc/netcat/dnsutils/iproute" ;; *) bad "ipquality 依赖表" ;; esac
 case "$(tool_lock_field tcpquality args)" in
   *--speedtest*) bad "tcpquality 默认不测速" ;;
   *--no-rank-upload*) ok "tcpquality 默认不测速不上传" ;;
@@ -211,7 +224,7 @@ echo "ADAPTER_RC=\$?"
 EOF
 chmod +x "$TMP/run-adapter.sh"
 if command -v script >/dev/null 2>&1; then
-  out=$(script -qec "bash $TMP/run-adapter.sh" /dev/null </dev/null 2>&1)
+  out=$(printf '\n' | script -qec "bash $TMP/run-adapter.sh" /dev/null 2>&1)
   case "$out" in
     *"校验不符，已中止，未执行"*) ok "hash 不符中止" ;;
     *) bad "hash 不符中止" ;;
@@ -223,6 +236,10 @@ if command -v script >/dev/null 2>&1; then
   case "$out" in
     *"ADAPTER_RC=1"*) ok "hash 不符返回 1" ;;
     *) bad "hash 不符返回 1" ;;
+  esac
+  case "$out" in
+    *"按回车返回"*) ok "跑完停住等回车不闪退" ;;
+    *) bad "跑完停住等回车不闪退" ;;
   esac
 else
   echo "跳过：没有 script 命令，无法在 pty 里测适配器校验"
@@ -278,7 +295,7 @@ tool_run xui
 echo "XUI_MENU_RC=\$?"
 EOF
 if command -v script >/dev/null 2>&1; then
-  out=$(printf '6\n0\n' | script -qec "bash $TMP/run-xui-menu.sh" /dev/null 2>&1)
+  out=$(printf '6\n0\n\n' | script -qec "bash $TMP/run-xui-menu.sh" /dev/null 2>&1)
   case "$out" in
     *"3x-ui 管理中心"*"备份完成并校验通过"*) ok "xui 菜单选6备份并校验" ;;
     *) bad "xui 菜单选6备份并校验" ;;
@@ -335,14 +352,15 @@ done
 
 out=$("${BIN[@]}" toolbox 2)
 case "$out" in *"IP 信誉"*) ok "分类2列可执行 ipquality" ;; *) bad "分类2列可执行 ipquality" ;; esac
-case "$out" in *流媒体解锁检查*) bad "分类2不混排计划接入" ;; *) ok "分类2不混排计划接入" ;; esac
+case "$out" in *流媒体解锁检查*受限可执行*) ok "分类2列受限可执行流媒体解锁" ;; *) bad "分类2列受限可执行流媒体解锁" ;; esac
 out=$("${BIN[@]}" toolbox 3)
 case "$out" in *vnstat*iperf3*) ok "分类3含 iperf3/vnstat" ;; *) bad "分类3含 iperf3/vnstat" ;; esac
 case "$out" in *backtrace*|*AutoTrace*) bad "分类3不混排计划接入" ;; *) ok "分类3不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 13)
 case "$out" in *线路延迟与测速*) ok "toolbox 13 与菜单编号一致" ;; *) bad "toolbox 13 与菜单编号一致" ;; esac
 out=$("${BIN[@]}" toolbox candidates)
-case "$out" in *unlock-media*dd-reinstall*) ok "候选库含计划接入与高风险" ;; *) bad "候选库含计划接入与高风险" ;; esac
+case "$out" in *yabs*dd-reinstall*) ok "候选库含计划接入与高风险" ;; *) bad "候选库含计划接入与高风险" ;; esac
+case "$out" in *unlock-media*|*warp*) bad "候选库不含已开放 warp/解锁" ;; *) ok "候选库不含已开放 warp/解锁" ;; esac
 case "$out" in *未审候选*高风险隔离*) ok "候选库状态标注齐全" ;; *) bad "候选库状态标注齐全" ;; esac
 out=$("${BIN[@]}" toolbox 20)
 case "$out" in *dd-reinstall*) bad "toolbox 20 只列计划接入" ;; *) ok "toolbox 20 只列计划接入" ;; esac
@@ -367,40 +385,10 @@ case "$out" in *tcpquality*完整审核可执行*) ok "搜索三网带状态标�
 out=$("${BIN[@]}" toolbox search 硬盘满)
 case "$out" in *ncdu*) ok "搜索硬盘满命中 ncdu" ;; *) bad "搜索硬盘满命中 ncdu" ;; esac
 
-# 菜单数字路径：分类 -> 工具 -> 卡片取消 -> 逐层返回
-out=$(printf '2\n11\n1\n0\n0\n0\n0\n' | "${BIN[@]}")
-case "$out" in *服务器状态与磁盘*本机概览*干什么*) ok "菜单分类数字路径到卡片" ;; *) bad "菜单分类数字路径到卡片" ;; esac
-case "$out" in *子类*|*三大类*) bad "菜单无旧分类词" ;; *) ok "菜单无旧分类词" ;; esac
-# 常用固定顺序：1=xui 直达管理中心，2=ipquality 进卡片取消不执行
-mkdir -p "$TMP/empty-sysroot2"
-out=$(printf '2\n1\n0\n0\n' | VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$TMP/empty-sysroot2" "${BIN[@]}" 2>&1)
-case "$out" in *"[1] 安装/管理 3x-ui"*"未检测到 3x-ui"*) ok "常用1是xui管理中心" ;; *) bad "常用1是xui管理中心" ;; esac
-out=$(printf '2\n2\n0\n0\n0\n' | "${BIN[@]}")
-case "$out" in *"IP 信誉"*开始提示*) ok "常用2进ipquality卡片" ;; *) bad "常用2进ipquality卡片" ;; esac
-case "$out" in *不是交互终端*) bad "常用2取消不执行" ;; *) ok "常用2取消不执行" ;; esac
-# 搜索数字路径 + 详细说明
-out=$(printf '2\n22\n三网\n1\n2\n0\n0\n0\n0\n' | "${BIN[@]}")
-case "$out" in *搜索「三网」*详细说明*有什么好处*) ok "菜单搜索数字路径与详细卡" ;; *) bad "菜单搜索数字路径与详细卡" ;; esac
-# 候选库看卡但不能执行（选 1 被拒绝）
-out=$(printf '2\n20\n1\n1\n0\n0\n0\n0\n' | "${BIN[@]}")
-case "$out" in *候选库*流媒体解锁检查*尚未开放执行*) ok "候选库数字看卡" ;; *) bad "候选库数字看卡" ;; esac
-case "$out" in *"这个工具尚未开放执行，只能看说明"*) ok "候选工具选开始被拒绝" ;; *) bad "候选工具选开始被拒绝" ;; esac
-# 高风险专区看卡但不能执行
-out=$(printf '2\n21\n1\n1\n0\n0\n0\n0\n' | "${BIN[@]}")
-case "$out" in *高风险专区*"DD 重装系统"*高风险隔离*) ok "高风险数字看卡" ;; *) bad "高风险数字看卡" ;; esac
-case "$out" in *"这个工具尚未开放执行，只能看说明"*) ok "高风险工具选开始被拒绝" ;; *) bad "高风险工具选开始被拒绝" ;; esac
-# 收藏 / 最近数字选择
-"${BIN[@]}" toolbox fav tcpquality >/dev/null
-printf 'overview\n' > "$VPSDAZI_STATE_DIR/recent.txt"
-out=$(printf '2\n23\n1\n0\n0\n0\n0\n' | "${BIN[@]}")
-case "$out" in *我的收藏*三网回程*干什么*) ok "收藏数字选择到卡片" ;; *) bad "收藏数字选择到卡片" ;; esac
-out=$(printf '2\n24\n1\n0\n0\n0\n0\n' | "${BIN[@]}")
-case "$out" in *最近使用*本机概览*干什么*) ok "最近数字选择到卡片" ;; *) bad "最近数字选择到卡片" ;; esac
-# ID 直达与 run 拒绝计划接入
-out=$(printf '2\ntcpquality\n0\n0\n0\n' | "${BIN[@]}")
-case "$out" in *三网回程*开始提示*) ok "菜单 ID 直达卡片" ;; *) bad "菜单 ID 直达卡片" ;; esac
-"${BIN[@]}" run warp >/dev/null 2>&1; rc=$?
-if [ "$rc" -eq 2 ]; then ok "run 计划接入拒绝执行"; else bad "run 计划接入拒绝执行（实际 $rc）"; fi
+# 菜单数字路径由 bin 菜单层负责（常用直达运行、无说明卡）；此处只测 tool_run 分发
+out=$("${BIN[@]}" run warp </dev/null 2>&1); rc=$?
+if [ "$rc" -eq 2 ]; then ok "run warp 非tty拒绝（需交互确认）"; else bad "run warp 非tty拒绝（实际 $rc）"; fi
+case "$out" in *"不是交互终端"*) ok "run warp 非tty说明原因" ;; *) bad "run warp 非tty说明原因" ;; esac
 unset VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR
 
 # ---------- 运行前能力检查（表驱动，禁止/危险确认路径） ----------
@@ -413,6 +401,27 @@ for id in $(awk -F'\t' '!/^#/ && ($16=="enabled" || $16=="reviewed" || $16=="res
     *) bad "能力检查表覆盖：$id" ;;
   esac
 done
+# 回归（2026-12-12 实测）：tool_cap_running 不能把自己/祖先命令行里的
+# 工具名误判为同类在跑（vpsdazi run rsync 曾永远被禁止）；真有同类要检出；
+# iperf3 服务端是对端不算冲突。speedtest 解包须 --no-same-owner（root 下
+# tar 保留属主 uid 10000 会失败）；上游 Ctrl-C 不能连搭子一起杀（trap INT）。
+if bash -c '. "$1/core/toolbox.sh"; tool_cap_running rsync' _ "$ROOT" rsync; then
+  bad "同类检查不误判自己命令行"
+else
+  ok "同类检查不误判自己命令行"
+fi
+bash -c 'exec -a rsync sleep 5' &
+_fake_rsync_pid=$!
+sleep 1
+if tool_cap_running rsync; then ok "同类检查检出真在跑的 rsync"; else bad "同类检查检出真在跑的 rsync"; fi
+kill "$_fake_rsync_pid" 2>/dev/null || true
+bash -c 'exec -a "iperf3 -s -p 15201" sleep 5' &
+_fake_iperf_pid=$!
+sleep 1
+if tool_cap_running iperf3; then bad "iperf3 服务端不算同类冲突"; else ok "iperf3 服务端不算同类冲突"; fi
+kill "$_fake_iperf_pid" 2>/dev/null || true
+check "speedtest 解包 --no-same-owner" grep -q 'tar --no-same-owner' "$ROOT/core/toolbox.sh"
+check "上游运行父进程捕获 INT" grep -q "trap ':' INT" "$ROOT/core/toolbox.sh"
 # 桩：root、资源充足、同类未在跑；逐项改字段测禁止路径
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 tool_cap_uid() { echo 0; }
@@ -466,12 +475,12 @@ if grep -q '不要在重要业务机上运行' "$ROOT/core/toolbox.sh"; then ok 
 confirm_danger() { return 0; }
 out=$(tool_capability_check nodequality 2>&1); rc=$?
 if [ "$rc" -eq 0 ]; then ok "NodeQuality 能力检查放行到执行层确认"; else bad "NodeQuality 能力检查放行（实际 $rc）"; fi
-# 已有业务冲突警告走危险确认
+# 已有业务冲突只提示不重复确认（确认只在执行层一次）
 D_PROTECT_MODE="yes"
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { return 1; }
 out=$(tool_capability_check bbr 2>&1); rc=$?
-if [ "$rc" -eq 2 ]; then ok "已有业务冲突危险确认拒绝则取消"; else bad "已有业务冲突危险确认拒绝则取消（实际 $rc）"; fi
+if [ "$rc" -eq 0 ]; then ok "已有业务冲突只提示不重复确认"; else bad "已有业务冲突只提示不重复确认（实际 $rc）"; fi
 case "$out" in *"已有业务"*) ok "已有业务冲突说明" ;; *) bad "已有业务冲突说明" ;; esac
 D_PROTECT_MODE="no"
 tool_is_tty() { [ -t 0 ] && [ -t 1 ]; }
@@ -501,11 +510,6 @@ case "$out" in *"网络排查"*"向导结束"*) ok "网络排查向导可中途�
 # 向导执行只读步（状态），其余跳过
 out=$(printf 'y\n\n\n\n' | "${BIN[@]}" wizard new)
 case "$out" in *"运行前检查"*"本机概览"*) ok "新机验收向导执行只读状态步" ;; *) bad "新机验收向导执行只读状态步" ;; esac
-# 菜单数字 25 进向导、跳过、返回
-out=$(printf '2\n25\n\n\n\n\n0\n0\n' | "${BIN[@]}")
-case "$out" in *"25 新机验收"*"新机验收"*"已跳过"*) ok "菜单25新机验收向导" ;; *) bad "菜单25新机验收向导" ;; esac
-out=$(printf '2\n26\nq\n0\n0\n' | "${BIN[@]}")
-case "$out" in *"26 网络排查"*"网络排查"*) ok "菜单26网络排查向导" ;; *) bad "菜单26网络排查向导" ;; esac
 # 27 未装 3x-ui 时如实说明（SYSROOT 隔离，不看真实机器）
 mkdir -p "$TMP/empty-sysroot"
 out=$(VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$TMP/empty-sysroot" "${BIN[@]}" wizard xui </dev/null 2>&1); rc=$?
@@ -586,57 +590,13 @@ out=$(COLUMNS=40 "${BIN[@]}" toolbox)
 case "$out" in *"11 服务器状态与磁盘"*"25 新机验收"*) ok "窄终端工具箱编号齐全" ;; *) bad "窄终端工具箱编号齐全" ;; esac
 out=$(COLUMNS=40 "${BIN[@]}" toolbox tcpquality)
 case "$out" in *"干什么："*"何时用："*"影响："*) ok "窄终端卡片三问齐全" ;; *) bad "窄终端卡片三问齐全" ;; esac
-# 执行后中文总结（只读 overview 真跑）
+# 跑完不做无意义总结（只读 overview 真跑）
 out=$("${BIN[@]}" run overview)
-case "$out" in *"中文总结"*"检测了什么："*"发现什么："*"意义："*"下一步："*) ok "执行后中文总结框架" ;; *) bad "执行后中文总结框架" ;; esac
+case "$out" in *"中文总结"*|*"检测了什么："*) bad "跑完无无意义总结" ;; *) ok "跑完无无意义总结" ;; esac
 unset VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR
 
-# ---------- 操作记录与恢复数字菜单（首页4） ----------
-HIST_TMP="$TMP/history-menu"
-mkdir -p "$HIST_TMP/state/backups/20261212-100000-testmod/etc" "$HIST_TMP/sysroot/etc"
-printf 'old-content\n' > "$HIST_TMP/state/backups/20261212-100000-testmod/etc/demo.conf"
-printf 'new-content\n' > "$HIST_TMP/sysroot/etc/demo.conf"
-hist_sha=$(tool_sha256_of "$HIST_TMP/state/backups/20261212-100000-testmod/etc/demo.conf")
-printf '/etc/demo.conf\t%s\t%s\t2026-12-12 10:00:00\n' "$HIST_TMP/state/backups/20261212-100000-testmod/etc/demo.conf" "$hist_sha" \
-  > "$HIST_TMP/state/backups/20261212-100000-testmod/manifest.tsv"
-printf 'saved_at=2026-12-12 10:00:00\nD_OS_PRETTY=Debian GNU/Linux 13\nD_SSH_PORTS=22\nD_FW=ufw-active\nD_BBR=bbr\nD_SWAP_MB=1024\nD_TIMEZONE=Asia/Shanghai\nD_FAILED_SERVICES=0\nD_LISTENERS=22\n' > "$HIST_TMP/state/baseline.txt"
-printf '2026-12-12 10:00:00|oneclick|finish|一条龙结束，失败标记：0\n' > "$HIST_TMP/state/history.log"
-hist_new_sha=$(tool_sha256_of "$HIST_TMP/sysroot/etc/demo.conf")
-printf '2026-12-12 10:00:00\t/etc/demo.conf\t%s\t%s\ttestmod\n' "$hist_sha" "$hist_new_sha" > "$HIST_TMP/state/managed.tsv"
-export VPSDAZI_FIXTURE_DIR="$ROOT/tests/fixtures/debian13-new"
-# 数字路径 1-6 + 恢复选0取消 + 导出报告
-out=$(printf '4\n1\n2\n3\n4\n5\n0\n6\n0\n0\n' | VPSDAZI_STATE_DIR="$HIST_TMP/state" VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$HIST_TMP/sysroot" "${BIN[@]}")
-for needle in "1 看上次初始化结果" "上次初始化结果" "历史记录" "备份列表" "配置备份" "配置变化" "选备份恢复" "已返回，没有恢复" "已导出脱敏报告"; do
-  case "$out" in *"$needle"*) ok "变更恢复菜单含：$needle" ;; *) bad "变更恢复菜单含：$needle" ;; esac
-done
-if ls "$HIST_TMP/state"/report-*.txt >/dev/null 2>&1; then ok "脱敏报告导出到状态目录"; else bad "脱敏报告导出到状态目录"; fi
-# 非 tty 选备份只预览不覆盖
-out=$(printf '4\n5\n1\n0\n0\n' | VPSDAZI_STATE_DIR="$HIST_TMP/state" VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$HIST_TMP/sysroot" "${BIN[@]}" 2>&1)
-case "$out" in *"恢复预览"*"覆盖下面文件"*"只做了预览"*) ok "恢复前预览且非tty不覆盖" ;; *) bad "恢复前预览且非tty不覆盖" ;; esac
-if grep -q 'new-content' "$HIST_TMP/sysroot/etc/demo.conf"; then ok "非tty恢复未覆盖文件"; else bad "非tty恢复未覆盖文件"; fi
-if command -v script >/dev/null 2>&1; then
-  # pty 危险确认取消：文件不变
-  out=$(printf '4\n5\n1\nn\n0\n0\n' | VPSDAZI_STATE_DIR="$HIST_TMP/state" VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$HIST_TMP/sysroot" script -qec "bash $ROOT/bin/vpsdazi" /dev/null 2>&1)
-  case "$out" in *"已取消恢复，没有覆盖任何文件"*) ok "恢复危险确认取消" ;; *) bad "恢复危险确认取消" ;; esac
-  if grep -q 'new-content' "$HIST_TMP/sysroot/etc/demo.conf"; then ok "取消恢复文件不变"; else bad "取消恢复文件不变"; fi
-  # pty 危险确认执行：先备份现状、覆盖、验证
-  out=$(printf '4\n5\n1\ny\n0\n0\n' | VPSDAZI_STATE_DIR="$HIST_TMP/state" VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$HIST_TMP/sysroot" script -qec "bash $ROOT/bin/vpsdazi" /dev/null 2>&1)
-  case "$out" in *"现状已备份"*"已恢复并验证"*"恢复完成并逐文件验证通过"*) ok "恢复先备份现状并验证" ;; *) bad "恢复先备份现状并验证" ;; esac
-  if grep -q 'old-content' "$HIST_TMP/sysroot/etc/demo.conf"; then ok "恢复后文件为备份内容"; else bad "恢复后文件为备份内容"; fi
-  if find "$HIST_TMP/state/backups" -maxdepth 1 -type d -name '*pre-restore*' | grep -q .; then
-    ok "恢复前现状备份保留"
-  else
-    bad "恢复前现状备份保留"
-  fi
-else
-  echo "跳过：没有 script 命令，无法在 pty 里测恢复确认/取消"
-fi
-# CLI history 只读兼容保留
-out=$(VPSDAZI_STATE_DIR="$HIST_TMP/state" "${BIN[@]}" history)
-case "$out" in *"操作记录与恢复"*) ok "CLI history 只读兼容" ;; *) bad "CLI history 只读兼容" ;; esac
-unset VPSDAZI_FIXTURE_DIR
-
-# 1.3.1 CLI
+# 操作记录菜单入口已随首页改版移除，不在此测 bin 菜单层
+# 2.0.0 CLI
 out=$("${BIN[@]}" doctor)
 case "$out" in *"自检（只读）"*"没有改动"*) ok "CLI doctor 只读自检" ;; *) bad "CLI doctor 只读自检" ;; esac
 out=$("${BIN[@]}" rollback 2>&1)
@@ -647,6 +607,192 @@ out=$("${BIN[@]}" toolbox search 晚上慢)
 case "$out" in *tcpquality*|*netquality*) ok "搜索别名晚上慢命中三网" ;; *) bad "搜索别名晚上慢命中三网" ;; esac
 
 
+
+# ---------- 依赖静默补齐 / 原生 x-ui / 上游 /dev/tty 与退出码 ----------
+# 依赖：假 apt-get 记录参数，缺 jq/bc/nc 时静默 -y -qq 装对应包，不读 stdin 确认
+mkdir -p "$TMP/depbin"
+cat > "$TMP/depbin/apt-get" <<EOF
+#!/usr/bin/env bash
+echo "APT:\$* DEBIAN_FRONTEND=\$DEBIAN_FRONTEND" >> "$TMP/apt.log"
+case "\$*" in *install*) touch "$TMP/dep-installed" ;; esac
+EOF
+chmod +x "$TMP/depbin/apt-get"
+cat > "$TMP/run-deps.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" VPSDAZI_TEST_MODE=0
+export PATH="$TMP/depbin:\$PATH"
+. "$ROOT/core/toolbox.sh"
+tool_cap_uid() { echo 0; }
+tool_dep_present() { case "\$1" in jq|bc|nc) [ -f "$TMP/dep-installed" ] ;; *) return 0 ;; esac; }
+tool_ensure_deps ipquality </dev/null
+echo "DEPS_RC=\$?"
+EOF
+out=$(bash "$TMP/run-deps.sh" 2>&1)
+case "$out" in *"依赖已补齐"*"DEPS_RC=0"*) ok "缺依赖自动补齐成功" ;; *) bad "缺依赖自动补齐成功" ;; esac
+if grep -q 'APT:update -qq DEBIAN_FRONTEND=noninteractive' "$TMP/apt.log" \
+   && grep -q 'APT:install -y -qq jq bc netcat-openbsd' "$TMP/apt.log"; then
+  ok "apt 静默安装 -y -qq noninteractive"
+else
+  bad "apt 静默安装 -y -qq noninteractive"
+fi
+
+if command -v script >/dev/null 2>&1; then
+  # 上游成功路径：假 curl 给校验对得上的脚本，脚本从 /dev/tty 读输入、退出 7，
+  # 搭子捕获退出码、总结并停住等回车（喂上游输入 + 回车）
+  printf '#!/usr/bin/env bash\nIFS= read -r line; echo "UPSTREAM-GOT:$line"; exit 7\n' > "$TMP/fake-upstream.sh"
+  fake_sha=$(tool_sha256_of "$TMP/fake-upstream.sh")
+  awk -F'\t' -v OFS='\t' -v h="$fake_sha" '$1=="ipquality"{$6=h} {print}' "$ROOT/catalog/locks.tsv" > "$TMP/locks-fake.tsv"
+  cat > "$TMP/bin/curl-ok" <<EOF
+#!/usr/bin/env bash
+out=""
+while [ "\$#" -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; *) shift ;; esac; done
+cp "$TMP/fake-upstream.sh" "\$out"
+EOF
+  chmod +x "$TMP/bin/curl-ok"
+  mkdir -p "$TMP/okbin"; cp "$TMP/bin/curl-ok" "$TMP/okbin/curl"
+  cat > "$TMP/run-upstream.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" LOCKS_FILE="$TMP/locks-fake.tsv"
+export PATH="$TMP/okbin:\$PATH"
+. "$ROOT/core/toolbox.sh"
+confirm_yes() { return 0; }
+confirm_danger() { return 0; }
+tool_run ipquality
+echo "UPSTREAM_RC=\$?"
+EOF
+  out=$(printf 'hello-tty\n\n' | script -qec "bash $TMP/run-upstream.sh" /dev/null 2>&1)
+  case "$out" in *"UPSTREAM-GOT:hello-tty"*) ok "上游原生交互读到终端输入" ;; *) bad "上游原生交互读到终端输入" ;; esac
+  case "$out" in *"UPSTREAM_RC=7"*) ok "上游退出码7被捕获不闪退" ;; *) bad "上游退出码7被捕获不闪退" ;; esac
+  case "$out" in *"已结束，退出码 7"*"按回车返回"*) ok "上游跑完报退出码并停住回车" ;; *) bad "上游跑完报退出码并停住回车" ;; esac
+  case "$out" in *"中文总结"*) bad "上游跑完无无意义总结" ;; *) ok "上游跑完无无意义总结" ;; esac
+
+  # xui 已装：直接进原生菜单（假 /usr/bin/x-ui 读终端输入），不进搭子管理中心
+  mkdir -p "$TMP/sysroot-native/usr/local/x-ui" "$TMP/sysroot-native/etc/x-ui" "$TMP/sysroot-native/usr/bin"
+  printf 'fake-db' > "$TMP/sysroot-native/etc/x-ui/x-ui.db"
+  cat > "$TMP/sysroot-native/usr/bin/x-ui" <<'FAKE'
+#!/usr/bin/env bash
+IFS= read -r line; echo "NATIVE-XUI-MENU:$line"; exit 0
+FAKE
+  chmod +x "$TMP/sysroot-native/usr/bin/x-ui"
+  cat > "$TMP/run-xui-native.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" VPSDAZI_TEST_MODE=1
+export VPSDAZI_SYSROOT="$TMP/sysroot-native" VPSDAZI_STATE_DIR="$TMP/state"
+. "$ROOT/core/toolbox.sh"
+tool_run xui
+echo "XUI_NATIVE_RC=\$?"
+EOF
+  out=$(printf 'native-choice\n\n' | script -qec "bash $TMP/run-xui-native.sh" /dev/null 2>&1)
+  case "$out" in *"直接进入原生 x-ui 管理菜单"*"NATIVE-XUI-MENU:native-choice"*) ok "xui已装直接进原生菜单" ;; *) bad "xui已装直接进原生菜单" ;; esac
+  case "$out" in *"== 3x-ui 管理中心 =="*) bad "xui已装不进搭子管理中心" ;; *) ok "xui已装不进搭子管理中心" ;; esac
+  case "$out" in *"XUI_NATIVE_RC=0"*) ok "xui原生菜单退出码捕获" ;; *) bad "xui原生菜单退出码捕获" ;; esac
+
+  # xui 未装：官方安装（桩）装完直接进原生菜单
+  mkdir -p "$TMP/sysroot-fresh"
+  cat > "$TMP/run-xui-fresh.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" VPSDAZI_TEST_MODE=1
+export VPSDAZI_SYSROOT="$TMP/sysroot-fresh" VPSDAZI_STATE_DIR="$TMP/state"
+. "$ROOT/core/toolbox.sh"
+tool_run_external() { echo "OFFICIAL-INSTALL:\$1"
+  mkdir -p "$TMP/sysroot-fresh/usr/local/x-ui" "$TMP/sysroot-fresh/usr/bin"
+  printf '#!/usr/bin/env bash\necho NATIVE-AFTER-INSTALL\n' > "$TMP/sysroot-fresh/usr/bin/x-ui"
+  chmod +x "$TMP/sysroot-fresh/usr/bin/x-ui"; return 0; }
+tool_run xui
+echo "XUI_FRESH_RC=\$?"
+EOF
+  out=$(printf '\n' | script -qec "bash $TMP/run-xui-fresh.sh" /dev/null 2>&1)
+  case "$out" in *"OFFICIAL-INSTALL:xui"*"NATIVE-AFTER-INSTALL"*) ok "xui未装官方安装后进原生菜单" ;; *) bad "xui未装官方安装后进原生菜单" ;; esac
+  # 每个展示的脚本类工具实际启动一遍：假上游回显参数，逐个 tool_run
+  printf '#!/usr/bin/env bash\necho "STARTED:$0 $*"\n' > "$TMP/fake-start.sh"
+  start_sha=$(tool_sha256_of "$TMP/fake-start.sh")
+  awk -F'\t' -v OFS='\t' -v h="$start_sha" '$2=="script"{$6=h} {print}' "$ROOT/catalog/locks.tsv" > "$TMP/locks-start.tsv"
+  mkdir -p "$TMP/startbin"
+  cat > "$TMP/startbin/curl" <<EOF
+#!/usr/bin/env bash
+out=""
+while [ "\$#" -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; *) shift ;; esac; done
+cp "$TMP/fake-start.sh" "\$out"
+EOF
+  chmod +x "$TMP/startbin/curl"
+  for tid in ipquality tcpquality nodequality tcpfit netquality hardwarequality warp unlock-media; do
+    cat > "$TMP/run-start.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" LOCKS_FILE="$TMP/locks-start.tsv" VPSDAZI_TEST_MODE=1
+export PATH="$TMP/startbin:\$PATH"
+. "$ROOT/core/toolbox.sh"
+confirm_yes() { return 0; }
+confirm_danger() { return 0; }
+D_ARCH="x86_64"; D_MEM_AVAIL_MB="8192"; D_DISK_FREE_GB="50"; D_DISK_USED_PCT="10"
+tool_run $tid
+echo "START_RC=\$?"
+EOF
+    out=$(printf '\n' | script -qec "bash $TMP/run-start.sh" /dev/null 2>&1)
+    case "$out" in *"STARTED:"*"START_RC=0"*) ok "实际启动：$tid" ;; *) bad "实际启动：$tid" ;; esac
+  done
+  # 二进制工具实际启动：nexttrace 假资产 + speedtest 假 tar 包，sha 覆盖锁定表
+  printf '#!/usr/bin/env bash\necho "STARTED:nexttrace $*"\n' > "$TMP/fake-nexttrace"
+  mkdir -p "$TMP/stpkg"; printf '#!/usr/bin/env bash\necho "STARTED:speedtest $*"\n' > "$TMP/stpkg/speedtest"
+  chmod +x "$TMP/stpkg/speedtest"; tar -czf "$TMP/fake-speedtest.tgz" -C "$TMP/stpkg" speedtest
+  nt_sha=$(tool_sha256_of "$TMP/fake-nexttrace"); st_sha=$(tool_sha256_of "$TMP/fake-speedtest.tgz")
+  awk -F'\t' -v OFS='\t' -v a="$nt_sha" -v b="$st_sha" '$1=="nexttrace"{$6=a} $1=="speedtest"{$6=b} {print}' "$ROOT/catalog/locks.tsv" > "$TMP/locks-bin.tsv"
+  for tid in nexttrace speedtest; do
+    if [ "$tid" = "nexttrace" ]; then asset="$TMP/fake-nexttrace"; feed='example.com\n\n'; else asset="$TMP/fake-speedtest.tgz"; feed='y\n\n'; fi
+    mkdir -p "$TMP/binbin"
+    cat > "$TMP/binbin/curl" <<EOF
+#!/usr/bin/env bash
+out=""
+while [ "\$#" -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; *) shift ;; esac; done
+cp "$asset" "\$out"
+EOF
+    chmod +x "$TMP/binbin/curl"
+    cat > "$TMP/run-bin.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" LOCKS_FILE="$TMP/locks-bin.tsv" VPSDAZI_TEST_MODE=1
+export PATH="$TMP/binbin:\$PATH"
+. "$ROOT/core/toolbox.sh"
+confirm_danger() { return 0; }
+D_ARCH="x86_64"; D_MEM_AVAIL_MB="8192"; D_DISK_FREE_GB="50"; D_DISK_USED_PCT="10"
+tool_run $tid
+echo "BIN_RC=\$?"
+EOF
+    out=$(printf "$feed" | script -qec "bash $TMP/run-bin.sh" /dev/null 2>&1)
+    case "$out" in *"STARTED:$tid"*"BIN_RC=0"*) ok "实际启动：$tid" ;; *) bad "实际启动：$tid" ;; esac
+  done
+  # 发行版包工具实际启动：假命令在 PATH，pty 里逐个 tool_run
+  mkdir -p "$TMP/pkgbin"
+  for c in htop ncdu mtr iperf3 vnstat rsync; do
+    printf '#!/usr/bin/env bash\necho "STARTED:%s $*"\n' "$c" > "$TMP/pkgbin/$c"; chmod +x "$TMP/pkgbin/$c"
+  done
+  cat > "$TMP/run-pkg.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" VPSDAZI_TEST_MODE=1
+export PATH="$TMP/pkgbin:\$PATH"
+. "$ROOT/core/toolbox.sh"
+D_ARCH="x86_64"; D_MEM_AVAIL_MB="8192"; D_DISK_FREE_GB="50"; D_DISK_USED_PCT="10"
+tool_run htop; tool_run ncdu; tool_run mtr example.com
+tool_run iperf3 -c 127.0.0.1; tool_run vnstat; tool_run rsync -av /tmp/ /tmp/
+echo PKG_DONE
+EOF
+  out=$(printf '\n\n\n\n\n\n' | script -qec "bash $TMP/run-pkg.sh" /dev/null 2>&1)
+  for c in htop ncdu mtr iperf3 vnstat rsync; do
+    case "$out" in *"STARTED:$c"*) ok "实际启动：$c" ;; *) bad "实际启动：$c" ;; esac
+  done
+else
+  echo "跳过：没有 script 命令，无法在 pty 里测上游交互/原生 x-ui"
+fi
+# 内置只读工具实际启动（非 tty 可跑）
+for tid in overview firewall-check listeners failed-services apt-diagnose backup-local nat-ipv6; do
+  out=$(tool_run "$tid" </dev/null 2>&1); rc=$?
+  if [ "$rc" -eq 0 ]; then ok "实际启动只读：$tid"; else bad "实际启动只读：$tid（rc=$rc）"; fi
+done
 
 echo ""
 echo "test-toolbox：通过 $PASS，失败 $FAIL"

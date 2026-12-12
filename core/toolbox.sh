@@ -6,8 +6,9 @@
 # - external+reviewed：完整审核可执行，锁定 commit/资产 + sha256，
 #   下载校验、用户确认后才运行；校验不符绝不执行。
 # - external+restricted：入口锁定但二次下载动态代码未完整审核
-#   （NodeQuality/NetQuality/HardwareQuality），受限参数+单独危险确认。
-# - reviewed-closed：已审核但决定不开放（如流媒体解锁浮动广告脚本）。
+#   （NodeQuality/NetQuality/HardwareQuality/WARP/流媒体解锁），
+#   受限参数+单独危险确认；二次下载如实标注，不称完整审核。
+# - reviewed-closed：已审核但决定不开放执行。
 # - reference：未审候选，只看说明，返回 2。disabled：高风险隔离，返回 2。
 # step_* / confirm_* 由 exec.sh 提供，本文件只调用不实现；
 # history_append / state_dir 由 state.sh 提供，存在才调用。
@@ -72,6 +73,26 @@ tool_require_fn() {
 
 tool_is_tty() {
   [ -t 0 ] && [ -t 1 ]
+}
+
+# 上游原生交互：一律 </dev/tty 读终端，不吃调用方的 stdin（菜单/管道
+# 重定向都不会把上游菜单的输入吞掉）；退出码原样捕获返回，不闪退——
+# 跑完由 tool_pause_after_run 停住等回车（失败也停）。
+TOOL_RAN_UPSTREAM=0
+tool_run_tty() { # $@=命令；stdin 接 /dev/tty（可用时），返回其退出码
+  TOOL_RAN_UPSTREAM=1
+  # Ctrl-C 只停上游工具、不连搭子一起杀：父 shell 捕获 INT（子进程 exec
+  # 时捕获型信号自动恢复默认，上游仍能被 Ctrl-C 停掉），跑完恢复。
+  # 实测发现不加时上游被 Ctrl-C 后搭子也跟着 SIGINT 退出、回不了菜单。
+  trap ':' INT
+  local rc
+  if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    "$@" </dev/tty; rc=$?
+  else
+    "$@"; rc=$?
+  fi
+  trap - INT
+  return "$rc"
 }
 
 # 写入类单项入口的把关：与一条龙同一标准（交互终端、root、已实测系统）。
@@ -172,13 +193,20 @@ tool_cap_table() {
       echo "no|x86_64,aarch64|64|0|low|none|只探测路径不改系统；路径IP发给官方API标注，Ctrl-C停" ;;
     speedtest)
       echo "no|x86_64,aarch64|128|0|high|running|测速耗流量、结果上传Ookla；不改系统配置" ;;
+    warp)
+      echo "yes|any|256|1|low|business+running|改出口/路由前先想清业务影响；卸载或开关用 WARP 菜单自身选项（warp u / warp o），入口锁定但二次下载浮动未完整审核" ;;
+    unlock-media)
+      echo "no|any|128|0|low|none|只查询不改系统；入口锁定，但结尾浮动广告脚本与数据二次下载未锁定，结果以目标服务实测为准" ;;
     *) echo "no|any|0|0|none|none|无法确认" ;;
   esac
 }
 
 tool_cap_uid() { id -u 2>/dev/null || echo 1000; }
 
-# 同类进程是否在跑（只看进程名，不读命令行敏感参数）；测试可重定义本函数
+# 同类进程是否在跑；测试可重定义本函数。
+# 必须排除自己和祖先进程：`vpsdazi run rsync` 的命令行本身含 rsync，
+# pgrep -f 会把自己误判成「已有同类在跑」而永远禁止（实测发现）。
+# iperf3 服务端（-s）是测速对端、不是冲突，只认另一个客户端（-c）。
 tool_cap_running() {
   local pat=""
   case "$1" in
@@ -190,7 +218,45 @@ tool_cap_running() {
     *) return 1 ;;
   esac
   command -v pgrep >/dev/null 2>&1 || return 1
-  pgrep -f "$pat" >/dev/null 2>&1
+  local ancestors=" $$ " p="$$" ppid pid cmdline next_ppid
+  while [ "$p" -gt 1 ] 2>/dev/null; do
+    ppid=$(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null | awk '{print $2}')
+    case "$ppid" in ''|*[!0-9]*|0|1) break ;; esac
+    ancestors="$ancestors$ppid "
+    p="$ppid"
+  done
+  for pid in $(pgrep -f "$pat" 2>/dev/null); do
+    case "$ancestors" in *" $pid "*) continue ;; esac
+    # 自己的子进程（如 $(pgrep) 子 shell 继承同一命令行）也不算同类在跑
+    p="$pid"; ppid=""
+    # 候选已消失（如 $(pgrep) 的瞬时子 shell）：不再算在跑
+    [ -r "/proc/$pid/stat" ] || continue
+    while [ "$p" -gt 1 ] 2>/dev/null; do
+      next_ppid=$(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null | awk '{print $2}')
+      case "$next_ppid" in ''|*[!0-9]*) break ;; esac
+      ppid="$next_ppid"
+      case "$ppid" in 0|1) break ;; esac
+      [ "$ppid" = "$$" ] && break
+      p="$ppid"
+    done
+    # 后代里只有继承搭子命令行的子 shell（如 $(pgrep)）不算；
+    # 真被启动的同类工具（命令行不含 vpsdazi）仍算在跑
+    if [ "${ppid:-}" = "$$" ]; then
+      cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+      case "$cmdline" in *vpsdazi*|*toolbox.sh*) continue ;; esac
+    fi
+    # 首跳就读不到父进程 = 候选已消失，不算在跑
+    [ -n "${ppid:-}" ] || continue
+    if [ "$1" = "iperf3" ]; then
+      cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+      case " $cmdline " in
+        *" -c "*|*" --client "*) ;;
+        *) continue ;;
+      esac
+    fi
+    return 0
+  done
+  return 1
 }
 
 tool_cap_num() { # 是非负整数输出本身，否则输出空
@@ -212,7 +278,7 @@ EOF
   if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then traffic="high"; fi
   local arch="${D_ARCH:-unknown}"
   case "$arch" in amd64) arch="x86_64" ;; arm64) arch="aarch64" ;; esac
-  local uid mem_avail disk_free disk_pct blockers="" warnings="" _confirm_fn=confirm_danger _confirm_msg=""
+  local uid mem_avail disk_free disk_pct blockers="" warnings=""
   uid=$(tool_cap_uid)
   mem_avail=$(tool_cap_num "${D_MEM_AVAIL_MB:-}")
   disk_free=$(tool_cap_num "${D_DISK_FREE_GB:-}")
@@ -294,7 +360,7 @@ EOF
       fi ;;
   esac
   case "$id" in
-    nodequality|netquality|hardwarequality)
+    nodequality|netquality|hardwarequality|warp|unlock-media)
       warnings="${warnings}审核范围降级：入口脚本锁定，但二次下载动态代码未完整审核，不称完整审核；" ;;
   esac
   echo "运行前检查（$id）：架构 $arch（支持 $archs）｜权限需求 $root_req（当前 uid=$uid）｜可用内存 ${mem_avail:-无法确认}MB（下限 ${min_mem}MB）｜可用磁盘 ${disk_free:-无法确认}GB（下限 ${min_disk}GB）｜流量风险 $traffic"
@@ -308,33 +374,9 @@ EOF
     return 2
   fi
   if [ -n "$warnings" ]; then
+    # 只提示不确认：每个工具只在执行层确认一次（外部危险确认/单项步
+    # 自身确认），不在这里重复弹确认；硬伤已在上面 blockers 禁止。
     echo "运行前风险提示（$id）：$warnings"
-    # 只读/管理中心只提示不拦；下游已有危险确认的（xui 安装、tcpfit、tcpquality 测速）不重复确认
-    case "$id" in
-      overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6|xui|tcpfit|nodequality|netquality|hardwarequality)
-        return 0 ;;
-    esac
-    if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then return 0; fi
-    if [ "$test_sysroot" -eq 1 ]; then
-      echo "（隔离测试模式：风险已提示，确认由执行层逐项把关。）"
-      return 0
-    fi
-    if ! tool_is_tty; then
-      echo "$id 有上述风险，需要交互终端单独危险确认；当前不是交互终端，已拒绝执行。" >&2
-      return 2
-    fi
-    # 只读查询工具普通确认；改系统/耗流量/未完整审核才危险确认
-    case "$id" in
-      ipquality|nexttrace) _confirm_fn=confirm_yes ;;
-      tcpquality) [ "${1:-}" = "speedtest" ] && _confirm_fn=confirm_danger || _confirm_fn=confirm_yes ;;
-      *) _confirm_fn=confirm_danger ;;
-    esac
-    tool_require_fn "$_confirm_fn" "运行前风险确认 $id" || return 2
-    if [ "$_confirm_fn" = "confirm_danger" ]; then _confirm_msg="看清上面风险后，仍要运行 $id 吗？这是单独危险确认。"; else _confirm_msg="看清上面风险后，仍要运行 $id 吗？"; fi
-    if ! "$_confirm_fn" "$_confirm_msg"; then
-      echo "已取消，没有运行 $id。"
-      return 2
-    fi
   fi
   return 0
 }
@@ -366,10 +408,14 @@ tool_readonly_firewall() {
   echo "防火墙：${D_FW:-unknown}　规则条数：${D_FW_RULES:-unknown}　入站默认策略：${D_FW_DEFAULT_IN:-unknown}"
   echo "SSH 监听端口：${D_SSH_PORTS:-unknown}（证据置信度：${D_SSH_PORTS_CONFIDENCE:-unknown}）"
   echo "本机监听端口：${D_LISTENERS:-unknown}"
-  if [ -n "${D_LISTENER_DETAIL:-}" ]; then
-    echo "监听明细（协议 地址:端口 进程）："
-    printf '%s\n' "$D_LISTENER_DETAIL"
-  fi
+  case "${D_LISTENER_DETAIL:-}" in
+    ''|none) echo "监听明细：无监听端口。" ;;
+    unknown) echo "监听明细：无法确认。" ;;
+    *)
+      echo "监听明细（协议 地址:端口 进程）："
+      printf '%s\n' "$D_LISTENER_DETAIL"
+      ;;
+  esac
   echo "未知监听端口：${D_UNKNOWN_LISTENERS:-unknown}"
   echo "Docker 发布端口：${D_DOCKER_PUBLISHED:-unknown}"
   echo "说明：本机检查不能证明云安全组已放行；Docker 发布端口可能绕过 UFW 常规规则，要单独看。"
@@ -378,14 +424,20 @@ tool_readonly_firewall() {
 tool_readonly_listeners() {
   tool_detect_refresh
   echo "== 端口占用与暴露（只读）=="
-  if [ -n "${D_LISTENER_DETAIL:-}" ]; then
-    echo "协议 地址:端口 进程："
-    printf '%s\n' "$D_LISTENER_DETAIL"
-  elif command -v ss >/dev/null 2>&1; then
-    ss -tlnp 2>/dev/null || ss -tln 2>/dev/null || echo "无法读取监听表（权限或工具缺失），无法确认。"
-  else
-    echo "本机监听端口：${D_LISTENERS:-unknown}（没有 ss 命令，明细无法确认）"
-  fi
+  case "${D_LISTENER_DETAIL:-}" in
+    ''|none) echo "没有监听端口。" ;;
+    unknown)
+      if command -v ss >/dev/null 2>&1; then
+        ss -tlnp 2>/dev/null || ss -tln 2>/dev/null || echo "无法读取监听表（权限或工具缺失），无法确认。"
+      else
+        echo "本机监听端口：${D_LISTENERS:-unknown}（没有 ss 命令，明细无法确认）"
+      fi
+      ;;
+    *)
+      echo "协议 地址:端口 进程："
+      printf '%s\n' "$D_LISTENER_DETAIL"
+      ;;
+  esac
   echo "未知监听端口：${D_UNKNOWN_LISTENERS:-unknown}"
   echo "说明：0.0.0.0 表示对外监听，127.0.0.1 表示仅本机；本机监听不等于公网一定能连上，云安全组另算。"
 }
@@ -535,18 +587,13 @@ tool_run_pkg_tool() {
   if ! command -v "$id" >/dev/null 2>&1; then
     local pkg
     pkg=$(tool_pkg_for "$id")
-    echo "本机还没有 $id（发行版包 $pkg）。安装会联网下载并改系统装包。"
-    tool_require_fn confirm_yes "安装 $pkg" || return 1
-    if ! confirm_yes "确认安装 $pkg 并运行 $id 吗？"; then
-      echo "已取消，没有安装。"
-      return 2
-    fi
-    if ! command -v apt-get >/dev/null 2>&1; then
-      echo "没有 apt-get，无法自动安装；请按你的发行版手动安装 $pkg。" >&2
+    echo "本机还没有 $id（发行版包 $pkg），自动补装后直接运行，不再单独确认。"
+    if ! tool_apt_install_silent "$pkg"; then
+      echo "安装 $pkg 失败，未运行 $id。" >&2
       return 1
     fi
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"; then
-      echo "安装 $pkg 失败，未运行 $id。" >&2
+    if ! command -v "$id" >/dev/null 2>&1; then
+      echo "装完仍找不到 $id，未运行。" >&2
       return 1
     fi
     tool_history run "$id installed pkg=$pkg"
@@ -638,7 +685,7 @@ tool_run_pkg_tool() {
       ;;
   esac
   echo "运行：$id $*"
-  "$id" "$@"
+  tool_run_tty "$id" "$@"
   local rc=$?
   tool_history run "$id exit=$rc"
   return "$rc"
@@ -662,6 +709,15 @@ tool_run_pkg_tool() {
 # - tcpfit：README 官方 tcpfit.sh 无参进菜单；会自装到 /usr/local/bin/tcpfit
 #   （按版本号回拉 v0.5.9 并校验版本一致），改网络参数，可 rollback；
 #   默认设 TCPFIT_NO_TELEMETRY=1 关闭其匿名计数请求。
+# - ipquality/netquality/hardwarequality：传 -y 让上游自动装依赖不询问
+#   （ip.sh/net.sh/hardware.sh 官方参数），搭子另在运行前 apt 静默补齐。
+# - warp：fscarmen/warp 官方源已迁 GitLab（GitHub 仓库已不存在），
+#   menu.sh 无参进原生菜单；入口锁定校验，但菜单内二次下载浮动
+#   （api.sh 注册、wireguard-go/wireproxy/resolvconf、warp_unlock 等
+#   以 main/latest 为准），故 restricted+危险确认，不称完整审核。
+# - unlock-media：lmc999/RegionRestrictionCheck check.sh 无参选区域；
+#   入口锁定校验，但结尾执行浮动广告脚本（main/reference/AD/*）、
+#   cookies/IATA 数据与运行计数二次下载未锁定，故 restricted+危险确认。
 # 锁定元数据单一数据源：catalog/locks.tsv（id/kind/repo/commit_or_version/
 # path_or_url/sha256/args/env/impact/arch）。CI 校验 reviewed/restricted
 # 必有锁定行、有适配器、无「计划接入」字样。
@@ -677,6 +733,95 @@ tool_lock_field() {
 }
 tool_lock_binary() { # $1=id $2=arch -> url<TAB>sha256
   awk -F'\t' -v id="$1" -v a="$2" '!/^#/ && $1==id && $2=="binary" && $10==a{print $5"\t"$6; exit}' "$LOCKS_FILE" 2>/dev/null
+}
+
+# ---------- 依赖自动补齐 ----------
+# 用户选了工具即视为同意装其依赖：缺什么 apt 静默装什么（-y -qq、
+# noninteractive），不再弹确认、不卡在上游的 y/n 提问上。xykt 系另传
+# -y（见 locks.tsv args）兜底。只装发行版包，不改其他系统配置。
+tool_dep_spec() { # $1=id -> "命令:包名 ..."（命令缺失才装对应包）
+  case "$1" in
+    ipquality) echo "curl:curl jq:jq bc:bc nc:netcat-openbsd dig:dnsutils ip:iproute2" ;;
+    unlock-media) echo "curl:curl uuidgen:uuid-runtime openssl:openssl grep:grep" ;;
+    warp) echo "curl:curl wget:wget ping:iputils-ping ip:iproute2" ;;
+    netquality) echo "curl:curl jq:jq bc:bc convert:imagemagick mtr:mtr iperf3:iperf3 stun:stun free:procps" ;;
+    hardwarequality) echo "curl:curl jq:jq bc:bc tar:tar dmidecode:dmidecode sensors:lm-sensors lspci:pciutils lscpu:util-linux smartctl:smartmontools fio:fio" ;;
+    tcpquality|nodequality) echo "curl:curl wget:wget tar:tar" ;;
+    tcpfit) echo "curl:curl wget:wget" ;;
+    xui) echo "curl:curl tar:tar openssl:openssl" ;;
+    nexttrace) echo "curl:curl" ;;
+    speedtest) echo "curl:curl tar:tar" ;;
+    *) echo "" ;;
+  esac
+}
+
+tool_dep_present() { command -v "$1" >/dev/null 2>&1; }
+
+# apt 静默安装：$@=包名。root 直装；非 root 有 sudo 走 sudo（可能问
+# sudo 密码，那是系统认证不是搭子确认）；两者都没有如实报错不假装。
+tool_apt_install_silent() {
+  [ "$#" -gt 0 ] || return 0
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+    echo "（隔离测试模式：跳过真实 apt 安装，本会静默安装：$*）"
+    return 0
+  fi
+  if ! command -v apt-get >/dev/null 2>&1; then
+    echo "没有 apt-get，无法自动补依赖（$*）；请按你的发行版手动安装。" >&2
+    return 1
+  fi
+  local -a sudo_cmd=()
+  if [ "$(tool_cap_uid)" != "0" ]; then
+    if command -v sudo >/dev/null 2>&1; then
+      sudo_cmd=(sudo)
+    else
+      echo "补依赖（$*）需要管理员权限，当前不是 root 且没有 sudo，未安装。" >&2
+      if declare -F tool_xui_sudo_hint >/dev/null 2>&1; then tool_xui_sudo_hint; fi
+      return 1
+    fi
+  fi
+  echo "自动补依赖（apt 静默安装，不再单独确认）：$*"
+  if ! "${sudo_cmd[@]+"${sudo_cmd[@]}"}" env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+       apt-get update -qq; then
+    echo "apt-get update 未成功，继续尝试直接安装（包索引可能已够用）。"
+  fi
+  "${sudo_cmd[@]+"${sudo_cmd[@]}"}" env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+    apt-get install -y -qq "$@"
+}
+
+# 运行外部工具前补齐其依赖；装完仍缺则中止并说清缺什么，不进上游卡确认。
+tool_ensure_deps() { # $1=id
+  local spec pair cmd pkg missing_pkgs="" missing_cmds=""
+  spec=$(tool_dep_spec "$1")
+  [ -n "$spec" ] || return 0
+  for pair in $spec; do
+    cmd="${pair%%:*}"; pkg="${pair##*:}"
+    if ! tool_dep_present "$cmd"; then
+      missing_cmds="$missing_cmds $cmd"
+      case " $missing_pkgs " in
+        *" $pkg "*) ;;
+        *) missing_pkgs="$missing_pkgs $pkg" ;;
+      esac
+    fi
+  done
+  [ -n "$missing_pkgs" ] || return 0
+  echo "$1 缺依赖命令：$missing_cmds"
+  # shellcheck disable=SC2086 # missing_pkgs 是本函数拼的包名列表，按空格拆
+  if ! tool_apt_install_silent $missing_pkgs; then
+    echo "依赖补齐失败，未运行 $1。手动补：apt-get install -y$missing_pkgs" >&2
+    return 1
+  fi
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then return 0; fi
+  missing_cmds=""
+  for pair in $spec; do
+    cmd="${pair%%:*}"
+    tool_dep_present "$cmd" || missing_cmds="$missing_cmds $cmd"
+  done
+  if [ -n "$missing_cmds" ]; then
+    echo "装完仍缺命令：$missing_cmds，未运行 $1（包可能装失败或命令不在 PATH）。" >&2
+    return 1
+  fi
+  echo "依赖已补齐。"
+  return 0
 }
 
 tool_sha256_of() {
@@ -1307,12 +1452,67 @@ tool_xui_install() {
   tool_run_external xui
 }
 
-# 管理中心入口：已装默认状态管理；非 tty 只打印状态摘要不进交互。
+# 原生 x-ui 管理菜单：官方 install.sh 把 x-ui.sh 装到 /usr/bin/x-ui，
+# 无参运行即原生菜单。已装直接进它（保留原生 stdin/TTY，不套搭子菜单）。
+tool_xui_native_cmd() {
+  local bin
+  bin=$(tool_sysroot_path /usr/bin/x-ui)
+  if [ -x "$bin" ]; then printf '%s\n' "$bin"; return 0; fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v x-ui >/dev/null 2>&1; then
+    command -v x-ui; return 0
+  fi
+  return 1
+}
+
+tool_xui_native() {
+  local bin rc
+  bin=$(tool_xui_native_cmd) || return 1
+  echo "已装 3x-ui，直接进入原生 x-ui 管理菜单（$bin）；在菜单里选退出后回到搭子。"
+  tool_run_tty "$bin"
+  rc=$?
+  tool_history run "xui native-menu exit=$rc"
+  return "$rc"
+}
+
+# 管理中心入口：已装直接进原生 x-ui 菜单；未装走锁定官方安装，装完
+# 进原生菜单；已装但找不到原生命令才退回搭子管理中心（状态/备份等）；
+# 非 tty 只打印状态摘要不进交互。
 tool_xui_center() {
   if [ "$#" -gt 0 ]; then
     echo "xui 不接受额外参数：$*（进管理中心用数字选择）" >&2
     return 2
   fi
+  if tool_xui_installed; then
+    if ! tool_is_tty; then
+      echo "3x-ui 已安装：状态检查摘要（非交互终端，只打印不进菜单）"
+      tool_xui_status
+      echo "进原生 x-ui 管理菜单请在终端里运行 vpsdazi 后选 xui，或直接敲 x-ui。"
+      return 0
+    fi
+    if tool_xui_native_cmd >/dev/null 2>&1; then
+      tool_xui_native
+      return $?
+    fi
+    echo "检测到已装 3x-ui，但找不到原生管理命令 /usr/bin/x-ui，退回搭子管理中心（状态/端口/安全/备份/恢复）。"
+    tool_xui_center_menu
+    return $?
+  fi
+  if ! tool_is_tty; then
+    echo "本机未检测到 3x-ui。安装需要交互终端确认，当前不是交互终端，已拒绝执行。" >&2
+    return 2
+  fi
+  echo "本机未检测到 3x-ui，走官方锁定版本安装（v3.12.0）。"
+  tool_xui_install
+  local rc=$?
+  if [ "$rc" -eq 0 ] && tool_xui_installed && tool_xui_native_cmd >/dev/null 2>&1; then
+    tool_xui_native
+    return $?
+  fi
+  return "$rc"
+}
+
+# 搭子管理中心（原生命令缺失时的兜底；状态/服务/端口/安全/备份/恢复）
+tool_xui_center_menu() {
   local installed=0
   tool_xui_installed && installed=1
   if ! tool_is_tty; then
@@ -1391,14 +1591,12 @@ tool_run_binary() {
   echo "== 运行已审核工具：$id（$name，锁定资产+SHA256）=="
   echo "下载：$url"
   echo "影响：$impact"
-  # NextTrace 只读查询普通确认；Speedtest 耗流量危险确认
-  if [ "$id" = "nexttrace" ]; then
-    tool_require_fn confirm_yes "运行 $id" || return 1
-    if ! confirm_yes "确认运行 $id 吗？"; then echo "已取消，没有下载也没有运行。"; return 2; fi
-  else
+  # 选了就直接运行，不重复确认；只有 Speedtest 耗流量危险确认一次
+  if [ "$id" != "nexttrace" ]; then
     tool_require_fn confirm_danger "运行 $id" || return 1
     if ! confirm_danger "确认运行 $id 吗？测速耗流量，这是危险确认，输入 y 才继续。"; then echo "已取消，没有下载也没有运行。"; return 2; fi
   fi
+  tool_ensure_deps "$id" || return 1
   command -v curl >/dev/null 2>&1 || { echo "没有 curl，未执行。" >&2; return 1; }
   local tmpdir file actual rc target=""
   tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || return 1
@@ -1412,11 +1610,11 @@ tool_run_binary() {
     printf '输入要追踪的目标域名或IP（回车取消）：'
     IFS= read -r target || target=""
     case "$target" in ''|*[[:space:]]*|-*) echo "目标为空或不合法，已取消。" >&2; rm -rf "$tmpdir"; return 2 ;; esac
-    "$file" "$target"; rc=$?
+    tool_run_tty "$file" "$target"; rc=$?
   else
-    if ! mkdir -p "$tmpdir/x" || ! tar -xzf "$file" -C "$tmpdir/x" speedtest 2>/dev/null; then echo "解包失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; fi
+    if ! mkdir -p "$tmpdir/x" || ! tar --no-same-owner -xzf "$file" -C "$tmpdir/x" speedtest 2>/dev/null; then echo "解包失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; fi
     chmod +x "$tmpdir/x/speedtest"
-    "$tmpdir/x/speedtest" --accept-license --accept-gdpr; rc=$?
+    tool_run_tty "$tmpdir/x/speedtest" --accept-license --accept-gdpr; rc=$?
   fi
   rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; tool_interpret "$id"; return "$rc"
 }
@@ -1440,6 +1638,12 @@ tool_interpret() {
     speedtest) echo "判读：这是到测速节点的带宽，不是到你家的速度。"
                echo "信号：单次结果受节点与时段影响，换时段复测。"
                echo "下一步：与套餐标称差很多时，换节点再测再投诉。" ;;
+    warp) echo "判读：先看出口 IP 是否已变成 Cloudflare WARP、原业务是否还通。"
+          echo "信号：解锁/信誉随 WARP 出口地区变，不保证每次都解锁。"
+          echo "下一步：不对劲用 WARP 菜单开关或卸载（warp o / warp u）退回原出口。" ;;
+    unlock-media) echo "判读：看各服务判定的地区与是否解锁，Yes/No 以脚本当时探测为准。"
+               echo "信号：结果随 IP 与服务策略变化，脚本判断不等于账号一定能播。"
+               echo "下一步：重要服务实际登录验证一次再决定换不换出口。" ;;
     *) return 0 ;;
   esac
 }
@@ -1467,7 +1671,7 @@ tool_run_external() {
   # tcpquality 测速模式：单独危险确认，默认仅查线路
   local danger=0
   case "$id" in
-    xui|tcpfit|nodequality|netquality|hardwarequality) danger=1 ;;
+    xui|tcpfit|nodequality|netquality|hardwarequality|warp|unlock-media) danger=1 ;;
   esac
   if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then
     args_str="--no-rank-upload --speedtest"
@@ -1488,11 +1692,20 @@ tool_run_external() {
       echo "检测到 tcpfit 已有痕迹：优先用它自身的状态查看、快照与 rollback，不要和搭子的 BBR/Swap 步骤叠加管理同一批参数。"
     fi
   fi
-  local url="https://raw.githubusercontent.com/$repo/$commit/$path"
-  case "$id" in nodequality|netquality|hardwarequality)
+  # repo 带域名前缀时按该托管拼 raw 地址（warp 官方源在 GitLab）
+  local url source_url
+  case "$repo" in
+    gitlab.com/*)
+      url="https://gitlab.com/${repo#gitlab.com/}/-/raw/$commit/$path"
+      source_url="https://$repo" ;;
+    *)
+      url="https://raw.githubusercontent.com/$repo/$commit/$path"
+      source_url="https://github.com/$repo" ;;
+  esac
+  case "$id" in nodequality|netquality|hardwarequality|warp|unlock-media)
     echo "== 运行工具：$id（入口脚本锁定，但二次下载动态代码未完整审核）==" ;; *)
     echo "== 运行已审核工具：$id ==" ;; esac
-  echo "来源：https://github.com/$repo"
+  echo "来源：$source_url"
   echo "锁定版本：commit $commit"
   echo "脚本：$path（sha256 $sha）"
   echo "将执行：bash $path $args_str"
@@ -1501,22 +1714,18 @@ tool_run_external() {
 
   if [ "$danger" -eq 1 ]; then
     case "$id" in
-      nodequality|netquality|hardwarequality)
-        echo "说直白点：将以 root 运行上游实时下载的脚本，入口已锁定校验，但二次下载的内容无法校验、可能已变化。不要在重要业务机上运行，先快照或换测试机。" ;;
+      nodequality|netquality|hardwarequality|warp|unlock-media)
+        echo "说直白点：入口脚本已锁定校验，但二次下载的内容无法校验、可能已变化（详见上面影响）。不要在重要业务机上运行，先快照或换测试机。" ;;
     esac
     tool_require_fn confirm_danger "运行 $id" || return 1
     if ! confirm_danger "确认运行 $id 吗？这是危险确认，输入 y 才继续。"; then
       echo "已取消，没有下载也没有运行。"
       return 2
     fi
-  else
-    tool_require_fn confirm_yes "运行 $id" || return 1
-    if ! confirm_yes "确认运行 $id 吗？"; then
-      echo "已取消，没有下载也没有运行。"
-      return 2
-    fi
   fi
-
+  # 普通工具选了就直接运行（无说明卡、无重复确认）；restricted/改系统
+  # 类只在上面危险确认一次。先静默补依赖（含 curl），不卡上游 y/n 提问
+  tool_ensure_deps "$id" || return 1
   if ! command -v curl >/dev/null 2>&1; then
     echo "没有 curl，无法下载锁定脚本，未执行。" >&2
     return 1
@@ -1552,9 +1761,9 @@ tool_run_external() {
   # shellcheck disable=SC2206
   [ -n "$env_str" ] && run_env=($env_str)
   if [ "${#run_env[@]}" -gt 0 ]; then
-    env "${run_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}"
+    tool_run_tty env "${run_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}"
   else
-    bash "$script" "${run_args[@]+"${run_args[@]}"}"
+    tool_run_tty bash "$script" "${run_args[@]+"${run_args[@]}"}"
   fi
   rc=$?
   rm -rf "$tmpdir"
@@ -1659,71 +1868,27 @@ tool_wizard() {
 
 # ---------- 主分发 ----------
 
-# 执行后中文总结框架：检测了什么/发现什么/意义/下一步。
-# 发现只引用退出码与上面真实输出，不编造工具没测到的数据。
-tool_result_summary() {
-  local id="$1" rc="$2" what="" meaning="" next=""
-  case "$id" in
-    overview|htop|ncdu|failed-services|listeners|firewall-check|apt-diagnose)
-      what="本机状态/资源/端口/服务（只读）"
-      meaning="这是本机证据，不等于公网可达或线路好坏"
-      next="有异常项VPS故障排查（首页 3）；正常就别乱改参数" ;;
-    ipquality)
-      what="出口 IP 信誉与地区判断"
-      meaning="信誉结果是外部数据源的判断，不保证 IP 一定干净或一定被封"
-      next="结合实际使用（解锁/登录风控）判断；换 IP 前先多时段复查" ;;
-    tcpquality)
-      what="三网回程线路（默认仅查线路不测速）"
-      meaning="单次回程不代表全天，晚高峰可能不同"
-      next="多时段复测再决定换线路或调优；需要测速再单独确认" ;;
-    nodequality)
-      what="整机综合测评（入口脚本锁定，但二次下载动态代码未完整审核）"
-      meaning="综合报告只作新机成色参考，不能代替安全验收"
-      next="看报告异常项逐个核实；安全项回一条龙/3x-ui 安全检查" ;;
-    xui)
-      what="3x-ui 面板状态/端口/安全/备份（按你在管理中心选的项）"
-      meaning="本机状态不证明公网能连上，云安全组与域名另算"
-      next="强密码+2FA、备份另拷异地；升级前先备份" ;;
-    tcpfit)
-      what="TCP 网络参数调优"
-      meaning="调优效果要看实际线路，参数不是越大越好"
-      next="观察一段时间；变差用 tcpfit 菜单 rollback 回滚" ;;
-    mtr|iperf3|vnstat)
-      what="指定目标延迟丢包/两端带宽/流量统计"
-      meaning="测的是这一段路径或这一段时间，不代表全天全网"
-      next="多时段复测；线路问题再看三网回程向导 26" ;;
-    dns-cert)
-      what="域名解析与 443 证书（只读联网查询）"
-      meaning="本机解析结果不等于全球解析都已生效"
-      next="解析不对去域名商改记录；证书快到期提前续" ;;
-    backup-local|rsync)
-      what="本机备份列表/文件同步"
-      meaning="本机备份不是异地容灾；同步结果以目标端实际文件为准"
-      next="重要数据另做异地备份并定期验证能恢复" ;;
-    apt-base|timezone-sync|journal-limit|swap-zram|bbr|ssh-key|fail2ban)
-      what="单项系统配置（改前备份、失败回滚该步）"
-      meaning="单项完成不等于整机初始化完成"
-      next="回首页 4 看配置变化；整套配好选首页 1 一条龙验收" ;;
-    *)
-      what="该工具的检查/执行结果（见上面输出）"
-      meaning="结果只覆盖这次实际测到的范围"
-      next="按上面输出的下一步处理；不确定就先别改参数" ;;
-  esac
-  echo ""
-  echo "---- 中文总结（$id）----"
-  echo "检测了什么：$what"
-  if [ "$rc" -eq 0 ]; then
-    echo "发现什么：执行完成（退出码 0），具体数值看上面真实输出。"
+# 跑完停住等回车：结果看清再返回菜单。仅交互终端；菜单层已 ui_pause
+# 的路径（工具箱常用/分类）不重复停；VPSDAZI_NO_PAUSE=1 可关。
+tool_pause_after_run() {
+  [ "${VPSDAZI_NO_PAUSE:-}" = "1" ] && return 0
+  tool_is_tty || return 0
+  local fn
+  for fn in "${FUNCNAME[@]+"${FUNCNAME[@]}"}"; do
+    case "$fn" in menu_toolbox|menu_toolbox_cat) return 0 ;; esac
+  done
+  printf '按回车返回…'
+  if [ -r /dev/tty ]; then
+    IFS= read -r _tool_pause_dummy </dev/tty || true
   else
-    echo "发现什么：执行未成功（退出码 $rc），原因看上面报错；没有把失败说成成功。"
+    IFS= read -r _tool_pause_dummy || true
   fi
-  echo "意义：$meaning。"
-  echo "下一步：$next。"
+  echo ""
 }
 
 tool_run() {
   case "${1:-}" in
-    overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6|ipquality|nexttrace)
+    overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6|ipquality|nexttrace|unlock-media)
       _tool_run_inner "$@" ;;
     *)
       if declare -F state_mutation_lock >/dev/null 2>&1; then
@@ -1737,15 +1902,13 @@ tool_run() {
   esac
 }
 _tool_run_inner() {
+  TOOL_RAN_UPSTREAM=0
   tool_run_dispatch "$@"
   local rc=$?
-  # 只对真正执行过（成功/失败）的可执行工具做总结；拒绝/取消（2）不总结
-  if [ "$rc" -ne 2 ] && [ -n "${1:-}" ]; then
-    local st
-    st=$(tool_catalog_line "$1" | cut -f16)
-    case "$st" in
-      enabled|reviewed|restricted) tool_result_summary "$1" "$rc" ;;
-    esac
+  # 真正执行过（成功/失败，含上游自己退出 2）停住等回车，不闪退；
+  # 不做无意义总结，退出码与判读已在执行层打印。拒绝/取消不停。
+  if { [ "$rc" -ne 2 ] || [ "${TOOL_RAN_UPSTREAM:-0}" -eq 1 ]; } && [ -n "${1:-}" ]; then
+    tool_pause_after_run
   fi
   return "$rc"
 }

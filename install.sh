@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VPS 搭子 vpsdazi 1.3.1 公共预览一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 2.0.0 公共预览一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -17,13 +17,13 @@
 #     传输篡改和内容与发布版本不一致。
 #   - 这不能防仓库账号本身被盗：如果攻击者能改仓库，也能改 install.sh 里
 #     的 commit 号和 MANIFEST。真正的签名验证（如 minisign/GPG）是后续项，
-#     1.3.1 尚未提供，不要把校验和当成签名。
+#     2.0.0 尚未提供，不要把校验和当成签名。
 #   - install.sh 自身不在 MANIFEST 内（避免自引用：填入清单会改变自身哈希）。
 #     它的可信度来自用户获取它的那条通道（HTTPS 到 GitHub 官方域名）。
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="1.3.1"
+VPSDAZI_RELEASE_VERSION="2.0.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
 VPSDAZI_PIN_COMMIT="b8508c6c808ecf49eae1cb9c4c7773ec967d7fc3"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
@@ -306,7 +306,7 @@ curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
 "$DOWNLOAD_URL" -o "$TMP/vpsdazi.tar.gz" || die "下载失败，停止安装，没有改动现有安装。"
 fi
 mkdir -p "$TMP/extract"
-tar -xzf "$TMP/vpsdazi.tar.gz" -C "$TMP/extract" || die "下载包解压失败，停止安装，没有改动现有安装。"
+tar --no-same-owner -xzf "$TMP/vpsdazi.tar.gz" -C "$TMP/extract" || die "下载包解压失败，停止安装，没有改动现有安装。"
 if [ -f "$TMP/extract/bin/vpsdazi" ]; then
 SRC="$TMP/extract"
 else

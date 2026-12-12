@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 1.3.1 公共预览：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 2.0.0 公共预览：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 常用VPS工具箱五工具锁定版本可执行，其余说明卡；VPS故障排查；操作记录与恢复。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
 
-VPSDAZI_VERSION="1.3.1"
+VPSDAZI_VERSION="2.0.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -179,7 +179,8 @@ menu_toolbox_pick() {
         tool_run "$id" || true
         ;;
       *)
-        id=$(menu_pick_id "$ids" "$input")
+        # shellcheck disable=SC2086 # ids 为空格分隔列表，故意分词
+    id=$(menu_pick_id "$ids" "$input")
         if [ -n "$id" ]; then
           menu_tool_card "$id"
         elif [ -n "$(ui_tool_status "$input")" ]; then
@@ -193,68 +194,82 @@ menu_toolbox_pick() {
   done
 }
 
+# 常用9个(10空位预留不显示) + 分类筛选，选数字直接运行
 menu_toolbox_home() {
-  ui_title "常用VPS工具箱"
-  echo "输入数字选择。先看说明卡，再决定用不用；真正执行前会说明影响并请你确认。"
+  ui_title "常用 VPS 工具箱"
+  echo "  选数字直接运行，跑完停住看结果。"
   echo ""
-  ui_section "我的常用（固定顺序）"
-  ui_menu_item 1 "安装/管理 3x-ui（xui）"
-  ui_menu_item 2 "查 IP 信誉（ipquality）"
-  ui_menu_item 3 "测三网线路（tcpquality）"
-  ui_menu_item 4 "综合测评（nodequality，受限·动态未审）"
-  ui_menu_item 5 "进阶调优（tcpfit，改网络参数，慎用）"
+  ui_section "常用"
+  echo "  [1] 3x-ui        装面板建节点，已装进原生管理菜单"
+  echo "  [2] IPQuality    查IP纯净度、风控、流媒体原生情况"
+  echo "  [3] TcpQuality   测电信联通移动三网回程线路"
+  echo "  [4] NodeQuality  整机综合测评：硬件+IP+线路一次看完"
+  echo "  [5] tcpfit       网络调优，自动配Swap和BBR等参数"
+  echo "  [6] WARP         Cloudflare WARP出口，补全IPv6与解锁"
+  echo "  [7] 流媒体解锁   查Netflix/ChatGPT/TikTok等地区解锁"
+  echo "  [8] NextTrace    路由追踪，看数据经过哪些节点"
+  echo "  [9] Speedtest    Ookla官方带宽测速，耗流量"
+  echo "  [10] 预留"
   echo ""
-  ui_section "按用途找"
-  local cat
-  for cat in $(ui_categories_sorted); do
-    ui_menu_item $((10 + 10#$cat)) "$(ui_category_name "$cat")" "$(ui_category_short "$cat")"
-  done
-  echo ""
-  ui_section "按任务检查"
-  echo "  25 新机验收  26 网络排查  27 3x-ui 安装后检查"
-  echo ""
-  echo "  20 候选库  21 高风险  22 搜索  23 收藏  24 最近  0 返回"
-  echo "场景直达：刚买查IP选 2 · 晚上卡选 3 · 机器异常回首页选 3 排查"
-  echo "也可直接输入工具ID看说明卡，run <ID> 运行工具。"
+  ui_section "分类"
+  echo "  [11] 系统状态与磁盘  htop/ncdu/端口/失败服务"
+  echo "  [12] 网络检测与测速  NetQuality/MTR/iperf3/vnStat"
+  echo "  [13] 整机与硬件测评  HardwareQuality"
+  echo "  [14] SSH与安全防护   公钥/防火墙检查/Fail2ban"
+  echo "  [15] 面板与应用      3x-ui"
+  echo "  [16] 内存与网络调优  Swap/BBR/tcpfit/WARP"
+  echo "  [17] 域名与SSL证书   域名证书检查"
+  echo "  [18] 备份与迁移      本机备份/rsync"
+  echo "  [0] 返回"
 }
-
-menu_toolbox() {
-  local input q
+menu_toolbox_cat() {
+  local title="$1"; shift
+  local ids="$*" input id n
   while true; do
-    menu_toolbox_home
+    ui_clear; ui_title "$title"
+    n=1
+    for id in $ids; do
+      printf "  [%s] %s
+" "$n" "$(ui_tool_name "$id")"
+      n=$((n+1))
+    done
+    echo "  [0] 返回"
+    printf "请选择："
+    if ! IFS= read -r input; then echo ""; return 0; fi
+    [ "$input" = "0" ] || [ -z "$input" ] && return 0
+    # shellcheck disable=SC2086 # ids 为空格分隔列表，故意分词
+    id=$(menu_pick_id "$(printf '%s
+' $ids)" "$input")
+    if [ -n "$id" ]; then tool_run "$id" || true; ui_pause; else echo "没看懂，输入上面数字，0返回。"; fi
+  done
+}
+menu_toolbox() {
+  local input
+  while true; do
+    ui_clear; menu_toolbox_home
     printf "请选择："
     if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
       0|"") return 0 ;;
       1) tool_run xui || true; ui_pause ;;
-      2) menu_tool_card ipquality ;;
-      3) menu_tool_card tcpquality ;;
-      4) menu_tool_card nodequality ;;
-      5) menu_tool_card tcpfit ;;
-      11|12|13|14|15|16|17|18|19) menu_toolbox_pick category $((10#$input - 10)) ;;
-      20) menu_toolbox_pick candidates reference ;;
-      21) menu_toolbox_pick candidates disabled ;;
-      22)
-        printf "输入搜索词，例如 三网："
-        if ! IFS= read -r q; then echo ""; return 0; fi
-        if [ -n "$q" ]; then menu_toolbox_pick search "$q"; fi
-        ;;
-      23) menu_toolbox_pick saved fav ;;
-      24) menu_toolbox_pick saved recent ;;
-      25) tool_wizard new || true; ui_pause ;;
-      26) tool_wizard network || true; ui_pause ;;
-      27) tool_wizard xui || true; ui_pause ;;
-      run\ *) tool_run "${input#run }" || true ;;
-      ports) ui_ports ;;
-      *)
-        if [ -n "$(ui_tool_status "$input")" ]; then
-          menu_tool_card "$input"
-        else
-          echo "没看懂「$input」。输入上面的数字，或工具ID看说明卡，0 返回。"
-        fi
-        ;;
+      2) tool_run ipquality || true; ui_pause ;;
+      3) tool_run tcpquality || true; ui_pause ;;
+      4) tool_run nodequality || true; ui_pause ;;
+      5) tool_run tcpfit || true; ui_pause ;;
+      6) tool_run warp || true; ui_pause ;;
+      7) tool_run unlock-media || true; ui_pause ;;
+      8) tool_run nexttrace || true; ui_pause ;;
+      9) tool_run speedtest || true; ui_pause ;;
+      11) menu_toolbox_cat "系统状态与磁盘" overview htop ncdu listeners failed-services nat-ipv6 ;;
+      12) menu_toolbox_cat "网络检测与测速" netquality mtr iperf3 vnstat tcpquality nexttrace speedtest ;;
+      13) menu_toolbox_cat "整机与硬件测评" hardwarequality nodequality ;;
+      14) menu_toolbox_cat "SSH与安全防护" ssh-key firewall-check fail2ban ;;
+      15) menu_toolbox_cat "面板与应用" xui ;;
+      16) menu_toolbox_cat "内存与网络调优" swap-zram bbr tcpfit warp ;;
+      17) menu_toolbox_cat "域名与SSL证书" dns-cert ;;
+      18) menu_toolbox_cat "备份与迁移" backup-local rsync ;;
+      *) echo "输入上面数字，0返回。" ;;
     esac
-    echo ""
   done
 }
 
@@ -349,27 +364,17 @@ cmd_uninstall() {
 }
 
 menu_main() {
-  # 菜单本身不改系统；选 1 进入一条龙后，执行前会整体确认、危险项单独确认。
-  # 管道输入也能导航只读部分；真正执行需要交互终端，执行引擎会把关。
-  ui_clear
-  ui_home
   local input
   while true; do
-    printf "请选择 [0-4，h 详细说明，r 重新检查]："
+    ui_clear; ui_home
+    printf "请选择 [0-2]："
     if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
-      1) run_oneclick; VPSDAZI_HOME_RECHECK=1 ;;
-      2) menu_toolbox; VPSDAZI_HOME_RECHECK=1 ;;
-      3) menu_diagnose ;;
-      4) ui_history_menu; VPSDAZI_HOME_RECHECK=1 ;;
-      h|H) ui_home_detail ;;
-      r|R) VPSDAZI_HOME_RECHECK=1 ;;
+      1) run_oneclick ;;
+      2) menu_toolbox ;;
       0) echo "再见。"; return 0 ;;
-      "") echo "输入数字选择：1 新机初始化，2 工具箱，3 故障排查，4 操作记录，0 退出。" ;;
-      *) echo "没看懂「$input」。输入 1-4 选择，0 退出。" ;;
+      *) echo "输入 1 一条龙、2 工具箱、0 退出。" ;;
     esac
-    echo ""
-    ui_home
   done
 }
 
