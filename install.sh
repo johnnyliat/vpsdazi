@@ -25,7 +25,7 @@ set -eu
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
 VPSDAZI_RELEASE_VERSION="2.1.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="2b51cfd2ec3dd22590a3f5154c2917405a40eb29"
+VPSDAZI_PIN_COMMIT="2260af89bbcec32c7b4a270c3ee2a720cde231d1"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
@@ -42,7 +42,7 @@ core/exec.sh e745b7b289147d9edc8032bdf4d296d35459165d34c5b872f96672e0997cd36b
 core/rules.sh 9635700c99da9e04e9224289d2a655d93c6746d640f08882c379563be9ed9c7a
 core/state.sh 1f9bdb510109d84e44e4f1a50e3046ccdfe2bee82fc8c2ac492a8944a32763c0
 core/toolbox.sh 9f549874d47432df8e70ca2f7548aae651db7d3f75cf1fe9e6479b59625b825b
-core/ui.sh 2061689bac74cddb98b3e0f4e9fc03053da31f585220ec2732ff65a1fab54522
+core/ui.sh 11aa19f9870252772cef2a4d48fa8ea48b5099bec74f06e071e7a04857ed80a3
 docs/audit-v201.md 3dc2319fa760c1ceb20db3582a2d011b15859df3045033c10a6f62c68e5229ff
 docs/beginner-guide.md 5259f8c8d194908ca843dbaa6634f5df3ddda29de6502e5eaaf2fcc3d2f7cf15
 docs/handoff.md 38987ea58873f4a5c14682b7832c01b249853b792e189df40b8d24a29979566a
