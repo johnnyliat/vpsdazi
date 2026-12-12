@@ -66,9 +66,9 @@ EOF
 #!/bin/sh
 case "$1" in
   -Pk) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 41943040 8388608 33554432 20%% /\n' ;;
-  -i) printf 'Filesystem Inodes IUsed IFree IUse%% Mounted on\n/dev/vda1 1000000 50000 950000 5%% /\n' ;;
+  -Pi) printf 'Filesystem Inodes IUsed IFree IUse%% Mounted on\n/dev/vda1 1000000 50000 950000 5%% /\n' ;;
   -PT) printf 'Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 %s 41943040 8388608 33554432 20%% /\n' "${FAKE_ROOT_FS:-ext4}" ;;
-  -h) printf 'Filesystem Size Used Avail Use%% Mounted on\n/dev/vda1 40G 8G 32G 20%% /\n' ;;
+  -Ph) printf 'Filesystem Size Used Avail Use%% Mounted on\n/dev/vda1 40G 8G 32G 20%% /\n' ;;
   *) printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/vda1 41943040 8388608 33554432 20%% /\n' ;;
 esac
 EOF
@@ -216,8 +216,8 @@ new_scenario() {
   export FAKE_UID=0 FAKE_SSHD_RC=0
   export FAKE_SSHD_T='port 22\npasswordauthentication yes\npubkeyauthentication yes\n'
   export FAKE_SS_RC=0
-  export FAKE_SS_TCP='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n'
-  export FAKE_SS_UDP='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
+  export FAKE_SS_TCP='State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n'
+  export FAKE_SS_UDP='State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
   export FAKE_SYSTEMCTL_RC=0 FAKE_SSH_SOCKET_STATE=inactive FAKE_SSHD_SOCKET_STATE=inactive
   export FAKE_SOCKET_LISTEN='' FAKE_FAIL2BAN_STATE=inactive FAKE_FAIL2BAN_LOADSTATE=not-found
   export FAKE_TIMESYNCD_STATE=active FAKE_CHRONY_STATE=inactive
@@ -232,12 +232,12 @@ new_scenario() {
   export FAKE_SYSCTL_RC=0 FAKE_SYSCTL_CC=cubic FAKE_SYSCTL_QDISC=fq_codel
   export FAKE_SYSCTL_AVAIL='reno cubic bbr'
   export FAKE_CLOUD_INIT_OUT='status: done\n' FAKE_CLOUD_INIT_RC=0
-  export FAKE_PKG_INSTALLED='curl wget vim htop mtr-tiny ca-certificates gnupg tmux'
+  export FAKE_PKG_INSTALLED='sudo curl wget vim htop mtr-tiny ca-certificates gnupg tmux unzip tar jq lsof bind9-dnsutils bc netcat-openbsd iproute2'
   export FAKE_FUSER_RC=1 FAKE_DOCKER_PS='' FAKE_DOCKER_RC=0 FAKE_STATE_RECORDS=0
   export FAKE_ROOT_FS=ext4
 }
 
-SS_HEADER='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
+SS_HEADER='State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
 
 # ---------- 1 默认新机 + UFW inactive 不误判 ----------
 new_scenario; detect_collect
@@ -419,8 +419,8 @@ assert_eq "ip 命令失败 IPv6 unknown" "unknown/unknown/unknown" "$D_IPV6/$D_I
 
 # ---------- 6 保护模式证据扩展 ----------
 new_scenario
-export FAKE_SS_TCP="${SS_HEADER}tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=100,fd=3))\ntcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:*\ntcp LISTEN 0 511 0.0.0.0:9000 0.0.0.0:*\n"
-export FAKE_SS_UDP="${SS_HEADER}udp UNCONN 0 0 127.0.0.53:53 0.0.0.0:*\n"
+export FAKE_SS_TCP="${SS_HEADER}LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=100,fd=3))\nLISTEN 0 511 0.0.0.0:80 0.0.0.0:*\nLISTEN 0 511 0.0.0.0:9000 0.0.0.0:*\n"
+export FAKE_SS_UDP="${SS_HEADER}UNCONN 0 0 127.0.0.53:53 0.0.0.0:*\n"
 detect_collect
 assert_eq "未知监听只报 9000" "9000" "$D_UNKNOWN_LISTENERS"
 assert_contains "未知监听触发保护" "$D_PROTECT_REASONS" "unknown-listeners"
@@ -462,7 +462,7 @@ new_scenario; export FAKE_FUSER_RC=0; detect_collect
 assert_eq "apt 锁被占" "yes" "$D_APT_BUSY"
 
 new_scenario; export FAKE_PKG_INSTALLED='vim ca-certificates gnupg'; detect_collect
-assert_eq "缺失基础包" "curl,wget,htop,mtr-tiny,tmux" "$D_PKG_MISSING"
+assert_eq "缺失基础包" "sudo,curl,wget,htop,mtr-tiny,tmux,unzip,tar,jq,lsof,bind9-dnsutils,bc,netcat-openbsd,iproute2" "$D_PKG_MISSING"
 
 new_scenario; export FAKE_FAIL2BAN_STATE=active FAKE_FAIL2BAN_LOADSTATE=loaded; detect_collect
 assert_eq "fail2ban active" "active" "$D_FAIL2BAN"
@@ -539,7 +539,12 @@ assert_eq "fixture Ubuntu 22.04 支持等级" "supported" "$(detect_support_leve
 D_OS_ID=ubuntu; D_OS_VERSION=24.04
 assert_eq "Ubuntu 24.04 支持等级" "supported" "$(detect_support_level)"
 D_OS_VERSION=20.04
-assert_eq "Ubuntu 未测版本仍只读等级" "ubuntu-untested" "$(detect_support_level)"
+assert_eq "Ubuntu 全版本可用" "supported" "$(detect_support_level)"
+D_OS_ID=debian; D_OS_VERSION=9
+assert_eq "Debian 9 全版本可用" "supported" "$(detect_support_level)"
+D_OS_ID=linuxmint; D_OS_ID_LIKE="ubuntu debian"
+assert_eq "衍生版放行标注" "supported-derivative" "$(detect_support_level)"
+D_OS_ID_LIKE=unknown
 
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/unknown-business"; detect_collect
 assert_eq "fixture 未知业务 SSH 不猜" "unknown/unknown" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
@@ -564,7 +569,7 @@ assert_eq "缺键不报错且给默认值" "unknown/unknown/unknown" "$D_FW_RULE
 assert_eq "旧 fixture 有端口推导 partial" "2222/partial" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
 assert_eq "旧 ipv6 推导 global" "yes/yes" "$D_IPV6/$D_IPV6_GLOBAL"
 assert_eq "旧 config_source=cloud-init 归一" "yes/unknown" "$D_CLOUD_INIT/$D_CONFIG_SOURCE"
-assert_eq "缺键场景不误进保护" "no" "$D_PROTECT_MODE"
+assert_eq "缺键证据不完整保护 unknown（不当空机器）" "unknown" "$D_PROTECT_MODE"
 assert_eq "缺 docker_published 键默认 unknown" "unknown" "$D_DOCKER_PUBLISHED"
 unset VPSDAZI_FIXTURE_DIR
 

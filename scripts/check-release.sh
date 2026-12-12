@@ -17,4 +17,8 @@ if [ "$expected" != "$actual" ]; then
   diff <(printf '%s\n' "$actual") <(printf '%s\n' "$expected") >&2 || true
   exit 1
 fi
+if command -v git >/dev/null 2>&1 && git rev-parse HEAD >/dev/null 2>&1; then
+  head=$(git rev-parse HEAD)
+  if [ "$pin" != "$head" ]; then echo "PIN($pin) != HEAD($head)，先更新 PIN 再发布" >&2; exit 1; fi
+fi
 echo "发布检查通过：MANIFEST 与代码树一致，PIN=$pin"

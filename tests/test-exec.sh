@@ -235,6 +235,7 @@ case "$1" in
   -T)
     if [ -f "$conf" ] && grep -q '^PasswordAuthentication no' "$conf"; then
       echo "passwordauthentication no"
+      echo "kbdinteractiveauthentication no"
     else
       echo "passwordauthentication yes"
     fi
@@ -270,19 +271,19 @@ case "$*" in
     fi
     exit 0 ;;
 esac
-echo "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process"
+echo "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process"
 portconf="$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
 sockconf="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
 if [ -f "$sockconf" ] && [ ! -f "$FAKE_STATE/ss-missing-new-port" ]; then
   grep '^ListenStream=[0-9]' "$sockconf" | sed 's/^ListenStream=//' | while read -r port; do
-    echo "tcp LISTEN 0 128 0.0.0.0:$port 0.0.0.0:*"
+    echo "LISTEN 0 128 0.0.0.0:$port 0.0.0.0:*"
   done
 elif [ -f "$portconf" ] && [ ! -f "$FAKE_STATE/ss-missing-new-port" ]; then
   grep '^Port ' "$portconf" | while read -r _ port; do
-    echo "tcp LISTEN 0 128 0.0.0.0:$port 0.0.0.0:*"
+    echo "LISTEN 0 128 0.0.0.0:$port 0.0.0.0:*"
   done
 else
-  echo "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"
+  echo "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"
 fi
 exit 0
 EOF
@@ -568,8 +569,7 @@ out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
 assert_eq "0" "$rc" "preflight Ubuntu 22.04 supported 通过"
 D_OS_VERSION=20.04
 out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
-assert_eq "1" "$rc" "preflight Ubuntu 未测版本仍只读"
-assert_contains "$out" "Ubuntu 尚未完成真实 VPS 写入验收" "preflight Ubuntu 未测说明只读原因"
+assert_eq "0" "$rc" "preflight Ubuntu 全版本可用"
 D_OS_ID=debian; D_OS_VERSION=13
 # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { [ -t 0 ]; }
@@ -1003,7 +1003,7 @@ out=$(
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
   # 1回车精简 2y启用+1验证 3回车 4回车 5回车运行tcpfit(假curl) 8y改2718+1验证 9回车 结果单回车
-  printf '\ny\n1\n\n\n\nn\ny\n1\n\n\n\n\n' | run_oneclick 2>&1
+  printf '\ny\n1\n\n\n\nn\ny\n1\ny\n\n\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "一条龙七模块全流程成功"
 assert_contains "$out" "一条龙方案（7 个模块" "一条龙先一屏方案表"
@@ -1668,7 +1668,7 @@ out=$(
 ); rc=$?
 assert_eq "0" "$rc" "P2 apt 升级后取消补包不整项跳过"
 assert_contains "$out" "系统已升级" "P2 apt 结果写已升级"
-assert_contains "$out" "基础包未安装" "P2 apt 结果写基础包未安装"
+assert_contains "$out" "基础包补装已按你的选择跳过" "P2 apt 结果写基础包补装跳过"
 reset_case
 D_TIMEZONE=Etc/UTC; D_TIMESYNC=no; D_TIMESYNC_SERVICE=systemd-timesyncd
 touch "$FAKE_STATE/fail-set-ntp"

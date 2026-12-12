@@ -48,7 +48,7 @@ for id in xui ipquality acme; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
   if [ "$st" = "reviewed" ]; then ok "我的常用 $id 完整审核可执行"; else bad "我的常用 $id 状态（实际 $st）"; fi
 done
-# 2.2.0 正式版：全部工具开放（restricted 单独确认 + 内置 enabled），
+# 2.2.1 正式版：全部工具开放（restricted 单独确认 + 内置 enabled），
 # 只有高风险 DD/换内核仍隔离 disabled；不再有待验收关闭状态。
 for id in tcpquality nodequality tcpfit warp unlock-media netquality hardwarequality yabs ecs docker caddy nezha ddns restic rclone; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
@@ -188,17 +188,17 @@ for opened in yabs warp unlock-media; do
   assert_not_contains "候选库不含已开放 $opened" "$out" "$opened"
 done
 out=$("${BIN[@]}" toolbox tcpquality)
-for needle in "干什么" "何时用" "影响" "执行状态" "开始提示" "单独确认" "会下载后续内容"; do
+for needle in "干什么" "何时用" "影响" "执行状态" "开始提示" "测速模式单独确认" "会下载后续内容"; do
   assert_contains "短版卡含$needle" "$out" "$needle"
 done
 assert_not_contains "短版卡无子类编号" "$out" "子类"
 out=$("${BIN[@]}" toolbox detail tcpquality)
-for needle in "做什么" "有什么好处" "坏处和代价" "适合" "不适合" "影响" "结果不能说明什么" "运行前单独危险确认"; do
+for needle in "做什么" "有什么好处" "坏处和代价" "适合" "不适合" "影响" "结果不能说明什么" "测速模式单独危险确认"; do
   assert_contains "详细卡含$needle" "$out" "$needle"
 done
 assert_not_contains "说明卡无B级误导" "$out" "B 已审核"
 out=$("${BIN[@]}" toolbox warp); assert_contains "warp 卡单独确认" "$out" "单独确认"
-out=$("${BIN[@]}" toolbox unlock-media); assert_contains "unlock-media 卡单独确认" "$out" "单独确认"
+out=$("${BIN[@]}" toolbox unlock-media); assert_contains "unlock-media 卡直接运行" "$out" "直接运行"
 out=$("${BIN[@]}" toolbox acme); assert_contains "acme 卡证书" "$out" "acme.sh"
 out=$("${BIN[@]}" toolbox search 三网); assert_contains "搜索三网" "$out" "tcpquality"
 out=$("${BIN[@]}" toolbox search 硬盘满); assert_contains "搜索硬盘满" "$out" "ncdu"
@@ -226,10 +226,10 @@ done
 assert_not_contains "菜单2无三大类" "$out" "三大类"
 assert_not_contains "菜单2无子类" "$out" "子类"
 out=$(printf '2\n12\n0\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单2分类12网络检测" "$out" "NetQuality"
-out=$(printf '3\n0\n' | "${BIN[@]}"); assert_contains "菜单3非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、0 退出"
-out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、0 退出"
-out=$(printf 'h\n0\n' | "${BIN[@]}"); assert_contains "菜单h非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、0 退出"
-out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、0 退出"
+out=$(printf '3\n0\n' | "${BIN[@]}"); assert_contains "菜单3非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、h 详细说明、0 退出"
+out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、h 详细说明、0 退出"
+out=$(printf 'h\n\n0\n' | "${BIN[@]}"); assert_contains "菜单h详细说明入口" "$out" "详细说明（vpsdazi"
+out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、h 详细说明、0 退出"
 out=$(printf '0\n' | "${BIN[@]}"); assert_contains "菜单退出" "$out" "再见"
 out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS 搭子"
 unset VPSDAZI_FIXTURE_DIR
@@ -299,12 +299,12 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（2.2.0：一行安装、两功能、常用十个、八大分类）
+# 13 README 正式版一致（2.2.1：一行安装、两功能、常用十个、八大分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
 if grep -qF "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)" README.md; then ok "README 一行安装命令"; else bad "README 一行安装命令"; fi
-if grep -qF "支持 Debian 12/13、Ubuntu 22.04/24.04" README.md; then ok "README 支持 Debian/Ubuntu 版本"; else bad "README 支持版本"; fi
+if grep -qF "Debian/Ubuntu 全版本可用" README.md; then ok "README 支持 Debian/Ubuntu 版本"; else bad "README 支持版本"; fi
 if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
 for absent in "只读预览" "公共预览" "待验收" "预留" "未验收"; do
   if grep -qF "$absent" README.md; then bad "README 无旧表述 $absent"; else ok "README 无旧表述 $absent"; fi
@@ -330,7 +330,7 @@ done
 # sudo -i 提示：需要管理员时先切管理员再运行，不 sudo 家目录脚本
 if grep -q 'sudo -i' core/ui.sh && grep -q 'sudo -i' core/exec.sh && grep -q 'sudo -i' core/toolbox.sh; then ok "sudo -i 切管理员提示"; else bad "sudo -i 提示"; fi
 # Ubuntu 22.04/24.04 supported，未测版本仍只读
-if grep -q 'ubuntu:22.04|ubuntu:24.04) echo "supported"' core/detect.sh; then ok "Ubuntu 22/24 supported"; else bad "Ubuntu 22/24 supported"; fi
+if grep -q 'debian|ubuntu) echo "supported"' core/detect.sh; then ok "Debian/Ubuntu全版本supported"; else bad "全版本supported"; fi
 
 # 13b 版本一致性：bin/install/CHANGELOG 顶部一致；README 正式版不写版本号，
 # 只查无预览旧表述（上段已查）。确需临时跳过用 VPSDAZI_SKIP_VERSION_CHECK=1
@@ -342,11 +342,11 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "2.2.0" ]; then ok "正式版版本 2.2.0"; else bad "正式版版本 2.2.0（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "2.2.1" ]; then ok "正式版版本 2.2.1"; else bad "正式版版本 2.2.1（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
-# UI Logo 宽度降级与无色（2.2.0 直立字形，不斜体）
+# UI Logo 宽度降级与无色（2.2.1 直立字形，不斜体）
 for w in 80 60 40; do
   out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
   assert_contains "Logo ${w}列含品牌" "$out" "VPS 搭子"
@@ -401,6 +401,52 @@ if grep -q '127.0.0.1 的服务只能本机' core/exec.sh; then ok "UFW人话解
 swap_line=$(grep -n '内存兜底' core/rules.sh | tail -1 | cut -d: -f1)
 apt_line=$(grep -n 'apt-upgrade|' core/rules.sh | head -1 | cut -d: -f1)
 if [ "$swap_line" -lt "$apt_line" ]; then ok "Swap提前到apt-upgrade前"; else bad "Swap顺序 $swap_line/$apt_line"; fi
+
+# 2.2.1 模拟断言：dnsutils 虚拟包 / iperf3 守护 / 编排统一 / BBR 如实
+if grep -q 'bind9-dnsutils' core/detect.sh && grep -q 'detect_pkg_installed' core/exec.sh; then ok "dnsutils改bind9-dnsutils验证"; else bad "dnsutils包名"; fi
+if grep -q 'tool_iperf3_guard_begin' core/toolbox.sh && grep -q 'tool_iperf3_guard_end' core/exec.sh; then ok "iperf3守护两入口"; else bad "iperf3守护"; fi
+iperf_out=$(VPSDAZI_TEST_MODE=1 VPSDAZI_TEST_IPERF3_ENABLED=yes VPSDAZI_TEST_IPERF3_ACTIVE=yes VPSDAZI_TEST_IPERF3_LISTEN=yes bash -c '. core/toolbox.sh; tool_iperf3_guard_begin; VPSDAZI_TEST_IPERF3_ENABLED=no; tool_iperf3_guard_end')
+case "$iperf_out" in *"是你原有的服务，没有动它"*) ok "iperf3原有服务不动" ;; *) bad "iperf3原有 $iperf_out" ;; esac
+iperf_out2=$(VPSDAZI_TEST_MODE=1 bash -c '. core/toolbox.sh; tool_iperf3_guard_begin; VPSDAZI_TEST_IPERF3_ENABLED=yes VPSDAZI_TEST_IPERF3_ACTIVE=yes VPSDAZI_TEST_IPERF3_LISTEN=yes; tool_iperf3_guard_end; echo "after=$VPSDAZI_TEST_IPERF3_LISTEN"')
+case "$iperf_out2" in *"已 stop+disable"*"after=no"*) ok "iperf3新启已清理验证" ;; *) bad "iperf3新启 $iperf_out2" ;; esac
+if grep -q '内核不支持 BBR（可用算法无 bbr）' core/exec.sh; then ok "BBR内核不支持如实"; else bad "BBR如实"; fi
+if grep -q '编排统一：生产与测试同一路径' core/exec.sh && ! grep -q '_exec_print_nine_plan' core/exec.sh; then ok "编排统一死代码清理"; else bad "编排统一"; fi
+if grep -q '密码登录已关闭，保持现状（需要加新公钥' core/exec.sh; then ok "公钥步识别密码已关"; else bad "公钥已关"; fi
+
+# 2.2.1 追加断言：隔离/xui/deps/acme/archive/upstreams/danger_stop/sshd-session
+iso_tmp=$(mktemp -d); mkdir -p "$iso_tmp/root/etc" "$iso_tmp/outside"; ln -s "$iso_tmp/outside" "$iso_tmp/root/etc/link"
+iso_out=$(VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$iso_tmp/root" bash -c '. core/toolbox.sh; tool_sysroot_path /; tool_sysroot_path /etc/../etc/passwd; tool_sysroot_path /etc/link/passwd; tool_sysroot_path /var/lib/vnstat')
+case "$iso_out" in *".blocked"*".blocked"*".blocked"*"/var/lib/vnstat"*) ok "sysroot严格校验拒/..软链接" ;; *) bad "sysroot校验 $iso_out" ;; esac
+if [ -z "$(ls -A "$iso_tmp/outside")" ]; then ok "隔离外无副作用"; else bad "隔离外副作用"; fi
+if grep -q 'tool_sysroot_path /var/lib/vnstat' core/toolbox.sh && grep -q 'tool_sysroot_path /root/.acme.sh' core/toolbox.sh; then ok "vnstat/acme走sysroot"; else bad "vnstat/acme sysroot"; fi
+if grep -q '明确已停止（inactive）' core/toolbox.sh && grep -q '已确认停服' core/toolbox.sh; then ok "xui备份inactive/恢复确认停服"; else bad "xui备份恢复"; fi
+dep_out=$(bash -c '. core/toolbox.sh; tool_dep_spec caddy; tool_dep_spec nezha; tool_dep_spec restic; tool_dep_spec hardwarequality')
+case "$dep_out" in *"tar:tar"*"unzip:unzip"*"bunzip2:bzip2"*) case "$dep_out" in *fio*) bad "deps含fio" ;; *) ok "依赖按格式精简无fio" ;; esac ;; *) bad "deps $dep_out" ;; esac
+if grep -q '泛域名只能用 Cloudflare DNS' core/toolbox.sh && grep -q '不会默认独立模式' core/toolbox.sh; then ok "acme泛域名/无效重问"; else bad "acme泛域名"; fi
+if grep -q '覆盖替换吗？回车=不覆盖' core/toolbox.sh; then ok "archive默认不覆盖"; else bad "archive覆盖"; fi
+# shellcheck disable=SC2016 # 字面匹配脚本源码
+if grep -q 'raw.githubusercontent.com/$repo/$version/$path_or_url' scripts/check-upstreams.sh && ! grep -q 'echo 000)' scripts/check-upstreams.sh; then ok "check-upstreams脚本记录+000"; else bad "check-upstreams"; fi
+# shellcheck disable=SC2016 # 字面匹配源码
+if grep -q 'case "$key" in ufw|ssh-port|fail2ban) ;; \*) return 0 ;; esac' core/exec.sh; then ok "tcpfit不触发danger_stop"; else bad "danger_stop"; fi
+if grep -q 'sshd-session' core/detect.sh; then ok "sshd-session进程匹配"; else bad "sshd-session"; fi
+if grep -q 'iperf3/start_daemon boolean false' core/toolbox.sh && grep -q '5201 端口正在监听' bin/vpsdazi; then ok "iperf3 debconf预设+doctor告警"; else bad "iperf3加强"; fi
+if grep -q 'VPSDAZI_BASE_PACKAGES' core/detect.sh && grep -q 'VPSDAZI_BASE_PACKAGES' core/exec.sh; then ok "基础包单一来源"; else bad "基础包来源"; fi
+
+if grep -q 'sshd -T 双监听' core/exec.sh; then ok "ssh双监听验旧新"; else bad "ssh双监听"; fi
+if grep -q "Status: install ok installed'.*python3-systemd\|python3-systemd.*Status" core/exec.sh; then ok "python3-systemd状态校验"; else bad "python3-systemd校验"; fi
+if grep -q 'detect_journal_mb_parse' core/detect.sh; then ok "journal单位换算"; else bad "journal换算"; fi
+if grep -q 'tool_run_tty rsync -av --ignore-existing' core/toolbox.sh; then ok "rsync向导走tty"; else bad "rsync tty"; fi
+
+# shellcheck disable=SC2016 # 字面匹配源码
+if grep -q 'chmod 755 "$STAGING"' install.sh; then ok "staging非root友好"; else bad "staging权限"; fi
+if grep -q 'apt-update-degraded' core/exec.sh; then ok "apt坏源降级"; else bad "apt降级"; fi
+if grep -q 'supported-derivative' core/detect.sh && grep -q '全版本可用' README.md; then ok "DebianUbuntu全版本"; else bad "全版本"; fi
+if grep -q '未实测继续尝试' core/toolbox.sh; then ok "门禁放宽提示继续"; else bad "门禁放宽"; fi
+
+if grep -q 'D_TCPFIT_MANAGED' core/detect.sh; then ok "tcpfit所有权拆分"; else bad "tcpfit所有权"; fi
+if grep -q 'is-active ddns-go' core/toolbox.sh && grep -q 'is-active vnstat' core/toolbox.sh; then ok "服务启动验证"; else bad "服务验证"; fi
+if grep -q '无 sha256 校验' core/toolbox.sh; then ok "xui备份无校验标注"; else bad "xui校验"; fi
+if grep -q '入口校验≠整链审核\|入口锁定校验不等于整链审核' core/ui.sh README.md; then ok "restricted文案区分"; else bad "restricted文案"; fi
 
 # 14 子测试串联：检测 / 执行 / 安装器 / 工具箱
 for sub in test-detect test-exec test-install test-toolbox; do

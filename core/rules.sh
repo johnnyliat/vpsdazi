@@ -108,9 +108,8 @@ plan_generate() {
   local disk_free="${D_DISK_FREE_GB:-unknown}"
 
   case "$level" in
-    supported) echo "ok|系统版本|${D_OS_PRETTY:-未知系统} 在正式支持范围（Debian 12/13），可执行一条龙，执行前先给方案并确认" ;;
-    ubuntu-untested) echo "later|系统版本|Ubuntu 可体检、看方案、用精选常用VPS脚本合集；VPS新开机一条龙优化写入待真机实测后再开放，本次只预览不写入" ;;
-    debian-untested) echo "later|系统版本|这个 Debian 版本尚未实测，只体检和预览，不开放写入" ;;
+    supported) echo "ok|系统版本|${D_OS_PRETTY:-未知系统} 是 Debian/Ubuntu（全版本可用，实测 Debian13 真机与四版本容器），可执行一条龙" ;;
+    supported-derivative) echo "ok|系统版本|衍生发行版（ID_LIKE 含 Debian/Ubuntu）未实测，按 Debian/Ubuntu 方式可用，失败如实报错" ;;
     *) echo "later|系统版本|未识别为 Debian/Ubuntu，只做只读体检，不写入" ;;
   esac
 

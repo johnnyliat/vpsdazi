@@ -53,6 +53,11 @@ _state_lock() {
     return 0
   fi
   _STATE_LOCK_DIR="$dir/.lock.d"
+  # 陈旧锁清理：锁目录里 PID 已死则清掉重抢
+  if [ -f "$_STATE_LOCK_DIR/pid" ]; then
+    local _oldpid; _oldpid=$(cat "$_STATE_LOCK_DIR/pid" 2>/dev/null)
+    case "$_oldpid" in ''|*[!0-9]*) ;; *) kill -0 "$_oldpid" 2>/dev/null || rm -rf "$_STATE_LOCK_DIR" ;; esac
+  fi
   while ! mkdir "$_STATE_LOCK_DIR" 2>/dev/null; do
     waited=$((waited + 1))
     if [ "$waited" -ge 150 ]; then
@@ -62,7 +67,9 @@ _state_lock() {
     fi
     sleep 0.1
   done
+  echo $$ > "$_STATE_LOCK_DIR/pid" 2>/dev/null || true
   _STATE_LOCK_MODE="mkdir"
+  trap '_state_unlock; state_mutation_unlock' EXIT
   return 0
 }
 
@@ -245,11 +252,14 @@ backup_file() {
   fi
   chmod 700 "$dir/backups" "$bdir" 2>/dev/null
   sha=$(_state_sha256 "$path")
-  if ! cp -a "$path" "$dest" 2>/dev/null; then
+  # 软链接：解引用备份真实内容并在 manifest 记录链接目标
+  local link_target=""
+  [ -L "$path" ] && link_target=$(readlink "$path" 2>/dev/null || echo unknown)
+  if ! cp -aL "$path" "$dest" 2>/dev/null; then
     _state_unlock
     return 1
   fi
-  manifest_line=$(printf '%s\t%s\t%s\t%s' "$path" "$dest" "$sha" "$(_state_now)")
+  manifest_line=$(printf '%s\t%s\t%s\t%s\t%s' "$path" "$dest" "$sha" "$(_state_now)" "${link_target:-}")
   if ! printf '%s\n' "$manifest_line" >> "$bdir/manifest.tsv" \
      || ! printf '%s\n' "$manifest_line" >> "$dir/backups/manifest.tsv"; then
     echo "备份清单写入失败，备份未完整登记：$dest" >&2

@@ -52,6 +52,25 @@ fixture_get_all() {
 ro() { "$@" 2>/dev/null || true; }
 
 # 系统路径：仅测试模式且 SYSROOT 为绝对路径时加前缀
+# 基础包单一来源：detect 与 exec 共用，避免两份清单漂移
+VPSDAZI_BASE_PACKAGES=(sudo curl wget vim htop mtr-tiny ca-certificates gnupg tmux unzip tar jq lsof bind9-dnsutils bc netcat-openbsd iproute2)
+detect_pkg_installed() { # pkg
+  local pkg="$1" out
+  out=$(dpkg -s "$pkg" 2>/dev/null)
+  if printf '%s\n' "$out" | grep -q '^Status: install ok installed'; then return 0; fi
+  # 虚拟包：已装包 Provides 它（如 bind9-dnsutils Provides dnsutils）
+  if dpkg-query -W -f='${Package} ${Status} ${Provides}\n' 2>/dev/null | grep -q "install ok installed.*\b$pkg\b"; then return 0; fi
+  # 命令兜底：dig 在即 dnsutils 系已可用
+  case "$pkg" in bind9-dnsutils|dnsutils) command -v dig >/dev/null 2>&1 && return 0 ;; esac
+  return 1
+}
+# journalctl --disk-usage 单位换算 MB（B/K/M/G/T，1024 进制）
+detect_journal_mb_parse() {
+  awk '{ for(i=1;i<=NF;i++) if ($i ~ /^[0-9.]+[BKMGT]$/) {
+    n=substr($i,1,length($i)-1); u=substr($i,length($i),1)
+    m=(u=="B"?n/1048576:u=="K"?n/1024:u=="M"?n:u=="G"?n*1024:n*1048576)
+    printf "%.1f", m; exit } }'
+}
 detect_sys_path() {
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_SYSROOT:-}" ]; then
     case "$VPSDAZI_SYSROOT" in
@@ -84,9 +103,10 @@ detect_ports_intersect() {
 }
 
 detect_collect() {
-  D_OS_ID="unknown"; D_OS_VERSION="unknown"; D_OS_PRETTY="未知系统"
+  D_OS_ID="unknown"; D_OS_ID_LIKE="unknown"; D_OS_VERSION="unknown"; D_OS_PRETTY="未知系统"
   D_ARCH="unknown"; D_KERNEL="unknown"; D_VIRT="unknown"
   D_CPU="unknown"; D_MEM_MB="unknown"; D_MEM_AVAIL_MB="unknown"
+  D_MEM_EFFECTIVE_MB="unknown"; D_CPU_EFFECTIVE="unknown"; D_CGROUP_LIMITED="unknown"
   D_DISK_TOTAL="unknown"; D_DISK_USED_PCT="unknown"; D_INODE_USED_PCT="unknown"
   D_DISK_FREE_GB="unknown"
   D_SWAP_MB="0"; D_ZRAM="no"; D_SWAP_DETAIL="unknown"; D_OOM_COUNT="unknown"
@@ -101,7 +121,7 @@ detect_collect() {
   D_DNS="unknown"; D_TIMEZONE="unknown"; D_TIMESYNC="unknown"
   D_TIMESYNC_SERVICE="unknown"
   D_FAILED_SERVICES="unknown"; D_REBOOT_REQUIRED="unknown"
-  D_HAS_3XUI="no"; D_HAS_DOCKER="no"; D_HAS_NGINX="no"; D_TCPFIT="no"
+  D_HAS_3XUI="no"; D_HAS_DOCKER="no"; D_HAS_NGINX="no"; D_TCPFIT="no"; D_TCPFIT_MANAGED="no"
   D_DOCKER_PUBLISHED="unknown"
   D_LISTENERS="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
   D_CONFIG_SOURCE="unknown"; D_PROTECT_MODE="no"; D_PROTECT_REASONS="none"
@@ -289,8 +309,53 @@ detect_protect_mode() {
   [ "$_detect_non_system_service" = "yes" ] && reasons="${reasons:+$reasons,}non-system-service"
   if [ -n "$reasons" ]; then
     D_PROTECT_REASONS="$reasons"; D_PROTECT_MODE="yes"
+  elif [ "$D_HAS_3XUI" = "unknown" ] || [ "$D_HAS_DOCKER" = "unknown" ] || [ "$D_HAS_NGINX" = "unknown" ] || [ "$D_UNKNOWN_LISTENERS" = "unknown" ]; then
+    D_PROTECT_REASONS="unknown-evidence"; D_PROTECT_MODE="unknown"
   else
     D_PROTECT_REASONS="none"; D_PROTECT_MODE="no"
+  fi
+}
+
+
+# cgroup 有效资源：容器里 /proc 是宿主数据，必须读 cgroup v2/v1 限额取小。
+# 读不到限额文件=不限或无法确认，如实标 unknown，不拿宿主值冒充有效值。
+detect_cgroup_limits() {
+  D_MEM_EFFECTIVE_MB="$D_MEM_MB"; D_CPU_EFFECTIVE="$D_CPU"; D_CGROUP_LIMITED="no"
+  local cg="" line mem="" cpuq="" cpup="" eff
+  local p2; p2=$(detect_sys_path /proc/self/cgroup)
+  [ -r "$p2" ] && cg=$(awk -F: '$2==""{print $3; exit}' "$p2" 2>/dev/null)
+  local base; base=$(detect_sys_path "/sys/fs/cgroup${cg}")
+  if [ -r "$base/memory.max" ]; then
+    mem=$(cat "$base/memory.max" 2>/dev/null)
+    case "$mem" in ''|max) ;; *[!0-9]*) ;; *)
+      eff=$((mem/1048576))
+      if [ "$D_MEM_MB" = "unknown" ] || [ "$eff" -lt "$D_MEM_MB" ]; then D_MEM_EFFECTIVE_MB="$eff"; D_CGROUP_LIMITED="yes"; fi ;;
+    esac
+  elif [ -r "$(detect_sys_path /sys/fs/cgroup/memory/memory.limit_in_bytes)" ]; then
+    mem=$(cat "$(detect_sys_path /sys/fs/cgroup/memory/memory.limit_in_bytes)" 2>/dev/null)
+    case "$mem" in ''|*[!0-9]*) ;; *)
+      if [ "$mem" -lt 1125899906842624 ]; then
+        eff=$((mem/1048576))
+        if [ "$D_MEM_MB" = "unknown" ] || [ "$eff" -lt "$D_MEM_MB" ]; then D_MEM_EFFECTIVE_MB="$eff"; D_CGROUP_LIMITED="yes"; fi
+      fi ;;
+    esac
+  fi
+  if [ -r "$base/cpu.max" ]; then
+    read -r cpuq cpup < "$base/cpu.max" 2>/dev/null || true
+    case "$cpuq" in ''|max) ;; *[!0-9]*) ;; *)
+      case "$cpup" in ''|*[!0-9]*|0) ;; *)
+        eff=$(( (cpuq + cpup - 1) / cpup )); [ "$eff" -lt 1 ] && eff=1
+        if [ "$D_CPU" = "unknown" ] || [ "$eff" -lt "$D_CPU" ]; then D_CPU_EFFECTIVE="$eff"; D_CGROUP_LIMITED="yes"; fi ;;
+      esac ;;
+    esac
+  fi
+  # cpuset 进一步收窄
+  local cs=""; [ -r "$base/cpuset.cpus.effective" ] && cs=$(cat "$base/cpuset.cpus.effective" 2>/dev/null)
+  if [ -n "$cs" ]; then
+    eff=$(printf '%s' "$cs" | awk -F, '{n=0; for(i=1;i<=NF;i++){ if($i ~ /-/){split($i,a,"-"); n+=a[2]-a[1]+1} else if($i!="") n++ } print n}')
+    case "$eff" in ''|*[!0-9]*|0) ;; *)
+      if [ "$D_CPU_EFFECTIVE" = "unknown" ] || [ "$eff" -lt "$D_CPU_EFFECTIVE" ]; then D_CPU_EFFECTIVE="$eff"; D_CGROUP_LIMITED="yes"; fi ;;
+    esac
   fi
 }
 
@@ -328,6 +393,7 @@ detect_basic() {
   if [ -r "$p" ]; then
     # 只解析需要的字段，不 source 整个文件
     D_OS_ID=$(ro sed -n 's/^ID=//p' "$p" | tr -d '"' | head -n1)
+    D_OS_ID_LIKE=$(ro sed -n 's/^ID_LIKE=//p' "$p" | tr -d '"' | head -n1)
     D_OS_VERSION=$(ro sed -n 's/^VERSION_ID=//p' "$p" | tr -d '"' | head -n1)
     D_OS_PRETTY=$(ro sed -n 's/^PRETTY_NAME=//p' "$p" | tr -d '"' | head -n1)
     [ -n "$D_OS_ID" ] || D_OS_ID="unknown"
@@ -346,16 +412,17 @@ detect_basic() {
     v=$(ro awk '/^MemAvailable:/{print int($2/1024)}' "$p"); [ -n "$v" ] && D_MEM_AVAIL_MB="$v"
     v=$(ro awk '/^SwapTotal:/{print int($2/1024)}' "$p"); [ -n "$v" ] && D_SWAP_MB="$v"
   fi
+  detect_cgroup_limits
   detect_swap_detail
   p=$(detect_sys_path /)
-  v=$(ro df -h "$p" | awk 'NR==2{print $2}'); [ -n "$v" ] && D_DISK_TOTAL="$v"
-  v=$(ro df "$p" | awk 'NR==2{gsub(/%/,"",$5); print $5}'); case "$v" in ''|*[!0-9]*) ;; *) D_DISK_USED_PCT="$v" ;; esac
-  v=$(ro df -i "$p" | awk 'NR==2{gsub(/%/,"",$5); print $5}'); case "$v" in ''|*[!0-9]*) ;; *) D_INODE_USED_PCT="$v" ;; esac
+  v=$(LC_ALL=C df -Ph "$p" | awk 'NR==2{print $2}'); [ -n "$v" ] && D_DISK_TOTAL="$v"
+  v=$(LC_ALL=C df -P "$p" | awk 'NR==2{gsub(/%/,"",$5); print $5}'); case "$v" in ''|*[!0-9]*) ;; *) D_DISK_USED_PCT="$v" ;; esac
+  v=$(LC_ALL=C df -Pi "$p" | awk 'NR==2{gsub(/%/,"",$5); print $5}'); case "$v" in ''|*[!0-9]*) ;; *) D_INODE_USED_PCT="$v" ;; esac
   # 可用空间 GB：df -Pk 的 Available 是 KB，向下取整到 GiB
-  v=$(ro df -Pk "$p" | awk 'NR==2 && $4 ~ /^[0-9]+$/{print int($4/1048576)}')
+  v=$(LC_ALL=C df -Pk "$p" | awk 'NR==2 && $4 ~ /^[0-9]+$/{print int($4/1048576)}')
   case "$v" in ''|*[!0-9]*) ;; *) D_DISK_FREE_GB="$v" ;; esac
   # 根文件系统类型：Swap 文件兼容性判断要用（btrfs 有额外限制）
-  v=$(ro df -PT "$p" | awk 'NR==2{print $2}')
+  v=$(LC_ALL=C df -PT "$p" | awk 'NR==2{print $2}')
   case "$v" in ''|*[!a-zA-Z0-9_.-]*) ;; *) D_ROOT_FS="$v" ;; esac
   # fstab 里是否已有 Swap 持久化行（重启后自动启用靠它；grep 不能套 ro，ro 恒返回 0）
   p=$(detect_sys_path /etc/fstab)
@@ -401,18 +468,21 @@ detect_basic() {
   [ -d "$(detect_sys_path /usr/local/x-ui)" ] && D_HAS_3XUI="yes"
   command -v docker >/dev/null 2>&1 && D_HAS_DOCKER="yes"
   command -v nginx >/dev/null 2>&1 && D_HAS_NGINX="yes"
-  # tcpfit 配置所有权：自装入口/配置痕迹任一存在即视为它可能管理
-  # BBR/TCP 参数/Swap，一条龙不自动接管（见 rules/exec）。
-  if command -v tcpfit >/dev/null 2>&1 \
-     || [ -e "$(detect_sys_path /usr/local/bin/tcpfit)" ] \
-     || [ -e "$(detect_sys_path /etc/tcpfit)" ] \
-     || [ -e "$(detect_sys_path /var/lib/tcpfit)" ] \
-     || [ -e "$(detect_sys_path /etc/sysctl.d/99-tcpfit.conf)" ]; then
+  # tcpfit 所有权拆分：已安装（D_TCPFIT）≠ 管理 Swap/BBR
+  # （D_TCPFIT_MANAGED）。只有调优记录/sysctl 配置痕迹才算管理；
+  # 只装未调优不跳过搭子 Swap/BBR。
+  if command -v tcpfit >/dev/null 2>&1 || [ -e "$(detect_sys_path /usr/local/bin/tcpfit)" ]; then
     D_TCPFIT="yes"
+  fi
+  if [ -e "$(detect_sys_path /etc/tcpfit)" ] \
+     || [ -e "$(detect_sys_path /var/lib/tcpfit)" ] \
+     || [ -e "$(detect_sys_path /etc/sysctl.d/99-tcpfit.conf)" ] \
+     || grep -rqs 'tcpfit' "$(detect_sys_path /etc/sysctl.d)" 2>/dev/null; then
+    D_TCPFIT="yes"; D_TCPFIT_MANAGED="yes"
   fi
 
   if command -v journalctl >/dev/null 2>&1; then
-    v=$(ro journalctl --disk-usage | sed -n 's/.*take up \([0-9.]*\)M.*/\1/p')
+    v=$(ro journalctl --disk-usage | detect_journal_mb_parse)
     [ -n "$v" ] && D_JOURNAL_MB="$v"
     # OOM 记录：只数最近日志里有没有，不下结论
     v=$(ro journalctl -k --no-pager -n 2000 | grep -ci 'out of memory' || true)
@@ -488,25 +558,23 @@ detect_listeners() {
 # 解析一份 ss 输出：填 _detect_listener_ports/_detail/_unknown_candidates
 detect_parse_listeners() {
   local output="$1" proto="$2"
-  local netid state recv send local_addr peer rest proc port
   _detect_listener_ports=""; _detect_listener_detail=""; _detect_unknown_candidates=""
   [ -n "$output" ] || return 0
-  while read -r netid state recv send local_addr peer rest; do
-    [ -n "${netid:-}" ] || continue
-    [ "$netid" = "Netid" ] && continue
-    case "$state" in LISTEN|UNCONN) ;; *) continue ;; esac
-    [ -n "${local_addr:-}" ] || continue
+  # 真机 ss -tlnp 无 Netid 列；按地址模式匹配，不靠固定列位
+  local line local_addr proc port
+  while IFS= read -r line; do
+    case "$line" in *LISTEN*|*UNCONN*) ;; *) continue ;; esac
+    local_addr=$(printf '%s\n' "$line" | awk '{for(i=1;i<=NF;i++) if($i ~ /:[0-9]+$/){print $i; exit}}')
+    [ -n "$local_addr" ] || continue
     port="${local_addr##*:}"
     case "$port" in ''|*[!0-9]*) continue ;; esac
-    proc=$(printf '%s' "${rest:-}" | sed -n 's/.*(("\([^"]*\)".*/\1/p')
+    proc=$(printf '%s' "$line" | sed -n 's/.*(("\([^"]*\)".*/\1/p')
     [ -n "$proc" ] || proc="unknown"
     _detect_listener_ports="$_detect_listener_ports $port"
     _detect_listener_detail="${_detect_listener_detail:+$_detect_listener_detail
 }$proto $local_addr $proc"
     [ "$proc" = "unknown" ] && _detect_unknown_candidates="$_detect_unknown_candidates $port"
   done <<< "$output"
-  # recv/send/peer 只为对齐 ss 列位，明确不用
-  : "$recv" "$send" "$peer"
 }
 
 # 未知监听：进程无法识别且不在 {SSH 端口,80,443,53} 的监听端口
@@ -544,7 +612,12 @@ detect_ssh() {
       ev_config=$(printf '%s\n' "$sshd_t" | awk '$1=="port"{print $2}' | detect_ports_normalize)
       local v
       v=$(printf '%s\n' "$sshd_t" | awk '$1=="passwordauthentication"{print $2}')
-      [ -n "$v" ] && D_SSH_PASSWORD="$v"
+      local _kbd
+      _kbd=$(printf '%s\n' "$sshd_t" | awk '$1=="kbdinteractiveauthentication"{print $2}')
+      # 统一计算：两种都关才算关，任一开/未知不算关
+      if [ "$v" = "no" ] && [ "$_kbd" = "no" ]; then D_SSH_PASSWORD="no";
+      elif [ "$v" = "yes" ] || [ "$_kbd" = "yes" ]; then D_SSH_PASSWORD="yes";
+      elif [ -n "$v" ]; then D_SSH_PASSWORD="unknown"; fi
       v=$(printf '%s\n' "$sshd_t" | awk '$1=="pubkeyauthentication"{print $2}')
       [ -n "$v" ] && D_SSH_PUBKEY="$v"
     fi
@@ -584,7 +657,7 @@ detect_ssh() {
 
   if [ "$_detect_ss_ok" = "yes" ]; then
     ev_listen=$(printf '%s\n' "$_detect_ss_tcp" \
-      | awk '$0 ~ /"sshd"/ {print $5}' \
+      | awk '$0 ~ /"sshd"|"sshd-session"|"sshd-auth"/ {for(i=1;i<=NF;i++) if($i ~ /:[0-9]+$/){print $i; break}}' \
       | sed 's/.*://' | detect_ports_normalize)
   fi
 
@@ -650,7 +723,7 @@ detect_firewall() {
   local out rc line v
 
   if command -v ufw >/dev/null 2>&1; then
-    out=$(ufw status 2>/dev/null); rc=$?
+    out=$(LC_ALL=C ufw status 2>/dev/null); rc=$?
     line=$(printf '%s\n' "$out" | head -n1 | tr -d '\r')
     if [ "$rc" -ne 0 ]; then
       ufw_state="unknown"
@@ -662,12 +735,12 @@ detect_firewall() {
       esac
     fi
     if [ "$ufw_state" = "active" ] || [ "$ufw_state" = "inactive" ]; then
-      out=$(ufw status numbered 2>/dev/null); rc=$?
+      out=$(LC_ALL=C ufw status numbered 2>/dev/null); rc=$?
       if [ "$rc" -eq 0 ]; then
         ufw_rules=$(printf '%s\n' "$out" | grep -c '^\[[[:space:]]*[0-9][0-9]*\]' || true)
         case "$ufw_rules" in ''|*[!0-9]*) ufw_rules="unknown" ;; esac
       fi
-      out=$(ufw status verbose 2>/dev/null); rc=$?
+      out=$(LC_ALL=C ufw status verbose 2>/dev/null); rc=$?
       if [ "$rc" -eq 0 ]; then
         v=$(printf '%s\n' "$out" | sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' | head -n1)
         case "$v" in
@@ -685,7 +758,7 @@ detect_firewall() {
 
   # UFW 未启用时再看 nft/iptables 是否真有规则在生效
   if command -v nft >/dev/null 2>&1; then
-    out=$(nft list ruleset 2>/dev/null); rc=$?
+    out=$(LC_ALL=C nft list ruleset 2>/dev/null); rc=$?
     if [ "$rc" -eq 0 ]; then
       nft_state="ok"
       # 数 chain 块（深度>=2）里的规则行，排除 type/policy 等声明行；
@@ -765,10 +838,12 @@ detect_firewall() {
 detect_nat() {
   local out rc readable=0 failed=0 present="no"
   if command -v nft >/dev/null 2>&1; then
-    out=$(nft list ruleset 2>/dev/null); rc=$?
+    out=$(LC_ALL=C nft list ruleset 2>/dev/null); rc=$?
     if [ "$rc" -eq 0 ]; then
       readable=$((readable + 1))
-      if printf '%s\n' "$out" | grep -Eqi 'type[[:space:]]+nat|masquerade|\bdnat\b|\bsnat\b'; then
+      # 排除 Docker 自身 MASQUERADE（docker0/br-/容器子网），
+      # 仅公网 DNAT/REDIRECT 或非 Docker 的 NAT 才标 present
+      if printf '%s\n' "$out" | grep -Evi 'docker0|br-[0-9a-f]|172\.(1[6-9]|2[0-9]|3[01])\.' | grep -Eqi 'type[[:space:]]+nat|\bdnat\b|redirect'; then
         present="yes"
       fi
     else
@@ -776,10 +851,11 @@ detect_nat() {
     fi
   fi
   if command -v iptables >/dev/null 2>&1; then
-    out=$(iptables -t nat -S 2>/dev/null); rc=$?
+    out=$(LC_ALL=C iptables -t nat -S 2>/dev/null); rc=$?
     if [ "$rc" -eq 0 ]; then
       readable=$((readable + 1))
-      if printf '%s\n' "$out" | grep -Eq '^-A[[:space:]].*-j[[:space:]](MASQUERADE|DNAT|SNAT|REDIRECT)([[:space:]]|$)'; then
+      if printf '%s\n' "$out" | grep -Ev 'docker0|br-[0-9a-f]|172\.(1[6-9]|2[0-9]|3[01])\.' | grep -Eq '^-A[[:space:]].*-j[[:space:]](DNAT|REDIRECT)([[:space:]]|$)|^-A[[:space:]](POSTROUTING|PREROUTING).*-j[[:space:]](MASQUERADE|SNAT)([[:space:]]|$)'; then
+        # POSTROUTING MASQUERADE 需非容器源才算公网 NAT（上面已排除容器网段行）
         present="yes"
       fi
     else
@@ -805,7 +881,7 @@ detect_ipv6() {
     if [ "$rc" -eq 0 ]; then
       # 只认非回环、非链路本地的全局地址
       v=$(printf '%s\n' "$out" | awk '$1=="inet6"{split($2,a,"/"); print a[1]}' \
-        | grep -v -e '^::1$' -e '^fe[89ab]' || true)
+        | grep -v -e '^::1$' -e '^fe[89ab]' -e '^f[cd]' || true)
       if [ -n "$v" ]; then D_IPV6_GLOBAL="yes"; else D_IPV6_GLOBAL="no"; fi
     else
       D_IPV6_GLOBAL="unknown"
@@ -825,7 +901,7 @@ detect_ipv6() {
     local p
     p=$(detect_sys_path /proc/net/if_inet6)
     if [ -r "$p" ]; then
-      v=$(ro awk '$4=="00" && $1!="00000000000000000000000000000001"{print $1}' "$p")
+      v=$(ro awk '$4=="00" && $1!="00000000000000000000000000000001" && $1 !~ /^f[cd]/{print $1}' "$p")
       if [ -n "$v" ]; then D_IPV6_GLOBAL="yes"; else D_IPV6_GLOBAL="no"; fi
     else
       D_IPV6_GLOBAL="unknown"
@@ -900,12 +976,13 @@ detect_misc() {
     D_APT_BUSY="unknown"
   fi
 
-  # 基础包缺失：dpkg -s 逐个查，Status 必须是 install ok installed
-  # （removed 只剩配置文件的包 dpkg -s 也返回 0，不能算装好）
+  # 基础包缺失：与 exec 共用同一清单（VPSDAZI_BASE_PACKAGES），dpkg -s
+  # 逐个查 Status；虚拟包认 Provides（如 Debian13 bind9-dnsutils
+  # Provides dnsutils，dpkg -s dnsutils 查不到）或命令存在（dig）。
   if command -v dpkg >/dev/null 2>&1; then
     local pkg missing=""
-    for pkg in curl wget vim htop mtr-tiny ca-certificates gnupg tmux; do
-      if ! dpkg -s "$pkg" 2>/dev/null | grep -q '^Status: install ok installed'; then
+    for pkg in "${VPSDAZI_BASE_PACKAGES[@]}"; do
+      if ! detect_pkg_installed "$pkg"; then
         missing="${missing:+$missing,}$pkg"
       fi
     done
@@ -937,6 +1014,15 @@ detect_misc() {
       esac
     else
       D_BBR_AVAILABLE="unknown"
+    fi
+  fi
+
+  # BBR 编译为模块(=m)未加载时可用列表不含 bbr：有模块文件即算可用，
+  # step_bbr 写配置前会 modprobe（真机 AWS Debian13 实证）
+  if [ "$D_BBR_AVAILABLE" = "no" ]; then
+    if [ -d /sys/module/tcp_bbr ] || { command -v modinfo >/dev/null 2>&1 && modinfo tcp_bbr >/dev/null 2>&1; } || \
+       ls "$(detect_sys_path "/lib/modules/$(uname -r)/kernel/net/ipv4")"/tcp_bbr.ko* >/dev/null 2>&1; then
+      D_BBR_AVAILABLE="yes"
     fi
   fi
 
@@ -1052,12 +1138,17 @@ detect_config_source() {
   fi
 }
 
-# 支持等级：debian12/13 优先，ubuntu 待测，其他只体检
+# 支持等级：Debian/Ubuntu 全版本可用（li 定）；衍生发行版 ID_LIKE
+# 含 debian/ubuntu 放行但标注未实测；太老版本包名差异靠依赖失败如实
+# 报错，不预拒。实测：Debian13 instabox 真机、Debian12/13+Ubuntu
+# 22.04/24.04 容器；其余版本未实测不宣称已验证。
 detect_support_level() {
-  case "$D_OS_ID:$D_OS_VERSION" in
-    debian:12|debian:13|ubuntu:22.04|ubuntu:24.04) echo "supported" ;;
-    ubuntu:*) echo "ubuntu-untested" ;;
-    debian:*) echo "debian-untested" ;;
-    *) echo "unknown-os" ;;
+  case "$D_OS_ID" in
+    debian|ubuntu) echo "supported" ;;
+    *)
+      case " ${D_OS_ID_LIKE:-} " in
+        *" debian "*|*" ubuntu "*) echo "supported-derivative" ;;
+        *) echo "unknown-os" ;;
+      esac ;;
   esac
 }

@@ -25,6 +25,8 @@ ui_width() {
 # 按终端宽度折行：中文按双宽、ASCII 按单宽估算，续行带缩进。
 # $1=文本 $2=缩进空格数（默认0）。宽度取 COLUMNS（40-80），无 COLUMNS 按 80。
 ui_wrap_text() {
+  # locale 无 C.UTF-8 时不劈中文：退回不折行整行输出
+  if ! locale -a 2>/dev/null | grep -qiE 'C\.UTF-?8|en_US\.UTF-?8'; then printf '%s%s\n' "$(printf '%*s' "${2:-0}" '')" "$1"; return 0; fi
   local LC_ALL=C.UTF-8
   local text="$1" indent="${2:-0}" w line="" lw=0 i ch cw cp pad=""
   local break_at=-1 break_lw=0 j
@@ -219,7 +221,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-2.2.0}"
+  echo "${VPSDAZI_VERSION:-2.2.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -387,8 +389,7 @@ ui_home_detail() {
   echo "    代价：会改系统配置、可能联网装包；改 SSH 和防火墙有把自己关在门外的"
   echo "            风险，所以危险项单独确认，并留限时自动恢复。"
   echo "    适合：刚买 VPS 的新手，或想把旧机器状态理清的人。"
-  echo "    说明：Debian 12/13 可执行一条龙写入；Ubuntu 22.04/24.04 当前可体检、"
-  echo "            看方案、用精选常用VPS脚本合集，一条龙写入待真机实测后开放。"
+  echo "    说明：Debian/Ubuntu 全版本可用（衍生版未实测放行）；实测 Debian13 真机、Debian12/13 与 Ubuntu 22.04/24.04 容器，其余版本未实测。"
   echo "  2 精选常用VPS脚本合集"
   echo "    做什么：常用精选 1-10 直接选，更多工具按 11-18 八类找；每个工具先看"
   echo "            说明：好处、坏处和代价、适合谁、会不会改系统/联网/上传/耗流量。"
@@ -622,7 +623,12 @@ ui_tool_card() {
     print "何时用：" $12
     print "影响：" $11 "；成本：" $6 "；执行状态：" status_zh($16,$15)
     if ($16=="enabled" || $16=="reviewed" || $16=="restricted") {
-      print "开始提示：选 1 开始（执行前还会说明影响并请你确认）；命令行 vpsdazi run " id
+      if (id=="xui" || id=="tcpfit" || id=="nodequality" || id=="netquality" || id=="warp" || id=="yabs")
+        print "开始提示：选 1 开始（运行前单独危险确认）；命令行 vpsdazi run " id
+      else if (id=="tcpquality")
+        print "开始提示：选 1 开始（默认只查线路直接运行，测速模式单独确认）；命令行 vpsdazi run " id
+      else
+        print "开始提示：选 1 开始（直接运行，保留原生交互）；命令行 vpsdazi run " id
     } else if ($16=="disabled") {
       print "开始提示：高风险隔离，不提供执行入口；这张卡只帮你判断，不要照着乱跑。"
     } else if ($16=="reviewed-closed") {
@@ -658,8 +664,10 @@ ui_tool_card_detail() {
     print "stars 查询日：" ($21==""?"资料不足":$21) "（无可靠查询日不编造 stars 数）"
     print "社区口碑查询日：" ($22==""?"资料不足":$22) "（无可靠数据标资料不足，不编造评分引用）"
     if ($16=="enabled" || $16=="reviewed" || $16=="restricted") {
-      if ($16=="restricted") {
-        print "运行：vpsdazi run " id "（运行前单独危险确认；会下载后续内容，耗时耗流量）"
+      if (id=="xui" || id=="tcpfit" || id=="nodequality" || id=="netquality" || id=="warp" || id=="yabs") {
+        print "运行：vpsdazi run " id "（运行前单独危险确认，输入 y 才继续；入口锁定校验不等于整链审核，会下载后续内容，耗时耗流量）"
+      } else if (id=="tcpquality") {
+        print "运行：vpsdazi run " id "（默认只查线路直接运行；测速模式单独危险确认）"
       } else if ($15=="external") {
         print "运行：vpsdazi run " id "（执行前还会说明影响并请你确认；第三方脚本锁定审核版本并校验）"
       } else {
@@ -708,6 +716,14 @@ ui_tool_card_detail() {
          echo "上传：不上传报告；面板数据只存本机" ;;
     tcpfit) echo "二次下载：自装时会回拉锁定版本并校验版本一致"
             echo "上传：已关闭匿名计数请求" ;;
+    caddy|nezha|ddns|restic|rclone|ecs) echo "二次下载：无，锁定官方发布资产并校验 sha256，装到 /usr/local/bin（ecs 临时运行）"
+       echo "上传：不上传报告（nezha 上报到你自己的面板、ddns 更新你的域名解析、restic/rclone 传到你配的存储）" ;;
+    docker) echo "二次下载：用 Docker 官方 apt 源安装最新版（非锁定版本）"
+       echo "上传：不上传报告" ;;
+    acme) echo "二次下载：锁定 acme.sh 3.1.8 并校验；申请证书时联网到 Let's Encrypt"
+       echo "上传：域名信息发给证书机构验证" ;;
+    unlock-media|yabs) echo "二次下载：有，上游脚本还会下载数据/程序，动态内容未完整审核"
+       echo "上传：不上传报告（查询会向目标服务发请求）" ;;
     *) echo "二次下载：内置工具无第三方二次下载（缺包时从发行版仓库安装）"
        echo "上传：不上传报告（联网查询类工具以影响栏为准）" ;;
   esac
@@ -1017,16 +1033,34 @@ ui_history() {
       local _ans; IFS= read -r _ans || _ans=""
       case "$_ans" in
         y|Y)
-          local _dirs _total _del _i=0 _d
-          _dirs=$(find "$dir/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
-          _total=$(printf '%s\n' "$_dirs" | grep -c . || true)
-          _del=$((_total - 10))
-          if [ "$_del" -gt 0 ]; then
-            printf '%s\n' "$_dirs" | while IFS= read -r _d; do
-              _i=$((_i + 1)); [ "$_i" -le "$_del" ] || break
-              case "$_d" in "$dir/backups"/*) rm -rf -- "$_d" && echo "已删旧备份：$(basename "$_d")" ;; esac
+          if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
+            echo "清理备份需要管理员权限：先 sudo -i 再运行。没有删除任何备份。"
+          elif declare -F state_mutation_lock >/dev/null 2>&1 && [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ] && ! state_mutation_lock; then
+            echo "另一个 vpsdazi 正在改系统，没有删除任何备份。"
+          else
+            local _lock_owned=0
+            [ -n "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ] && _lock_owned=1
+            # 按 mtime 排序（不用字典序，xui- 前缀会排错）；配置备份与
+            # xui 备份分开各保留最近 10 份，绝不删最近一份恢复点
+            local _grp _dirs _total _del _i _d
+            for _grp in config xui; do
+              if [ "$_grp" = xui ]; then
+                _dirs=$(find "$dir/backups" -mindepth 1 -maxdepth 1 -type d -name 'xui-*' -printf '%T@\t%p\n' 2>/dev/null | sort -n | cut -f2-)
+              else
+                _dirs=$(find "$dir/backups" -mindepth 1 -maxdepth 1 -type d ! -name 'xui-*' -printf '%T@\t%p\n' 2>/dev/null | sort -n | cut -f2-)
+              fi
+              [ -n "$_dirs" ] || continue
+              _total=$(printf '%s\n' "$_dirs" | grep -c . || true)
+              _del=$((_total - 10)); _i=0
+              if [ "$_del" -gt 0 ]; then
+                printf '%s\n' "$_dirs" | while IFS= read -r _d; do
+                  _i=$((_i + 1)); [ "$_i" -le "$_del" ] || break
+                  case "$_d" in "$dir/backups"/*) rm -rf -- "$_d" && echo "已删旧备份：$(basename "$_d")" ;; esac
+                done
+              fi
             done
-            echo "清理完成：保留最近 10 份备份。"
+            if [ "${_lock_owned:-0}" -eq 1 ] && declare -F state_mutation_unlock >/dev/null 2>&1; then state_mutation_unlock; fi
+            echo "清理完成：配置与 xui 备份各保留最近 10 份。"
           fi ;;
         *) echo "没有删除任何备份。" ;;
       esac
@@ -1265,6 +1299,17 @@ ui_hist_preview_config() {
 }
 
 ui_hist_restore_config() {
+  # 恢复覆盖系统配置：与一条龙/工具箱同一把修改锁，防并发写冲突
+  local _owned=0 _rc
+  if declare -F state_mutation_lock >/dev/null 2>&1 && [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ]; then
+    state_mutation_lock || return 1
+    _owned=1
+  fi
+  _ui_hist_restore_config_locked "$@"; _rc=$?
+  [ "$_owned" -eq 0 ] || state_mutation_unlock
+  return "$_rc"
+}
+_ui_hist_restore_config_locked() {
   local dir="$1" manifest="$1/manifest.tsv"
   ui_hist_preview_config "$dir" || return 1
   if [ ! -t 0 ]; then
@@ -1327,17 +1372,39 @@ ui_hist_restore_config() {
   done
   if [ "$restore_ok" -ne 1 ]; then
     echo "恢复未全部成功，尝试退回恢复前的现状备份……" >&2
+    local rb_state="failed-rolled-back-verified" rb_tmp
     for i in "${!targets[@]}"; do
       target="${targets[$i]}"; pre="${pres[$i]}"
       if [ "$pre" = "none" ]; then
-        rm -f "$target" 2>/dev/null || true
+        if rm -f "$target" 2>/dev/null && [ ! -e "$target" ]; then
+          echo "回滚已验证（已删除新建）：$target"
+        else
+          echo "回滚未完成：无法删除 $target" >&2; rb_state="failed-rollback-incomplete"
+        fi
       elif [ -f "$pre" ]; then
-        cp -a "$pre" "$target" 2>/dev/null || true
+        rb_tmp=$(mktemp "$(dirname "$target")/.vpsdazi-rollback.XXXXXX" 2>/dev/null) || rb_tmp=""
+        if [ -n "$rb_tmp" ] && cp -a "$pre" "$rb_tmp" 2>/dev/null && mv "$rb_tmp" "$target" 2>/dev/null; then
+          if cmp -s "$pre" "$target"; then
+            echo "回滚已验证：$target"
+          else
+            echo "回滚未验证：$target 与现状备份不一致" >&2
+            [ "$rb_state" = "failed-rolled-back-verified" ] && rb_state="failed-rollback-unverified"
+          fi
+        else
+          [ -n "$rb_tmp" ] && rm -f "$rb_tmp"
+          echo "回滚未完成：无法还原 $target" >&2; rb_state="failed-rollback-incomplete"
+        fi
+      else
+        echo "回滚未完成：现状备份缺失 $pre" >&2; rb_state="failed-rollback-incomplete"
       fi
     done
-    echo "已尝试退回现状，请核对上面文件；现状备份保留在状态目录 backups 里。" >&2
+    case "$rb_state" in
+      failed-rolled-back-verified) echo "已退回现状并逐文件验证通过；现状备份保留在状态目录 backups 里。" ;;
+      failed-rollback-unverified) echo "已尝试退回，但有文件未验证一致，不要当已恢复；现状备份保留着，请人工核对。" >&2 ;;
+      *) echo "回滚未完成，有文件没退回去；现状备份保留着，请人工处理，不要当已恢复。" >&2 ;;
+    esac
     if declare -F history_append >/dev/null 2>&1; then
-      history_append restore failed-rolled-back "$dir" || true
+      history_append restore "$rb_state" "$dir" || true
     fi
     return 1
   fi

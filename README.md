@@ -2,7 +2,7 @@
 
 **VPS新开机一条龙优化，精选常用VPS脚本合集。**
 
-简洁好用的中文 VPS 新开机一条龙优化与精选常用脚本合集。支持 Debian 12/13、Ubuntu 22.04/24.04。
+简洁好用的中文 VPS 新开机一条龙优化与精选常用脚本合集。Debian/Ubuntu 全版本可用（衍生发行版未实测、放行并标注）。实测：Debian 13 真机一条龙，Debian 12/13 与 Ubuntu 22.04/24.04 容器测试；其余版本未实测，太老版本包名差异会如实报错。
 
 ## 一键运行
 
@@ -40,7 +40,7 @@ vpsdazi
 
 七个模块：
 
-1. **更新软件源与组件**：刷新索引、预览升级，补齐 curl、wget、vim、htop、tmux、dnsutils 等常用工具，系统更好运行。输出进日志，不刷屏。
+1. **更新软件源与组件**：刷新索引、预览升级，补齐 curl、wget、vim、htop、tmux、bind9-dnsutils 等常用工具，系统更好运行。输出进日志，不刷屏。
 2. **配置防火墙保安全**：UFW 默认全关，只放行实际需要的端口，不默认开放 80/443。已开的不关、不动已有规则。
 3. **校正上海时间同步**：和中国时间同步、更好看日志；时区和同步分开判断。
 4. **限制日志防撑爆盘**：按磁盘大小设上限，防止日志吃满小硬盘。
@@ -71,7 +71,7 @@ vpsdazi
 
 | 编号 | 分类 | 里面有什么 |
 |---|---|---|
-| 11 | 系统状态与磁盘 | 本机概览、htop、ncdu、失败服务、端口检查、APT 检查、时间同步、日志限制 |
+| 11 | 系统状态与磁盘 | 本机概览、基础组件安装、htop、ncdu、失败服务、端口检查、APT 检查、时间同步、日志限制 |
 | 12 | 网络检测与测速 | NetQuality、MTR、vnStat、iperf3、NAT/IPv6 检查 |
 | 13 | 整机与硬件测评 | HardwareQuality、YABS、融合怪 ECS |
 | 14 | SSH 与安全防护 | SSH 公钥管理、防火墙检查、Fail2ban |
@@ -90,14 +90,20 @@ vpsdazi check --plan    # 只看优化方案，不执行
 vpsdazi toolbox         # 查看精选常用VPS脚本合集
 vpsdazi run ipquality   # 直接运行某个工具
 vpsdazi doctor          # 程序自检
+vpsdazi history         # 查看/恢复备份
+vpsdazi diagnose slow   # 按症状排查（slow|disk|panel|line|ssh|ipv6|reboot|oom）
+vpsdazi wizard new      # 任务向导（new|network|xui，逐步确认）
 vpsdazi --version       # 查看版本
 ```
 
 ## 说明
 
+- 需要 root 运行（先 `sudo -i`）；危险操作逐项确认，不是无人值守脚本，不要放进定时任务自动跑。
+
 - 第三方工具是上游项目，搭子负责选好、分类、锁定版本校验后原生运行，不改上游逻辑。
-- 危险操作（改 SSH、防火墙、出口、调优）运行前会说明影响并单独确认，回车默认取消。
+- 危险操作（改 SSH、防火墙、出口、调优，以及 3x-ui/tcpfit/NodeQuality/NetQuality/WARP/YABS）运行前会说明影响并单独确认，回车默认取消；只检测类工具（流媒体解锁检测、HardwareQuality、TcpQuality 默认查线路）直接运行，TcpQuality 测速模式单独确认。
 - 测速和综合测评耗流量，流量紧张时慎用。
+- 受限工具（NodeQuality/NetQuality/HardwareQuality/WARP/流媒体解锁等）入口脚本锁定校验不等于整链审核：二次下载内容以其上游当时版本为准，运行前单独确认并如实标注。
 - 备份和日志在 `/var/lib/vpsdazi`。
 
 MIT License。尊重各上游项目许可证与使用条款。

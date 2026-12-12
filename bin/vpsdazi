@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 2.2.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 2.2.1 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
+# 固定 PATH 防劫持，清理危险环境变量
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="2.2.0"
+VPSDAZI_VERSION="2.2.1"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -36,8 +40,12 @@ case "$VPSDAZI_HOME" in */lib/vpsdazi/versions/*|*/lib/vpsdazi/current) unset VP
 if [ "${VPSDAZI_TEST_MODE:-}" != 1 ]; then
   unset CATALOG_FILE LOCKS_FILE
   if [ "$(id -u)" = 0 ]; then
-    _bad=$(find "$VPSDAZI_HOME/bin" "$VPSDAZI_HOME/core" "$VPSDAZI_HOME/catalog"        \( -type l -o ! -user root -o -perm /022 \) -print -quit 2>/dev/null) || exit 2
-    if [ -n "$_bad" ] || [ "$(stat -c %u "$VPSDAZI_HOME")" != 0 ] || [ -n "$(find "$VPSDAZI_HOME" -maxdepth 0 -perm /022 -print)" ]; then
+    # 程序文件 other 可写拒绝；组写仅 staff 组（Debian 标准）放行
+    _bad=$(find "$VPSDAZI_HOME/bin" "$VPSDAZI_HOME/core" "$VPSDAZI_HOME/catalog" \( -type l -o ! -user root -o -perm /002 \) -print -quit 2>/dev/null) || exit 2
+    if [ -z "$_bad" ]; then
+      _bad=$(find "$VPSDAZI_HOME/bin" "$VPSDAZI_HOME/core" "$VPSDAZI_HOME/catalog" -perm /020 ! -group staff -print -quit 2>/dev/null) || exit 2
+    fi
+    if [ -n "$_bad" ] || [ "$(stat -c %u "$VPSDAZI_HOME")" != 0 ] || [ -n "$(find "$VPSDAZI_HOME" -maxdepth 0 -perm /002 -print)" ] || { [ -n "$(find "$VPSDAZI_HOME" -maxdepth 0 -perm /020 -print)" ] && [ "$(stat -c %g "$VPSDAZI_HOME")" != 50 ]; }; then
       echo '拒绝以 root 运行：程序目录或模块不受 root 独占控制。请核验发行包并安装到系统目录。' >&2; exit 2
     fi
   fi
@@ -68,6 +76,9 @@ VPS 搭子 · VPS新开机一条龙优化，精选常用VPS脚本合集
   vpsdazi run <ID>        启动工具（同一安全门禁）
   vpsdazi status          只读状态
   vpsdazi doctor          程序自检
+  vpsdazi history         查看/恢复备份（交互终端真恢复，--raw 只读）
+  vpsdazi diagnose <类型> 按症状排查（slow|disk|panel|line|ssh|ipv6|reboot|oom）
+  vpsdazi wizard <new|network|xui> 任务向导（逐步确认，可跳过）
   vpsdazi update --check  查看发行入口
   vpsdazi --version       版本
 SSH/UFW 等高风险修改会逐步确认并带安全网；未确认状态会暂停后续危险操作。
@@ -224,7 +235,7 @@ cmd_doctor() {
   echo "版本：$VPSDAZI_VERSION"
   echo "程序目录：$VPSDAZI_HOME"
   local f
-  for f in bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/exec.sh core/toolbox.sh core/ui.sh catalog/tools.tsv catalog/locks.tsv; do
+  for f in bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh catalog/tools.tsv catalog/locks.tsv; do
     if [ -f "$VPSDAZI_HOME/$f" ]; then echo "  文件 $f：存在"; else echo "  文件 $f：缺失（安装不完整，重跑一行安装修复）"; fi
   done
   echo "状态目录：$(state_dir)"
@@ -247,11 +258,29 @@ cmd_doctor() {
     cat "$_sf"
   done
   [ "$_ssh_any" -eq 1 ] || echo "SSH 自动恢复：无待触发"
-  if [ -e "$(state_dir)/.mutation.lock.d" ]; then
-    echo "修改锁：有进程持有（或残留），并发修改会被拒绝"
+  if [ -f "$(state_dir)/ufw-disable.state" ]; then
+    echo "UFW 自动关闭待触发（10 分钟安全网，验证新登录后按下面 unit 取消：systemctl stop <unit>.timer）："
+    cat "$(state_dir)/ufw-disable.state"
   else
-    echo "修改锁：空闲（flock 锁无残留文件判断）"
+    echo "UFW 自动关闭：无待触发"
   fi
+  if ss -nlt 2>/dev/null | grep -Eq ':5201[[:space:]]'; then
+    echo "警告：5201 端口正在监听（iperf3 守护无鉴权，谁都能连上刷流量）。不用时关闭：systemctl disable --now iperf3"
+  else
+    echo "iperf3 5201：未监听"
+  fi
+  _lock_state="空闲"
+  if [ -e "$(state_dir)/.mutation.lock.d" ]; then
+    _lock_state="被持有或残留（mkdir 锁 .mutation.lock.d 存在），并发修改会被拒绝"
+  elif command -v flock >/dev/null 2>&1 && [ -e "$(state_dir)/.mutation.lock" ]; then
+    # flock 模式不留目录，主动非阻塞探测：抢不到=正有进程在改系统
+    if ( exec 9<>"$(state_dir)/.mutation.lock" && flock -n 9 ) 2>/dev/null; then
+      _lock_state="空闲（flock 探测可抢）"
+    else
+      _lock_state="被持有（flock 探测抢不到，另一个 vpsdazi 正在改系统），并发修改会被拒绝"
+    fi
+  fi
+  echo "修改锁：$_lock_state（实际机制 flock 优先、无 flock 时 mkdir 锁）"
   echo "系统：$(uname -srm 2>/dev/null || echo 无法确认)"
   echo "自检完成：以上只读，没有改动。"
 }
@@ -274,11 +303,12 @@ menu_main() {
     while true; do
       ui_prompt '请选择 [0-2]：'
       IFS= read -r input || return 0
+      case "$input" in h|H) ui_home_detail; ui_pause; break ;; esac
       case "$(menu_number "$input" || echo invalid)" in
         1) run_oneclick; ui_pause; break ;;
         2) menu_toolbox; break ;;
         0) echo "再见。"; return 0 ;;
-        *) ui_notice '输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、0 退出。' ;;
+        *) ui_notice '输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、h 详细说明、0 退出。' ;;
       esac
     done
   done
@@ -337,7 +367,8 @@ main() {
     diagnose) [ -n "${2:-}" ] || { echo "用法：vpsdazi diagnose <slow|disk|panel|line|ssh|ipv6|reboot|oom>"; return 2; }; diagnose "$2" ;;
     ports) ui_ports ;;
     report) ui_report ;;
-    history) ui_history ;;
+    history)
+      if [ "${2:-}" = "--raw" ] || ! { [ -t 0 ] && [ -t 1 ]; }; then ui_history; else ui_history_menu; fi ;;
     update) cmd_update "${2:-}" ;;
     rollback) cmd_rollback ;;
     doctor) cmd_doctor ;;

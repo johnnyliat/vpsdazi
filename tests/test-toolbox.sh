@@ -114,7 +114,7 @@ for id in $(awk -F'\t' '!/^#/ && $15=="external" && ($16=="reviewed" || $16=="re
       else bad "锁定条目缺失：$id"; fi ;;
   esac
 done
-if [ "$(tool_lock_field netquality args)" = "-p -L -y" ]; then ok "netquality 受限参数 -p -L -y 自动补依赖"; else bad "netquality 受限参数"; fi
+if [ "$(tool_lock_field netquality args)" = "-p -L -S 7 -y" ]; then ok "netquality 受限参数 -p -L -y 自动补依赖"; else bad "netquality 受限参数"; fi
 if [ "$(tool_lock_field hardwarequality args)" = "-F -p -y" ]; then ok "hardwarequality 受限参数 -F -p -y 自动补依赖"; else bad "hardwarequality 受限参数"; fi
 # 参数依据断言：ipquality 隐私是 -p 不是 -I，-y 自动装依赖不卡确认；tcpquality 默认不测速不上传
 if [ "$(tool_lock_field ipquality args)" = "-p -y" ]; then ok "ipquality 默认参数 -p -y 隐私且不卡依赖确认"; else bad "ipquality 默认参数 -p"; fi
@@ -130,7 +130,7 @@ for id in warp unlock-media; do
   esac
 done
 if [ "$(tool_lock_field warp repo)" = "gitlab.com/fscarmen/warp" ]; then ok "warp 官方源 GitLab fscarmen/warp"; else bad "warp 官方源 GitLab"; fi
-case "$(tool_dep_spec ipquality)" in *jq:jq*bc:bc*nc:netcat-openbsd*dig:dnsutils*ip:iproute2*) ok "ipquality 依赖表 jq/curl/bc/netcat/dnsutils/iproute" ;; *) bad "ipquality 依赖表" ;; esac
+case "$(tool_dep_spec ipquality)" in *jq:jq*bc:bc*nc:netcat-openbsd*dig:bind9-dnsutils*ip:iproute2*) ok "ipquality 依赖表 jq/curl/bc/netcat/bind9-dnsutils/iproute" ;; *) bad "ipquality 依赖表" ;; esac
 case "$(tool_lock_field tcpquality args)" in
   *--speedtest*) bad "tcpquality 默认不测速" ;;
   *--no-rank-upload*) ok "tcpquality 默认不测速不上传" ;;
@@ -470,8 +470,8 @@ case "$out" in *"运行前检查"*"恢复路径"*) ok "能力检查打印检查�
 
 D_ARCH="riscv64"
 out=$(tool_capability_check nodequality </dev/null 2>&1); rc=$?
-if [ "$rc" -eq 2 ]; then ok "能力检查架构不支持禁止"; else bad "能力检查架构不支持禁止（实际 $rc）"; fi
-case "$out" in *"已禁止"*"架构"*) ok "架构禁止说明原因" ;; *) bad "架构禁止说明原因" ;; esac
+if [ "$rc" -eq 0 ]; then ok "能力检查架构未测提示继续"; else bad "能力检查架构未测提示继续（实际 $rc）"; fi
+case "$out" in *"未实测继续尝试"*) ok "架构提示说明原因" ;; *) bad "架构提示说明原因" ;; esac
 D_ARCH="x86_64"
 
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
@@ -483,10 +483,10 @@ tool_cap_uid() { echo 0; }
 
 D_MEM_AVAIL_MB="128"
 out=$(tool_capability_check nodequality </dev/null 2>&1); rc=$?
-if [ "$rc" -eq 2 ]; then ok "能力检查内存低于下限禁止"; else bad "能力检查内存低于下限禁止（实际 $rc）"; fi
+if [ "$rc" -eq 0 ]; then ok "能力检查内存低提示继续"; else bad "能力检查内存低提示继续（实际 $rc）"; fi
 D_MEM_AVAIL_MB="4096"; D_DISK_FREE_GB="0"
 out=$(tool_capability_check tcpquality </dev/null 2>&1); rc=$?
-if [ "$rc" -eq 2 ]; then ok "能力检查磁盘低于下限禁止"; else bad "能力检查磁盘低于下限禁止（实际 $rc）"; fi
+if [ "$rc" -eq 0 ]; then ok "能力检查磁盘低提示继续"; else bad "能力检查磁盘低提示继续（实际 $rc）"; fi
 D_DISK_FREE_GB="20"; D_APT_BUSY="yes"
 out=$(tool_capability_check apt-base </dev/null 2>&1); rc=$?
 if [ "$rc" -eq 2 ]; then ok "能力检查 apt 占用禁止"; else bad "能力检查 apt 占用禁止（实际 $rc）"; fi
@@ -667,7 +667,7 @@ out=$(printf '\n' | script -qec "bash $TMP/run-deps.sh" /dev/null 2>&1)
 case "$out" in *"依赖已补齐"*"DEPS_RC=0"*) ok "缺依赖自动补齐成功（回车不取消）" ;; *) bad "缺依赖自动补齐成功（回车不取消）" ;; esac
 case "$out" in *"安装这些依赖及其必要依赖"*) bad "缺依赖不再弹 y 确认" ;; *) ok "缺依赖不再弹 y 确认" ;; esac
 if grep -q 'APT:-o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update' "$TMP/apt.log" \
-   && grep -q 'install --no-remove -y jq bc netcat-openbsd' "$TMP/apt.log" \
+   && grep -q 'install --no-remove --no-install-recommends -y jq bc netcat-openbsd' "$TMP/apt.log" \
    && grep -q 'DEBIAN_FRONTEND=noninteractive' "$TMP/apt.log"; then
   ok "apt 自动安装 --no-remove noninteractive"
 else
