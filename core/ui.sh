@@ -9,55 +9,76 @@ CATALOG_FILE="${CATALOG_FILE:-${VPSDAZI_HOME:-.}/catalog/tools.tsv}"
 # 只在交互终端且未设 NO_COLOR、TERM 非 dumb 时上色；信息靠文字本身，
 # 颜色只做标题强调。分隔线宽度随终端收窄（40-64），窄终端不溢出。
 ui_color_ok() {
-  [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]
+  [ -t 1 ] && [ -z "${NO_COLOR+x}" ] && [ "${TERM:-}" != "dumb" ]
 }
 ui_width() {
-  local w="${COLUMNS:-64}"
-  case "$w" in ''|*[!0-9]*) w=64 ;; esac
-  [ "$w" -gt 64 ] && w=64
-  [ "$w" -lt 40 ] && w=40
-  echo "$w"
+  local w="${COLUMNS:-}" dims
+  if [ -z "$w" ] && [ -t 1 ]; then
+    dims=$(stty size 2>/dev/null </dev/tty) || dims=""
+    w=${dims##* }
+  fi
+  case "$w" in ''|*[!0-9]*) w=80 ;; esac
+  [ "$w" -gt 76 ] && w=76
+  [ "$w" -lt 16 ] && w=16
+  printf '%s\n' "$w"
 }
 # 按终端宽度折行：中文按双宽、ASCII 按单宽估算，续行带缩进。
 # $1=文本 $2=缩进空格数（默认0）。宽度取 COLUMNS（40-80），无 COLUMNS 按 80。
 ui_wrap_text() {
-  # bash 子串按 locale 计字符；C locale 下会按字节切碎中文，强制 UTF-8
   local LC_ALL=C.UTF-8
-  local text="$1" indent="${2:-0}" w="${COLUMNS:-80}" line="" lw=0 i ch cw pad=""
-  case "$w" in ''|*[!0-9]*) w=80 ;; esac
-  [ "$w" -gt 80 ] && w=80
-  [ "$w" -lt 40 ] && w=40
-  i=0; while [ "$i" -lt "$indent" ]; do pad="$pad "; i=$((i+1)); done
-  local len=${#text}
-  i=0
-  while [ "$i" -lt "$len" ]; do
-    ch="${text:i:1}"
-    case "$ch" in
-      [[:ascii:]]) cw=1 ;;
-      *) cw=2 ;;
-    esac
-    if [ $((indent + lw + cw)) -gt "$w" ] && [ -n "$line" ]; then
-      printf '%s%s\n' "$pad" "$line"
-      line=""; lw=0
-      [ "$ch" = " " ] && { i=$((i+1)); continue; }
+  local text="$1" indent="${2:-0}" w line="" lw=0 i ch cw cp pad=""
+  w=$(ui_width)
+  [ "$indent" -ge "$w" ] && indent=0
+  printf -v pad '%*s' "$indent" ''
+  for ((i=0;i<${#text};i++)); do
+    ch=${text:i:1}
+    if [[ "$ch" == $'\n' ]]; then
+      printf '%s%s\n' "$pad" "$line"; line=""; lw=0; continue
     fi
-    line="$line$ch"; lw=$((lw + cw)); i=$((i+1))
+    # UTF-8 Chinese text: ASCII + box drawing 1 cell, CJK 2 cells.
+    # Non-ASCII ambiguous characters conservatively count as 2.
+    printf -v cp '%d' "'$ch"
+    if ((cp<32 || cp==127)); then continue; fi
+    if ((cp<128 || (cp>=9472 && cp<=9599))); then cw=1; else cw=2; fi
+    if ((indent+lw+cw>w)) && [ -n "$line" ]; then
+      printf '%s%s\n' "$pad" "$line"; line=""; lw=0
+      [ "$ch" = ' ' ] && continue
+    fi
+    line+=$ch; lw=$((lw+cw))
   done
   printf '%s%s\n' "$pad" "$line"
 }
+ui_text_width() {
+  local LC_ALL=C.UTF-8
+  local value="$1" i cp total=0 ch
+  for ((i=0;i<${#value};i++)); do
+    ch=${value:i:1}; printf -v cp '%d' "'$ch"
+    if ((cp<32 || cp==127)); then continue; fi
+    if ((cp<128 || (cp>=9472 && cp<=9599))); then total=$((total+1)); else total=$((total+2)); fi
+  done
+  printf '%s\n' "$total"
+}
 ui_rule() {
-  local w i line=""
+  local w line
   w=$(ui_width)
-  i=0; while [ "$i" -lt "$w" ]; do line="${line}─"; i=$((i+1)); done
-  if ui_color_ok; then printf '\033[2m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
+  printf -v line '%*s' "$w" ''
+  line=${line// /─}
+  if ui_color_ok; then printf '\033[36;2m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
 }
-ui_title() { # $1=标题文字（不含 == 包裹）
+ui_title() {
+  echo ""
   ui_rule
-  if ui_color_ok; then printf '\033[1;36m  %s\033[0m\n' "$1"; else printf '  %s\n' "$1"; fi
+  ui_paint 1\;36 "$1" 2
+  ui_rule
+  echo ""
+}
+# 工具箱标题压成 2 行：标题 + 分隔线，不留上下空行，常用项一屏看全。
+ui_title_compact() {
+  ui_paint 1\;36 "$1" 2
   ui_rule
 }
-ui_section() { # 小节标题（蓝青）
-  if ui_color_ok; then printf '\033[1;36m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
+ui_section() { # 小节标题
+  ui_paint '1;36' "$1" 2
 }
 ui_clear() { # 仅交互终端清屏；非交互/哑终端不清，失败不报错
   if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then clear 2>/dev/null || true; fi
@@ -112,36 +133,57 @@ ui_logo_line() { # 七段（每字母一段）渐变拼一行，$1=左缩进
   ui_logo_paint "$4" 3; ui_logo_paint "$5" 4; ui_logo_paint "$6" 5
   ui_logo_paint "$7" 6; printf '\n'
 }
+# Original seven-letter outline; fixed glyph cell widths and row-wise slant.
 ui_logo() {
-  local w="${COLUMNS:-80}"
-  case "$w" in ''|*[!0-9]*) w=80 ;; esac
-  if [ "$w" -lt 40 ]; then
-    echo "VPSDAZI · VPS 搭子 · $(ui_version) 公共预览"
-    return 0
-  fi
-  ui_rule
-  if [ "$w" -ge 44 ]; then
-    ui_logo_line '  ' '\   / ' ' ___  ' ' ____ ' ' ___  ' '  /\  ' '_____ ' ' ___  '
-    ui_logo_line '  ' ' \ /  ' '/ _ \ ' '/ __/ ' '/ _ \ ' ' /  \ ' '   /  ' '  /   '
-    ui_logo_line '  ' '  \/  ' '/__/  ' '\__ \ ' '/ / / ' "/    \\" '  /   ' '  /   '
-    ui_logo_line '  ' '  \/  ' '/     ' '___/ /' '/_/ / ' "/____\\" ' /    ' ' /    '
-    ui_logo_line '  ' '  \/  ' '\/    ' '/___/ ' '/___/ ' "/    \\" '/____ ' '/___  '
+  local w
+  w=$(ui_width)
+  if [ "$w" -ge 68 ]; then
+    ui_logo_line '       ' '__   __ ' ' ____   ' ' ____   ' ' ____   ' '   /\   ' ' _____  ' ' ___  '
+    ui_logo_line '      ' '\ \ / / ' '|  _ \  ' '/ ___|  ' '|  _ \  ' '  /  \  ' '|__  /  ' '|_ _| '
+    ui_logo_line '     ' ' \ V /  ' '| |_) | ' '\___ \  ' '| | | | ' ' / /\ \ ' '  / /   ' ' | |  '
+    # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
+    ui_logo_line '    ' '  \ /   ' '|  __/  ' ' ___) | ' '| |_| | ' '/ ____ \' ' / /__  ' ' | |  '
+    ui_logo_line '   ' '   V    ' '|_|     ' '|____/  ' '|____/  ' '/_/  \_\ ' '/_____| ' '|___| '
   else
-    ui_logo_line '  ' '\   /' ' ___ ' ' ____' ' ___ ' '  /\ ' '_____' ' ___ '
-    ui_logo_line '  ' ' \ / ' "/ _ \\" '/ __/' "/ _ \\" " /  \\" '   / ' '  /  '
-    ui_logo_line '  ' '  \/ ' '/__/ ' "\\__ \\" '/ / /' "/   \\" '  /  ' '  /  '
-    ui_logo_line '  ' '  \/ ' '/    ' '___/ ' '/_/ /' "/___\\" ' /   ' ' /   '
-    ui_logo_line '  ' '  \/ ' '\/   ' '/___/' '/___/' "/   \\" '/____' '/___ '
+    ui_paint '1;36' 'VPSDAZI' 2
   fi
-  if ui_color_ok; then printf '\033[1;36m  VPS 搭子 · vpsdazi\033[0m · %s 公共预览\n' "$(ui_version)"
-  else echo "  VPS 搭子 · vpsdazi · $(ui_version) 公共预览"; fi
+  echo ""
+  ui_paint '1;36' 'VPS 搭子 · vpsdazi' 2
+  ui_paint '2' "v$(ui_version) · 公共预览 / 候选版" 2
   ui_rule
 }
+# Render wrapped text with colour applied after wrapping; ANSI never counts as width.
+ui_paint() {
+  local style="$1" value="$2" indent="${3:-0}" line
+  while IFS= read -r line; do
+    if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
+  done < <(ui_wrap_text "$value" "$indent")
+}
 ui_header() { ui_title "$1"; }
-ui_menu_item() { # $1=编号 $2=标题 $3=一句话说明；[编号] 格式，绿编号，说明另行不靠空格对齐
-  if ui_color_ok; then printf '  \033[1;32m[%s]\033[0m %s\n' "$1" "$2"; else printf '  [%s] %s\n' "$1" "$2"; fi
-  [ -n "${3:-}" ] && ui_wrap_text "$3" 6
+ui_menu_item() {
+  local n="$1" label="$2" desc="${3:-}" line first=1
+  while IFS= read -r line; do
+    if [ "$first" = 1 ] && ui_color_ok; then
+      printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\n' "$n" "${line#"  [$n] "}"
+    else printf '%s\n' "$line"; fi
+    first=0
+  done < <(ui_wrap_text "[$n] $label" 2)
+  [ -z "$desc" ] || ui_paint '2' "$desc" 6
   return 0
+}
+# Single-line name and short note; narrow screens wrap into indented rows.
+ui_tool_item() {
+  local n="$1" name="$2" desc="$3" disabled="${4:-0}" line label first=1
+  label="[$n] $name"
+  if [ "$disabled" = 1 ]; then ui_paint '2' "$label — $desc" 2; return; fi
+  while IFS= read -r line; do
+    if ui_color_ok && [ "$first" = 1 ]; then
+      if [[ "$line" == *"$label"* ]]; then
+        printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\033[2m%s\033[0m\n' "$n" "$name" "${line#*"$label"}"
+      else printf '%s\n' "$line"; fi
+    elif ui_color_ok; then printf '\033[2m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
+    first=0
+  done < <(ui_wrap_text "$label — $desc" 2)
 }
 ui_notice() { # 黄提醒
   if ui_color_ok; then printf '\033[33m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
@@ -155,7 +197,7 @@ ui_success() { # 绿成功
 ui_dim() { # 灰说明
   if ui_color_ok; then printf '\033[2m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
 }
-ui_prompt() { printf '%s' "$1"; }
+ui_prompt() { if ui_color_ok; then printf '\033[1;33m%s\033[0m' "$1"; else printf '%s' "$1"; fi; }
 ui_pause() { # 结果看完按回车再返回（仅交互终端）
   [ -t 0 ] && [ -t 1 ] || return 0
   printf '按回车返回…'
@@ -166,7 +208,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-2.0.0}"
+  echo "${VPSDAZI_VERSION:-2.0.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -291,18 +333,31 @@ ui_home_recommend_short() {
 }
 
 ui_home() {
-  detect_collect
+  # No firewall, SSH, package or business probing on the home screen.
+  D_OS_PRETTY="未知系统"; D_CPU="?"; D_MEM_MB="unknown"; D_ARCH="unknown"
+  if [ "${VPSDAZI_TEST_MODE:-}" = 1 ] && [ -n "${VPSDAZI_FIXTURE_DIR:-}" ]; then
+    D_OS_PRETTY=$(fixture_get os_pretty || echo 未知系统)
+    D_CPU=$(fixture_get cpu || echo '?')
+    D_MEM_MB=$(fixture_get mem_mb || echo unknown)
+    D_ARCH=$(fixture_get arch || echo unknown)
+  else
+    D_OS_PRETTY=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | head -n1 | tr -d '"')
+    D_CPU=$(nproc 2>/dev/null || echo '?')
+    D_MEM_MB=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
+    D_ARCH=$(uname -m 2>/dev/null || echo unknown)
+  fi
   local mem_gb="未知"
-  [ "${D_MEM_MB:-unknown}" != "unknown" ] && mem_gb=$(awk -v m="$D_MEM_MB" 'BEGIN{printf "%.1fG", m/1024}')
+  [[ "$D_MEM_MB" =~ ^[0-9]+$ ]] && mem_gb=$(awk -v m="$D_MEM_MB" 'BEGIN{printf "%.1f GB",m/1024}')
   ui_logo
-  ui_wrap_text "  ${D_OS_PRETTY:-未知系统} · ${D_CPU:-?}核 ${mem_gb} · 盘已用 ${D_DISK_USED_PCT:-?}%"
+  ui_paint '2' "${D_OS_PRETTY:-未知系统} · ${D_ARCH} · ${D_CPU} 核 / ${mem_gb}" 2
   echo ""
-  ui_menu_item 1 "新机一条龙优化" "更新、防火墙、上海时间、日志、Swap/BBR、SSH、Fail2ban"
-  ui_menu_item 2 "常用 VPS 工具箱" "选数字直接运行：查IP、测三网、跑分、3x-ui、WARP"
+  ui_menu_item 1 '新机一条龙优化' '先检查，再按需完成系统配置'
   echo ""
-  echo "  [0] 退出"
+  ui_menu_item 2 '常用 VPS 工具箱' '查 IP、测线路、跑分、安装应用'
+  echo ""
+  ui_menu_item 0 '退出' ''
+  echo ""
 }
-
 # 输入 h 时由 bin 调用的详细说明
 ui_home_detail() {
   ui_title "详细说明（vpsdazi $(ui_version) 公共预览）"
@@ -376,7 +431,7 @@ ui_status() {
 
 # 方案预览：只展示 plan_generate 的结果，不执行。bin 负责在预览后问是否执行。
 # 调用前若还没体检过，这里先体检一次；已体检则复用当前结果。
-ui_plan_preview() {
+ui_plan_preview_legacy() {
   if [ -z "${D_OS_ID:-}" ]; then
     detect_collect
   fi
@@ -732,7 +787,7 @@ ui_toolbox_group() {
     echo ""
     echo "以上都是高风险隔离工具：只能看说明卡，搭子不提供执行入口。"
   else
-    n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && $16=="reference" || $16=="reviewed-closed"{n++} END{print n+0}' "$CATALOG_FILE")
+    n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && ($16=="reference" || $16=="reviewed-closed"){n++} END{print n+0}' "$CATALOG_FILE")
     if [ "$n_ref" -gt 0 ]; then
       echo ""
       echo "这一类另有 ${n_ref} 个未开放工具（未审候选/已审未开放），在候选库里看说明：菜单选 20。"
@@ -835,7 +890,7 @@ ui_toolbox_list() {
   for cat in $(ui_categories_sorted); do
     menu_no=$((10 + 10#$cat))
     n_exec=$(ui_category_tool_ids "$cat" | grep -c . || true)
-    n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && $16=="reference" || $16=="reviewed-closed"{n++} END{print n+0}' "$CATALOG_FILE")
+    n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && ($16=="reference" || $16=="reviewed-closed"){n++} END{print n+0}' "$CATALOG_FILE")
     if [ "$n_ref" -gt 0 ]; then
       echo "  $menu_no $(ui_category_name "$cat")（可执行 ${n_exec} 个，计划接入 ${n_ref} 个）"
     else
@@ -1462,3 +1517,5 @@ ui_report() {
   echo "下一步：把报告和你的问题一起发；不要另外贴密码、私钥、订阅链接。"
   echo "敏感信息：已按允许字段清单脱敏，未做正则替换凑数。"
 }
+
+ui_plan_preview() { detect_collect; _exec_print_plan; ui_dim "  只读预览，未执行系统修改。"; }

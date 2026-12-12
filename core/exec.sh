@@ -339,7 +339,9 @@ exec_preflight() {
     level=$(detect_support_level)
   fi
   case "$level" in
-    supported|ubuntu-untested) ;;  # Debian 12/13 与 Ubuntu 都走同一条 apt 路线;
+    supported) ;;
+    ubuntu-untested)
+      echo "Ubuntu 尚未完成真实 VPS 写入验收，当前只读方案可用。"; return 1 ;;
     debian-untested)
       echo "这个 Debian 版本尚未实测：现在只给方案，不开放写入。"
       return 1
@@ -380,8 +382,8 @@ exec_preflight() {
 
 # 基础包默认实用精简，全能包可选（一条龙第 1 步输 a）；tmux 只留一个
 # （不装 screen），python3 只装本体（不装 pip/venv）
-_EXEC_BASE_PACKAGES=(sudo curl wget ca-certificates ufw nano git htop tmux unzip jq)
-_EXEC_OPTIONAL_PACKAGES=(vim tar lsof python3 mtr-tiny gnupg)
+_EXEC_BASE_PACKAGES=(sudo curl wget vim htop mtr-tiny ca-certificates gnupg tmux unzip jq lsof)
+_EXEC_OPTIONAL_PACKAGES=(git nano tar python3)
 _EXEC_PKG_MODE="lean"
 _exec_package_list() {
   if [ "$_EXEC_PKG_MODE" = "full" ]; then
@@ -409,29 +411,30 @@ _exec_detail() {
 }
 
 _exec_apt_log_path() {
-  if [ -n "$_EXEC_APT_LOG" ]; then
-    mkdir -p "$(dirname "$_EXEC_APT_LOG")" 2>/dev/null || true
-  fi
-  if [ -z "$_EXEC_APT_LOG" ]; then
+  if [ -z "${_EXEC_APT_LOG:-}" ]; then
     local dir
-    if declare -F state_dir >/dev/null 2>&1; then dir="$(state_dir)/logs"; else dir="/tmp/vpsdazi-logs"; fi
-    mkdir -p "$dir" 2>/dev/null || dir="/tmp"
-    _EXEC_APT_LOG="$dir/apt-$(TZ=Asia/Shanghai date '+%Y%m%d-%H%M%S').log"
-    printf '[%s Asia/Shanghai] apt 日志开始\n' "$(_exec_now_shanghai)" >> "$_EXEC_APT_LOG" 2>/dev/null || true
+    dir=$(state_ensure_dir) || return 1
+    [ ! -L "$dir/logs" ] || return 1
+    mkdir -p "$dir/logs" || return 1
+    chmod 700 "$dir/logs" || return 1
+    _EXEC_APT_LOG=$(mktemp "$dir/logs/apt-XXXXXXXX.log") || return 1
+    chmod 600 "$_EXEC_APT_LOG" || return 1
   fi
+  [ -f "$_EXEC_APT_LOG" ] && [ ! -L "$_EXEC_APT_LOG" ] || return 1
   printf '%s\n' "$_EXEC_APT_LOG"
 }
 
-# _exec_apt_run <标签> <命令...>: 输出进日志，屏幕不刷 apt 原始输出
 _exec_apt_run() {
-  local label="$1" rc
+  local label="$1" rc message
   shift
-  _exec_apt_log_path >/dev/null
-  printf '[%s Asia/Shanghai] %s: %s\n' "$(_exec_now_shanghai)" "$label" "$*" >> "$_EXEC_APT_LOG"
-  "$@" >> "$_EXEC_APT_LOG" 2>&1
-  rc=$?
-  printf '[%s Asia/Shanghai] %s 退出码 %s\n' "$(_exec_now_shanghai)" "$label" "$rc" >> "$_EXEC_APT_LOG"
-  return $rc
+  _exec_apt_log_path >/dev/null || { echo '无法创建安全日志，未执行 APT。' >&2; return 1; }
+  case "$label" in apt-update) message='刷新软件源';; apt-upgrade) message='升级软件包';; apt-install) message='安装缺少的组件';; *) message="$label";; esac
+  echo "  正在${message}……"
+  printf '[%s] %s: %s\n' "$(date -u +%FT%TZ)" "$label" "$*" >> "$_EXEC_APT_LOG" || return 1
+  "$@" >> "$_EXEC_APT_LOG" 2>&1; rc=$?
+  printf '[%s] %s rc=%s\n' "$(date -u +%FT%TZ)" "$label" "$rc" >> "$_EXEC_APT_LOG" || return 1
+  if [ "$rc" = 0 ]; then echo "  ${message}命令完成。"; else tail -n 8 "$_EXEC_APT_LOG" >&2; echo "  日志：$_EXEC_APT_LOG" >&2; fi
+  return "$rc"
 }
 
 # 查基础包缺失（dpkg 状态必须是 install ok installed，只剩配置不算装好）
@@ -458,7 +461,7 @@ EOF
 }
 
 step_apt_update() {
-  if ! _exec_apt_run "apt-update" apt-get -o DPkg::Lock::Timeout=60 update; then
+  if ! _exec_apt_run "apt-update" apt-get -o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update; then
     _EXEC_STEP_FAIL_CLASS="partial"
     _exec_detail "更新软件源索引失败（部分修改保留，没有安装任何包），详情看日志 $_EXEC_APT_LOG"
     _exec_hist "apt-update" "fail" "apt-get update 失败，日志 $_EXEC_APT_LOG"
@@ -472,8 +475,8 @@ step_apt_update() {
 # 升级预览：调用前必须已 apt update；清单进日志，屏幕一行
 _exec_apt_upgrade_preview() {
   local preview names shown
-  _exec_apt_log_path >/dev/null
-  if ! preview=$(apt-get -s upgrade 2>&1); then
+  _exec_apt_log_path >/dev/null || return 1
+  if ! preview=$(LC_ALL=C apt-get -s upgrade 2>&1); then
     printf '[%s Asia/Shanghai] apt-upgrade-preview 失败\n%s\n' "$(_exec_now_shanghai)" "$preview" >> "$_EXEC_APT_LOG"
     _EXEC_STEP_FAIL_CLASS="partial"
     _exec_detail "升级预览失败（apt-get -s upgrade），没有升级任何包，详情看日志 $_EXEC_APT_LOG"
@@ -489,6 +492,7 @@ _exec_apt_upgrade_preview() {
   fi
   shown=$(printf '%s\n' "$names" | head -n 10 | paste -sd' ' -)
   _EXEC_UPGRADE_SUMMARY="$shown"
+  printf "  刷新后：可升级 %s 个包。\n" "$_EXEC_UPGRADE_COUNT"
   [ "$_EXEC_UPGRADE_COUNT" -gt 10 ] && _EXEC_UPGRADE_SUMMARY="${shown} ……等共 ${_EXEC_UPGRADE_COUNT} 个"
   # 预览只进日志和确认提示，终端保持一行结果
   return 0
@@ -503,8 +507,14 @@ _exec_apt_install_missing() {
   if [ "${#_EXEC_MISSING_PKGS[@]}" -eq 0 ]; then
     return 0
   fi
-  local pkgs=("${_EXEC_MISSING_PKGS[@]}")
-  if ! DEBIAN_FRONTEND=noninteractive _exec_apt_run "apt-install" apt-get -o DPkg::Lock::Timeout=60 install -y "${pkgs[@]}"; then
+  local pkgs=("${_EXEC_MISSING_PKGS[@]}") preview
+  if ! exec_test_mode; then
+    preview=$(LC_ALL=C apt-get -s install --no-remove "${pkgs[@]}" 2>&1) || { echo "$preview" >&2; return 1; }
+    printf '%s\n' "$preview" >> "$_EXEC_APT_LOG" || return 1
+    printf '%s\n' "$preview" | grep -E '^[0-9]+ upgraded,' || true
+    if [ "$(_d D_PROTECT_MODE no)" = yes ]; then confirm_danger '补装依赖可能升级已有包或影响服务，继续？' || { _EXEC_STEP_STATE=skipped; return 2; }; fi
+  fi
+  if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l _exec_apt_run "apt-install" apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install --no-remove -y "${pkgs[@]}"; then
     _EXEC_STEP_FAIL_CLASS="partial"
     _exec_detail "补装基础包失败：已装上的保留不卸载（部分修改保留），详情看日志 $_EXEC_APT_LOG"
     _exec_hist "apt-base" "fail" "安装失败，部分保留：${pkgs[*]}，日志 $_EXEC_APT_LOG"
@@ -533,7 +543,7 @@ _exec_apt_upgrade_apply() {
     _exec_hist "apt-upgrade" "fail" "upgrade 失败，部分保留（预览 ${_EXEC_UPGRADE_COUNT} 个），日志 $_EXEC_APT_LOG"
     return 1
   fi
-  _exec_hist "apt-upgrade" "upgrade" "已升级 ${_EXEC_UPGRADE_COUNT} 个：${_EXEC_UPGRADE_SUMMARY}，日志 $_EXEC_APT_LOG"
+  _exec_hist "apt-upgrade" "upgrade" "升级命令完成，原预览 ${_EXEC_UPGRADE_COUNT} 个，日志 $_EXEC_APT_LOG"
   return 0
 }
 
@@ -612,21 +622,21 @@ step_apt_all() {
       upgrade_skip="yes"
     fi
   fi
+  if [ "$_EXEC_UPGRADE_COUNT" -gt 0 ] && [ -z "$upgrade_skip" ]; then
+    _exec_apt_upgrade_apply || return 1
+  fi
   _exec_apt_install_missing
   local rc=$?
   [ "$rc" -eq 2 ] && return 2
   [ "$rc" -ne 0 ] && return 1
-  if [ "$_EXEC_UPGRADE_COUNT" -gt 0 ] && [ -z "$upgrade_skip" ]; then
-    _exec_apt_upgrade_apply || return 1
-  fi
   local apt_summary=""
   [ -n "$missing_before" ] && apt_summary="补装基础包：$missing_before"
   if [ "$_EXEC_UPGRADE_COUNT" -eq 0 ]; then
     apt_summary="${apt_summary:+$apt_summary；}无可升级包"
   elif [ -n "$upgrade_skip" ]; then
-    apt_summary="${apt_summary:+$apt_summary；}升级 ${_EXEC_UPGRADE_COUNT} 个已单独跳过"
+    apt_summary="${apt_summary:+$apt_summary；}已跳过整体升级（安装缺包仍可能升级必要依赖）"
   else
-    apt_summary="${apt_summary:+$apt_summary；}已升级 ${_EXEC_UPGRADE_COUNT} 个包"
+    apt_summary="${apt_summary:+$apt_summary；}升级命令完成（原预览 ${_EXEC_UPGRADE_COUNT} 个）"
   fi
   if [ -z "$missing_before" ] && { [ "$_EXEC_UPGRADE_COUNT" -eq 0 ] || [ -n "$upgrade_skip" ]; }; then
     _EXEC_STEP_STATE="already_ok"
@@ -652,7 +662,7 @@ step_timezone() {
   elif [ "$tz" = "unknown" ]; then
     notes="时区无法确认，时区部分跳过"
   else
-    backup=$(backup_file "$(sysroot_path /etc/localtime)" "timezone") || backup="none"
+    backup=$(backup_file "$(sysroot_path /etc/localtime)" "timezone") || { _exec_detail "时区备份失败，不修改系统。"; return 1; }
     if ! timedatectl set-timezone Asia/Shanghai >/dev/null 2>&1; then
       _EXEC_STEP_FAIL_CLASS="restored"
       _exec_detail "改时区失败，没有生效（原时区 $tz）"
@@ -744,13 +754,15 @@ _exec_disk_total_gb() { # 磁盘总量换算成 GB 数（可带小数），不�
 }
 
 _exec_journal_tier() { # 按磁盘总量输出 "总M 单文件M"，总量不明输出空
-  local total_gb
+  local total_gb free_gb
   total_gb=$(_exec_disk_total_gb)
+  free_gb=$(_d D_DISK_FREE_GB unknown)
   [ -n "$total_gb" ] || { echo ""; return 0; }
-  printf '%s' "$total_gb" | awk '{
-    if ($1 < 10) print "64 8"
-    else if ($1 < 20) print "128 16"
-    else if ($1 < 40) print "256 32"
+  printf '%s' "$total_gb" | awk -v free="$free_gb" '{
+    if (free ~ /^[0-9]+$/ && free < 1) next
+    if ($1 < 10 || (free ~ /^[0-9]+$/ && free < 2)) print "64 8"
+    else if ($1 < 20 || (free ~ /^[0-9]+$/ && free < 4)) print "128 16"
+    else if ($1 < 40 || (free ~ /^[0-9]+$/ && free < 8)) print "256 32"
     else print "500 50"
   }'
 }
@@ -777,6 +789,9 @@ step_journal() {
     file_mb=$((limit_mb / 8))
     [ "$file_mb" -lt 8 ] && file_mb=8
     [ "$file_mb" -gt 50 ] && file_mb=50
+  fi
+  if ! exec_test_mode && [ -n "$current_mb" ] && [ "$current_mb" -gt 0 ] && [ "$current_mb" -le "$limit_mb" ]; then
+    _EXEC_STEP_STATE=already_ok; _exec_detail "已有日志上限 ${current_mb}M，保留现状。"; return 0
   fi
   path=$(sysroot_path /etc/systemd/journald.conf.d/99-vpsdazi.conf)
   if [ -f "$path" ] && grep -qx "SystemMaxUse=${limit_mb}M" "$path" 2>/dev/null && \
@@ -809,9 +824,9 @@ SystemMaxFileSize=${file_mb}M
     eff_use=$(printf '%s\n' "$merged" | grep -E '^[[:space:]]*SystemMaxUse=' | tail -n 1 | sed 's/.*=//' | tr -d ' ')
     eff_file=$(printf '%s\n' "$merged" | grep -E '^[[:space:]]*SystemMaxFileSize=' | tail -n 1 | sed 's/.*=//' | tr -d ' ')
     if [ "$eff_use" = "${limit_mb}M" ] && [ "$eff_file" = "${file_mb}M" ]; then eff_ok=1; fi
-    if [ -z "$eff_use" ] && [ -z "$eff_file" ] && grep -qx "SystemMaxUse=${limit_mb}M" "$path" && grep -qx "SystemMaxFileSize=${file_mb}M" "$path"; then eff_ok=1; fi
+    if exec_test_mode && [ -z "$eff_use" ] && [ -z "$eff_file" ] && grep -qx "SystemMaxUse=${limit_mb}M" "$path" && grep -qx "SystemMaxFileSize=${file_mb}M" "$path"; then eff_ok=1; fi
   else
-    grep -qx "SystemMaxUse=${limit_mb}M" "$path" && grep -qx "SystemMaxFileSize=${file_mb}M" "$path" && eff_ok=1
+    if exec_test_mode; then grep -qx "SystemMaxUse=${limit_mb}M" "$path" && grep -qx "SystemMaxFileSize=${file_mb}M" "$path" && eff_ok=1; fi
   fi
   if [ "$eff_ok" -ne 1 ]; then
     _exec_restore_file "$path" "$backup" "journal"
@@ -1381,6 +1396,11 @@ step_ssh_pubkey() {
 # sshd -t 校验、reload、sshd -T 验证，任一失败还原并验证（验不过标未确认）；
 # 成功后挂 10 分钟自动恢复。
 step_ssh_password_off() {
+  if ! exec_test_mode; then
+    _EXEC_STEP_STATE="blocked"
+    _exec_detail '远程登录变更尚未通过独立 SSH / 救援恢复验收，本候选版仅保留现状。'
+    return 2
+  fi
   local conf content backup other ans listen_rc
   _exec_ssh_chain_reset
   if [ "$(_d D_SSH_PASSWORD unknown)" = "no" ]; then
@@ -1548,6 +1568,11 @@ _exec_ssh_port_rollback() {
 _EXEC_SSH_NEW_PORT=""
 _EXEC_PERF_CHOICE=""
 step_ssh_port() {
+  if ! exec_test_mode; then
+    _EXEC_STEP_STATE="blocked"
+    _exec_detail '远程登录变更尚未通过独立 SSH / 救援恢复验收，本候选版仅保留现状。'
+    return 2
+  fi
   local old_ports new_port conf content backup p listen_rc ufw_added=no fw_active=no socket_mode=no
   new_port="${1:-${_EXEC_SSH_NEW_PORT:-}}"
   _EXEC_SSH_SOCKET_UNIT=""
@@ -1979,6 +2004,11 @@ step_ufw() {
     _exec_hist "ufw" "keep" "已启用只提示，不动规则"
     return 0
   fi
+  if ! exec_test_mode; then
+    _EXEC_STEP_STATE="blocked"
+    _exec_detail '自动启用防火墙尚未通过外部连接及完整规则恢复验收；本次保留现有规则。'
+    return 2
+  fi
   if _exec_ufw_block_reason >/dev/null; then
     _exec_ufw_blocked_notice "$_EXEC_UFW_BLOCK_REASON"
     return 2
@@ -2081,6 +2111,15 @@ step_fail2ban() {
   local ports p port_csv session_ip conf content backup was_active=0 installed_now=0 jail_port="" jail_action="" banaction=""
   local jail_ours=0 jail_maxretry="" jail_findtime="" jail_bantime=""
   ports=$(_d D_SSH_PORTS unknown)
+  if ! exec_test_mode && [ "$(_d D_FAIL2BAN unknown)" != active ]; then
+    _EXEC_STEP_STATE=blocked; _exec_detail "Fail2ban 新安装待远程验收，保留现状。"; return 2
+  fi
+  if ! exec_test_mode && [ "$(_d D_SSH_PORTS_CONFIDENCE unknown)" != confirmed ]; then
+    _EXEC_STEP_STATE=blocked; _exec_detail 'SSH 入口证据不足，不配置 Fail2ban。'; return 2
+  fi
+  if ! exec_test_mode && [ "$(_d D_SSH_PASSWORD unknown)" = no ]; then
+    _EXEC_STEP_STATE=skipped; _exec_detail '密码登录已关闭，保留现有防护。'; return 2
+  fi
   if [ "$ports" = "unknown" ] || [ -z "$ports" ]; then
     _EXEC_STEP_STATE="blocked"
     _exec_detail "无法确认 SSH 实际监听端口，Fail2ban 盯错端口没有意义，跳过"
@@ -2247,7 +2286,7 @@ _exec_run_step() {
   _exec_record_result "$name" "$state" "$key" "$planned" "$_EXEC_STEP_DETAIL"
   if [ -n "$_EXEC_IN_ONECLICK" ]; then
     if [ -n "$_EXEC_STEP_DETAIL" ]; then
-      echo "结果：$(_exec_state_label "$state")（$_EXEC_STEP_DETAIL）"
+      _exec_print_line "结果：$(_exec_state_label "$state") · $_EXEC_STEP_DETAIL" 2
     else
       echo "结果：$(_exec_state_label "$state")"
     fi
@@ -2262,7 +2301,7 @@ _exec_result_disposition() { # key state planned
     success_verified|already_ok|skipped) echo complete ;;
     blocked)
       case "$1" in
-        bbr|swap|tcpfit) echo complete ;;
+        bbr|swap) echo complete ;;
         *) echo needs_user ;;
       esac
       ;;
@@ -2377,36 +2416,24 @@ _exec_step_next() {
 # 七模块与内部子项的对应：1 更新基础包=子项1，2 UFW=2，3 时间与日志=3+4，
 # 4 性能=5 Swap+6 BBR+7 tcpfit，5 SSH=8，6 Fail2ban=9，7 验收=结果单。
 _exec_module_of_step() {
-  case "$1" in
-    1) echo 1 ;; 2) echo 2 ;; 3|4) echo 3 ;; 5|6|7) echo 4 ;;
-    8) echo 5 ;; 9) echo 6 ;; *) echo 7 ;;
-  esac
+  case "$1" in 1|2|3|4) echo "$1" ;; 5|6|7) echo 5 ;; 8) echo 6 ;; 9) echo 7 ;; esac
 }
-
 _exec_module_title() {
   case "$1" in
-    1) echo "更新基础包" ;;
-    2) echo "UFW" ;;
-    3) echo "时间与日志" ;;
-    4) echo "性能（Swap/BBR/tcpfit）" ;;
-    5) echo "SSH" ;;
-    6) echo "Fail2ban" ;;
-    7) echo "验收" ;;
+    1) echo '系统更新与基础组件';; 2) echo 'UFW 防火墙';;
+    3) echo '上海时区与时间同步';; 4) echo '系统日志限制';;
+    5) echo '内存与网络性能优化';; 6) echo 'SSH 登录端口';;
+    7) echo 'Fail2ban 登录防护';;
   esac
 }
-
 _exec_module_purpose() {
   case "$1" in
-    1) echo "补齐安全更新和常用工具，后面的模块少缺包、少中途失败" ;;
-    2) echo "只留必要入口，减少机器在公网上的暴露面" ;;
-    3) echo "时间对齐方便看日志和排障；日志设上限，防止日志占满磁盘" ;;
-    4) echo "内存不够时有兜底不至于直接杀进程，网络拥塞控制更稳；tcpfit 是可选进阶" ;;
-    5) echo "按需换端口减少无差别扫描，保持默认也完全可以" ;;
-    6) echo "连续猜 SSH 密码的来源自动封 1 小时，温和档不误伤自己太久" ;;
-    7) echo "逐项确认真生效、跳过还是需要处理，不靠感觉判断完成" ;;
+    1) echo '补齐系统更新和常用命令';; 2) echo '仅保留必要的网络入口';;
+    3) echo '方便看日志，并检查系统时钟';; 4) echo '避免系统日志占满磁盘';;
+    5) echo '内存不足时提供缓冲，按需优化 TCP';;
+    6) echo '可选调整登录端口，减少扫描骚扰';; 7) echo '按实际登录方式防护反复尝试登录';;
   esac
 }
-
 _exec_module_current() {
   case "$1" in
     1) _exec_step_current 1 ;;
@@ -2431,35 +2458,57 @@ _exec_module_suggest() {
   esac
 }
 
-_exec_print_plan() {
-  local m
-  echo "一条龙方案（7 个模块，逐项回车确认；跳过不算未验收，apt 详情进日志）"
-  echo "系统：$(_d D_OS_PRETTY 未知系统)；SSH：$(_d D_SSH_PORTS unknown)；防火墙：$(_d D_FW unknown)；保护模式：$(_d D_PROTECT_MODE no)"
-  for m in 1 2 3 4 5 6 7; do
-    echo "[$m/7] $(_exec_module_title "$m")"
-    echo "  当前：$(_exec_module_current "$m")"
-    echo "  建议：$(_exec_module_suggest "$m")"
-    echo "  用途：$(_exec_module_purpose "$m")"
-  done
+_exec_print_line() {
+  if declare -F ui_wrap_text >/dev/null; then ui_wrap_text "$1" "${2:-0}"; else printf '%s\n' "$1"; fi
 }
-
+_exec_print_plan() {
+  local tier fw performance ssh f2b current
+  tier=$(_exec_journal_tier); tier=${tier%% *}
+  fw='保留原规则（远程防失联验收前不启用）'
+  [ "$(_d D_FW unknown)" != ufw-active ] || fw='已启用，保留原规则'
+  performance='原生 Swap/BBR 或保持；tcpfit 待审核'
+  ssh="当前 $(_d D_SSH_PORTS unknown)；保留原端口"
+  f2b='按实际认证方式和已有服务判断'
+  [ "$(_d D_SSH_PASSWORD unknown)" != no ] || f2b='密码登录已关闭，默认保留现状'
+  if declare -F ui_title >/dev/null; then ui_title '新机一条龙优化 · 本机方案'; else echo '一条龙方案（7 个模块）'; fi
+  _exec_print_line "$(_d D_OS_PRETTY 未知系统) · $(_d D_CPU '?') 核 / $(_d D_MEM_MB '?') MB" 2
+  echo ''
+  _exec_print_line "1. 系统更新：刷新索引后预览升级；补齐缺包" 2
+  _exec_print_line "2. UFW：$fw" 2
+  _exec_print_line "3. 系统时间：$(_d D_TIMEZONE unknown) → Asia/Shanghai；独立检查同步" 2
+  _exec_print_line "4. 系统日志：当前 $(_d D_JOURNAL_LIMIT unknown)，建议 ${tier:-待确认} MB" 2
+  _exec_print_line "5. 性能：Swap $(_d D_SWAP_MB unknown) MB / $(_d D_BBR unknown)；$performance" 2
+  _exec_print_line "6. SSH：$ssh" 2
+  _exec_print_line "7. Fail2ban：$f2b" 2
+  # 风险线索不能被一屏方案吞掉：满盘/保护模式/已有业务单独一行提醒
+  local _pct
+  _pct=$(_d D_DISK_USED_PCT unknown)
+  case "$_pct" in ''|*[!0-9]*) ;; *) [ "$_pct" -ge 85 ] && _exec_print_line "注意：磁盘已用 ${_pct}%，先清理或扩容再升级。" 2 ;; esac
+  _pct=$(_d D_INODE_USED_PCT unknown)
+  case "$_pct" in ''|*[!0-9]*) ;; *) [ "$_pct" -ge 85 ] && _exec_print_line "注意：inode 已用 ${_pct}%，小文件可能写不进去。" 2 ;; esac
+  [ "$(_d D_PROTECT_MODE no)" = yes ] && _exec_print_line "保护模式：检测到已有业务，升级与防火墙变更单独确认，不自动接管。" 2
+  [ "$(_d D_HAS_3XUI no)" = yes ] && _exec_print_line "已有 3x-ui：不重复安装，保留现有面板与配置。" 2
+  case "$(_d D_DOCKER_PUBLISHED unknown)" in ''|none|unknown) ;; *) _exec_print_line "Docker 已发布端口可能绕过 UFW 常规规则，启用防火墙前逐个确认。" 2 ;; esac
+  [ "$(_d D_SSH_PORTS unknown)" = unknown ] && _exec_print_line "SSH 实际端口无法确认：不猜端口，相关变更暂停。" 2
+  echo ''
+}
 # 兼容旧函数名（方案表已改七模块呈现）
 _exec_print_nine_plan() { _exec_print_plan; }
 
 # 逐子项提示：标所属模块 [n/7]，当前/建议/用途，读一行选择到 _EXEC_ANSWER
 _EXEC_ANSWER=""
-_exec_print_step_header() { # 子项号
+_exec_print_step_header() {
   local module
   module=$(_exec_module_of_step "$1")
-  echo ""
-  echo "[$module/7] $(_exec_module_title "$module") — $(_exec_step_what "$1")"
-  echo "当前：$(_exec_step_current "$1")"
-  echo "建议：$(_exec_step_next "$1")"
-  echo "用途：$(_exec_module_purpose "$module")"
+  echo ''
+  if declare -F ui_section >/dev/null; then ui_section "[$module/7] $(_exec_module_title "$module")"; else echo "[$module/7] $(_exec_module_title "$module")"; fi
+  _exec_print_line "当前：$(_exec_step_current "$1")" 2
+  _exec_print_line "用途：$(_exec_module_purpose "$module")" 2
 }
 _exec_step_prompt() { # 子项号 选择行文案
   _exec_print_step_header "$1"
-  printf '%s' "$2"
+  _exec_print_line "建议：$2" 2
+  if declare -F ui_prompt >/dev/null; then ui_prompt "  请选择："; fi
   IFS= read -r _EXEC_ANSWER || _EXEC_ANSWER="n"
 }
 
@@ -2476,9 +2525,9 @@ step_tcpfit() {
   case "$rc" in
     0)
       # shellcheck disable=SC2034 # D_* 检测字段供后续步骤读取
-  D_TCPFIT="yes"
-      _EXEC_STEP_STATE="success_verified"
-      _exec_detail "tcpfit 已运行（原代码自带选择完成）"
+  D_TCPFIT="unknown"
+      _EXEC_STEP_STATE="unknown"
+      _exec_detail "tcpfit 已退出，实际调优状态需重新检测"
       _exec_hist "tcpfit" "run" "一条龙模块 4 运行 tcpfit 原代码"
       return 0
       ;;
@@ -2499,7 +2548,7 @@ step_tcpfit() {
 _exec_skip_record() { # n title key detail
   _EXEC_STEP_DETAIL="$4"
   _exec_record_result "$2" "skipped" "$3" "optional" "$4"
-  echo "结果：跳过（$4；跳过不算未验收）"
+  _exec_print_line "$2：保持 / 跳过 · $4" 2
 }
 
 # 验收结果单：逐项结果、结论、备份/日志位置，停住等回车
@@ -2511,10 +2560,10 @@ _exec_oneclick_finish() {
   fi
   dir=$(state_dir)
   echo ""
-  echo "[7/7] 验收 — 结果单"
-  echo "用途：$(_exec_module_purpose 7)"
+  if declare -F ui_title >/dev/null; then ui_title "本次优化结果"; else echo "本次优化结果"; fi
+  
   for line in "${_EXEC_RESULTS[@]}"; do
-    echo "  $line"
+    _exec_print_line "$line" 2
   done
   for i in "${!_EXEC_RESULT_STATES[@]}"; do
     case "${_EXEC_RESULT_STATES[$i]}" in
@@ -2535,12 +2584,13 @@ _exec_oneclick_finish() {
   elif [ "$needs_user" -gt 0 ]; then
     echo "结论：基本完成，有 ${needs_user} 项需要你处理（见结果单），处理完重跑一条龙即可，已完成的不会重复做。"
   else
-    echo "结论：初始化全部完成（跳过是你的选择，不算未验收；不适用的项也不算未完成）。"
+    echo "本次流程已结束；跳过项未执行。"
   fi
   if [ "${_EXEC_SAFETY_NET_UNVERIFIED:-}" = "yes" ]; then
     echo "警告：有安全网未验证存在/取消未确认，先确认 SSH 能登录、timer 状态正常，再关这个窗口。"
   fi
-  echo "备份都在：$dir/backups（manifest.tsv 有清单）；记录：$dir/history.log${_EXEC_APT_LOG:+；apt 日志：$_EXEC_APT_LOG}（时间统一 Asia/Shanghai）"
+  _exec_print_line "完整记录：$dir/history.log" 2
+  [ -z "$_EXEC_APT_LOG" ] || _exec_print_line "APT 日志：$_EXEC_APT_LOG" 2
   if declare -F baseline_save >/dev/null 2>&1; then
     if baseline_save post >/dev/null 2>&1 && [ -s "$dir/baseline.txt" ]; then
       echo "基线已保存，以后对比有据可查。"
@@ -2580,23 +2630,56 @@ _run_oneclick_locked() {
     echo "预检未通过：上面只是方案，没有执行任何修改。"
     return 1
   fi
+  if ! exec_test_mode; then
+    if declare -F ui_prompt >/dev/null; then ui_prompt '开始逐项优化？[Y/n]：'; else printf '开始逐项优化？[Y/n]：'; fi
+    local start_answer; IFS= read -r start_answer || return 2
+    case "$start_answer" in ''|y|Y) ;; *) echo '已取消，未修改系统。'; return 2;; esac
+  fi
   if declare -F baseline_save >/dev/null 2>&1; then
     baseline_save pre >/dev/null 2>&1 || echo "警告：操作前基线保存失败，结果单不受影响。"
   fi
   _EXEC_IN_ONECLICK="yes"
   for n in 1 2 3 4 5 6 7 8 9; do
     case "$n" in
-      1) title="[1/7] 更新基础包"; key="apt-all"; fn="step_apt_all" ;;
-      2) title="[2/7] UFW"; key="ufw"; fn="step_ufw" ;;
-      3) title="[3/7] 上海时区与 NTP"; key="timezone"; fn="step_timezone" ;;
-      4) title="[3/7] 日志上限"; key="journal"; fn="step_journal" ;;
-      5) title="[4/7] Swap"; key="swap"; fn="step_swap" ;;
-      6) title="[4/7] BBR"; key="bbr"; fn="step_bbr" ;;
-      7) title="[4/7] tcpfit"; key="tcpfit"; fn="step_tcpfit" ;;
-      8) title="[5/7] SSH 端口"; key="ssh-port"; fn="step_ssh_port" ;;
-      9) title="[6/7] Fail2ban"; key="fail2ban"; fn="step_fail2ban" ;;
+      1) title="系统更新与基础组件"; key="apt-all"; fn="step_apt_all" ;;
+      2) title="UFW 防火墙"; key="ufw"; fn="step_ufw" ;;
+      3) title="上海时区与 NTP"; key="timezone"; fn="step_timezone" ;;
+      4) title="系统日志限制"; key="journal"; fn="step_journal" ;;
+      5) title="虚拟内存 Swap"; key="swap"; fn="step_swap" ;;
+      6) title="原生 BBR"; key="bbr"; fn="step_bbr" ;;
+      7) title="tcpfit"; key="tcpfit"; fn="step_tcpfit" ;;
+      8) title="SSH 登录端口"; key="ssh-port"; fn="step_ssh_port" ;;
+      9) title="Fail2ban"; key="fail2ban"; fn="step_fail2ban" ;;
     esac
     _EXEC_STEP_CONFIRMED=""
+    if ! exec_test_mode && declare -F detect_collect >/dev/null; then detect_collect; fi
+    if ! exec_test_mode; then
+      case "$n" in
+        2)
+          _exec_run_step "$title" "$fn" "$key" apply || true; continue ;;
+        8)
+          _exec_run_step "$title" "$fn" "$key" optional || true; continue ;;
+        3)
+          if [ "$(_d D_TIMEZONE unknown)" = Asia/Shanghai ] && [ "$(_d D_TIMESYNC unknown)" = yes ]; then _exec_skip_record "$n" "$title" "$key" '上海时区且已同步，保持现状'; continue; fi ;;
+        4)
+          local jcur jrec jmb
+          jcur=$(_d D_JOURNAL_LIMIT unknown); jrec=$(_exec_journal_tier); jrec=${jrec%% *}
+          if [[ "$jcur" =~ ^([0-9]+)M$ ]] && [[ "$jrec" =~ ^[0-9]+$ ]]; then
+            jmb=${BASH_REMATCH[1]:-0}
+            jmb=${jcur%M}
+            if [ "$jmb" -gt 0 ] && [ "$jmb" -le "$jrec" ]; then _exec_skip_record "$n" "$title" "$key" '现有日志上限合理，保持现状'; continue; fi
+          fi ;;
+        5)
+          if { _exec_swap_reasonable || [ "$(_d D_ZRAM unknown)" = yes ]; } && [ "$(_d D_BBR unknown)" = bbr ]; then
+            _EXEC_PERF_CHOICE=none; _exec_skip_record "$n" "$title" "$key" '现有 Swap/ZRAM 与 BBR 已合适，保持现状'; continue
+          fi ;;
+        9)
+          if [ "$(_d D_SSH_PASSWORD unknown)" = no ] || [ "$(_d D_FAIL2BAN unknown)" = active ]; then
+            _exec_skip_record "$n" "$title" "$key" '现有认证或防护无需自动修改'; continue
+          fi
+          _exec_run_step "$title" "$fn" "$key" apply || true; continue ;;
+      esac
+    fi
     if [ "$danger_stopped" -eq 1 ] && [ "$n" -ge 8 ]; then
       _exec_step_prompt "$n" "回车=推荐（安全暂停，跳过这步），n=同样跳过："
       _exec_skip_record "$n" "$title" "$key" "前一步恢复结果未确认，暂停危险操作"
@@ -2635,34 +2718,26 @@ _run_oneclick_locked() {
         fi
         ;;
       7)
-        if [ "$_EXEC_PERF_CHOICE" = "tcpfit" ]; then
-          _exec_step_prompt "$n" "回车=推荐（运行 tcpfit 原代码，性能三选一已选它），n=跳过："
-          case "$_EXEC_ANSWER" in ''|y|Y|yes|YES) _EXEC_ANSWER="y" ;; *) _EXEC_ANSWER="n" ;; esac
+        if [ "$_EXEC_PERF_CHOICE" = tcpfit ]; then
+          _EXEC_STEP_CONFIRMED=yes
+          _exec_run_step "$title" "$fn" "$key" optional; rc=$?
         else
-          _exec_step_prompt "$n" "回车=推荐（跳过，模块 4 的 Swap/BBR 已处理），y=运行 tcpfit 原代码，n=跳过："
+          _exec_skip_record "$n" "$title" "$key" '未选择 tcpfit，不重复优化'; rc=2
         fi
-        case "$_EXEC_ANSWER" in
-          y|Y|yes|YES)
-            _EXEC_STEP_CONFIRMED="yes"
-            _exec_run_step "$title" "$fn" "$key" "optional"; rc=$?
-            ;;
-          *)
-            _exec_skip_record "$n" "$title" "$key" "Swap/BBR 已在模块 4 处理，tcpfit 跳过"
-            rc=2
-            ;;
-        esac
         ;;
       5)
         while true; do
-          _exec_step_prompt "$n" "性能三选一：回车=推荐（搭子 Swap 1G+BBR），输入大小（如 2G）=自选 Swap，t=tcpfit（跳过 Swap/BBR），n=都不做："
+          _exec_step_prompt "$n" "回车：原生 Swap 1G + BBR；输入 2G 等自选大小；n：保持。tcpfit 待审核，t 暂不可用："
           case "$_EXEC_ANSWER" in
             '') _EXEC_PERF_CHOICE="builtin"; _EXEC_SWAP_SIZE_MB=1024; break ;;
-            t|T|tcpfit) _EXEC_PERF_CHOICE="tcpfit"; _EXEC_SWAP_SIZE_MB="skip"; break ;;
+            t|T|tcpfit)
+              if ! exec_test_mode && ! tool_release_gate tcpfit; then echo "tcpfit 尚未完成审核，请选原生或保持。"; continue; fi
+              _EXEC_PERF_CHOICE="tcpfit"; _EXEC_SWAP_SIZE_MB="skip"; break ;;
             n|N|no|NO) _EXEC_PERF_CHOICE="none"; _EXEC_SWAP_SIZE_MB="skip"; break ;;
             *G|*g)
               local num="${_EXEC_ANSWER%[Gg]}"
               if _exec_is_number "$num" && [ "$num" -ge 1 ] && [ "$num" -le 16 ]; then
-                _EXEC_PERF_CHOICE="builtin"; _EXEC_SWAP_SIZE_MB=$((num * 1024)); break
+                _EXEC_PERF_CHOICE="builtin"; _EXEC_SWAP_SIZE_MB=$((10#$num * 1024)); break
               fi
               echo "大小不合法，请输入如 2048、2G，或回车用 1G、n 跳过。"
               ;;
@@ -2704,6 +2779,9 @@ _run_oneclick_locked() {
           _exec_run_step "$title" "$fn" "$key" "optional"; rc=$?
         fi
         ;;
+      2)
+        _exec_step_prompt "$n" 'y 启用防火墙；回车保留现状。'
+        case "$_EXEC_ANSWER" in y|Y|yes|YES) _EXEC_STEP_CONFIRMED=yes; _exec_run_step "$title" "$fn" "$key" apply; rc=$? ;; *) _exec_skip_record "$n" "$title" "$key" '保留防火墙现状'; rc=2 ;; esac ;;
       *)
         while true; do
           _exec_step_prompt "$n" "回车=推荐（执行这步），n=跳过："

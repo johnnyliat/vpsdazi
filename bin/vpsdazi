@@ -5,7 +5,7 @@
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
 
-VPSDAZI_VERSION="2.0.0"
+VPSDAZI_VERSION="2.0.1"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -29,35 +29,19 @@ else
 fi
 export VPSDAZI_HOME VPSDAZI_VERSION
 
-# A5：root 不运行非 root 属主/他人可写的代码（sudo ~/.local/bin/vpsdazi
-# 等于让普通用户可改的脚本以 root 执行）。TEST_MODE 隔离测试除外。
-# --help/--version 只读展示不拦截。
-case "${1:-}" in
-  --help|-h|help|--version|-V|version) ;;
-  *)
-    if [ "$(id -u 2>/dev/null || echo 1000)" = "0" ] && [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then
-      _owner=$(stat -c %u "$VPSDAZI_HOME" 2>/dev/null || echo unknown)
-      _perm=$(stat -c %a "$VPSDAZI_HOME" 2>/dev/null || echo unknown)
-      _grp=$(stat -c %g "$VPSDAZI_HOME" 2>/dev/null || echo unknown)
-      _bad=""
-      [ "$_owner" != "0" ] && _bad="属主不是 root（uid=$_owner）"
-      case "$_perm" in
-        *[2367]) _bad="${_bad:+$_bad；}其他人可写（权限 $_perm）" ;;
-      esac
-      case "$_perm" in
-        ?[2367]?)
-          [ "$_grp" != "0" ] && _bad="${_bad:+$_bad；}非 root 组可写（权限 $_perm）" ;;
-      esac
-      if [ -n "$_bad" ]; then
-        echo "拒绝以 root 运行：程序目录 $VPSDAZI_HOME $_bad。" >&2
-        echo "不要 sudo 家目录里的脚本。用 root 重跑一行安装装到 /usr/local，再敲 sudo vpsdazi；" >&2
-        echo "或不用 sudo、直接敲 vpsdazi 以普通用户查看。" >&2
-        exit 2
-      fi
+# Version query never sources mutable modules.
+case "${1:-}" in --version|-V|version) printf 'vpsdazi %s\n' "$VPSDAZI_VERSION"; exit 0 ;; esac
+# Installed programs never accept test overrides.
+case "$VPSDAZI_HOME" in */lib/vpsdazi/versions/*|*/lib/vpsdazi/current) unset VPSDAZI_TEST_MODE VPSDAZI_SYSROOT VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR ;; esac
+if [ "${VPSDAZI_TEST_MODE:-}" != 1 ]; then
+  unset CATALOG_FILE LOCKS_FILE
+  if [ "$(id -u)" = 0 ]; then
+    _bad=$(find "$VPSDAZI_HOME/bin" "$VPSDAZI_HOME/core" "$VPSDAZI_HOME/catalog"        \( -type l -o ! -user root -o -perm /022 \) -print -quit 2>/dev/null) || exit 2
+    if [ -n "$_bad" ] || [ "$(stat -c %u "$VPSDAZI_HOME")" != 0 ] || [ -n "$(find "$VPSDAZI_HOME" -maxdepth 0 -perm /022 -print)" ]; then
+      echo '拒绝以 root 运行：程序目录或模块不受 root 独占控制。请核验发行包并安装到系统目录。' >&2; exit 2
     fi
-    ;;
-esac
-
+  fi
+fi
 # shellcheck source=core/detect.sh
 . "$VPSDAZI_HOME/core/detect.sh"
 # shellcheck source=core/state.sh
@@ -75,41 +59,18 @@ esac
 
 usage() {
   cat <<'EOF'
-VPS 搭子 · vpsdazi
-给 Debian / Ubuntu 用户的新机配置与日常维护工具。
-目标：第一次用也能跟着走，把机器配到老手认可的状态，还能看懂结果。
-
-用法：
-  vpsdazi              日常启动：打开中文菜单（进入菜单不会修改系统；不用重跑安装命令）
-  vpsdazi status       只读看本机状态
-  vpsdazi check        新机初始化（一条龙）：体检、方案、确认后执行、验收交接
-  vpsdazi check --plan 只看体检和方案，不执行
-  vpsdazi toolbox      常用VPS工具箱（查 IP / 测三网 / 跑分 / 3x-ui / 备份；我的常用 1-5、九大用途分类 11-19、候选库 20、高风险 21、搜索 22、收藏 23、最近 24）
-  vpsdazi toolbox 1-9  按用途分类看工具：1 服务器状态与磁盘，2 IP 信息与解锁，3 线路延迟与测速，
-                       4 整机跑分与测评，5 SSH 与安全防护，6 面板与应用管理，7 内存与网络调优，
-                       8 域名 DNS 与证书，9 备份恢复与迁移，10 高风险专区（菜单编号 11-19 也可以）
-  vpsdazi toolbox candidates   候选库与高风险专区（计划接入和高风险工具，只看说明，不执行）
-  vpsdazi toolbox <ID> 看某个工具的说明卡，例如 vpsdazi toolbox tcpquality
-  vpsdazi toolbox detail <ID>  看详细说明，例如 vpsdazi toolbox detail tcpquality
-  vpsdazi run <ID>     运行工具，例如 vpsdazi run ipquality（运行前说明影响并确认）
-  vpsdazi toolbox search <词>  搜索工具，例如 vpsdazi toolbox search 三网
-  vpsdazi toolbox fav <ID>     收藏工具（只写你自己的状态目录）；不带 ID 看我的收藏
-  vpsdazi toolbox recent       看最近使用的工具
-  vpsdazi wizard new|network|xui  任务向导：25 新机验收 / 26 网络排查 / 27 3x-ui 安装后检查（逐步确认、可跳过）
-  vpsdazi diagnose <症状>      VPS故障排查：slow disk panel line ssh ipv6 reboot oom
-  vpsdazi ports        服务与端口视图（只读：监听进程/防火墙/外部可达分开看）
-  vpsdazi report       脱敏诊断报告（只含允许字段，可复制去论坛求助）
-  vpsdazi history      操作记录与恢复（只读）；菜单首页 4 是数字菜单版，可选备份恢复/导出报告
-  vpsdazi update       更新搭子本身（确认后才替换，不悄悄更新；日常打开只敲 vpsdazi）
-  vpsdazi update --check  只检查有没有新版本，不更新
-  vpsdazi rollback     切回上一版本搭子（本地切换，不用重找安装脚本）
-  vpsdazi doctor       自检：版本/目录/状态/锁/恢复状态（只读）
-  vpsdazi uninstall    卸载搭子本身（确认后删程序目录，不动系统配置与备份）
-  vpsdazi --help       显示帮助
-  vpsdazi --version    显示版本
-
-执行修改需要 root 和交互终端；危险操作（SSH、防火墙等）单独确认，默认不选。
-Debian 12/13 支持一条龙执行；Ubuntu 先体检、方案和工具箱，写入待真机实测。
+VPS 搭子 · 新机一条龙，常用脚本随手用
+  vpsdazi                 打开中文菜单
+  vpsdazi check --plan    只看本机优化方案
+  vpsdazi check           逐项优化（交互、需 root）
+  vpsdazi toolbox         查看常用工具与八类目录
+  vpsdazi toolbox 11-18   查看分类
+  vpsdazi run <ID>        启动工具（同一安全门禁）
+  vpsdazi status          只读状态
+  vpsdazi doctor          程序自检
+  vpsdazi update --check  查看发行入口
+  vpsdazi --version       版本
+本候选版未完成远程写入验收；SSH/UFW 高风险修改、未审核动态工具暂不开放。
 EOF
 }
 
@@ -194,82 +155,159 @@ menu_toolbox_pick() {
   done
 }
 
-# 常用9个(10空位预留不显示) + 分类筛选，选数字直接运行
+# Main menus: catalogue-backed, common positions are stable.
+menu_common_ids=(xui ipquality tcpquality nodequality tcpfit warp unlock-media nexttrace speedtest)
+menu_group_title() {
+  case "$1" in
+    11) echo '系统状态与磁盘' ;; 12) echo '网络检测与测速' ;;
+    13) echo '整机与硬件测评' ;; 14) echo 'SSH 与安全防护' ;;
+    15) echo '面板与应用安装' ;; 16) echo '内存与网络调优' ;;
+    17) echo '域名与 TLS 证书' ;; 18) echo '备份与数据迁移' ;;
+  esac
+}
+menu_group_cats() {
+  case "$1" in 11) echo 01;; 12) echo '02|03';; 13) echo 04;; 14) echo 05;; 15) echo 06;; 16) echo 07;; 17) echo 08;; 18) echo 09;; *) return 2;; esac
+}
+# 常用精选编号（01-09）；不在常用里返回 1。分类页靠它过滤常用工具，
+# 只留灰色「常用0X」提示，不给分类页编号、不可在分类页重复执行。
+menu_common_no() {
+  local i
+  for i in "${!menu_common_ids[@]}"; do
+    if [ "${menu_common_ids[i]}" = "$1" ]; then printf '%02d\n' "$((i + 1))"; return 0; fi
+  done
+  return 1
+}
+menu_group_ids() {
+  local cats
+  cats=$(menu_group_cats "$1") || return 2
+  awk -F '\t' -v cats="^($cats)$" '!/^#/ && $2~cats && ($16=="enabled" || $16=="reviewed") {print $19 "\t" $1}' "$CATALOG_FILE" | sort -n | cut -f2 | while IFS= read -r id; do
+    menu_common_no "$id" >/dev/null && continue
+    tool_front_available "$id" && printf '%s\n' "$id"
+  done
+}
+menu_group_held_ids() {
+  local cats
+  cats=$(menu_group_cats "$1") || return 2
+  awk -F '\t' -v cats="^($cats)$" '!/^#/ && $2~cats && ($16=="reviewed-closed" || $16=="reference" || $16=="reviewed") {print $19 "\t" $1}' "$CATALOG_FILE" | sort -n | cut -f2 | while IFS= read -r id; do
+    menu_common_no "$id" >/dev/null && continue
+    printf '%s\n' "$id"
+  done
+}
+# 本分类里的常用工具（按常用编号序），分类页只作灰色提示行展示。
+menu_group_common_ids() {
+  local cats id cat
+  cats=$(menu_group_cats "$1") || return 2
+  for id in "${menu_common_ids[@]}"; do
+    cat=$(tool_catalog_line "$id" | cut -f2)
+    case "|$cats|" in *"|$cat|"*) printf '%s\n' "$id" ;; esac
+  done
+}
+menu_common_hint_row() {
+  local id="$1" name no suffix
+  name=$(tool_catalog_line "$id" | cut -f3)
+  no=$(menu_common_no "$id")
+  if tool_front_available "$id"; then
+    suffix='在常用精选里选，不在此重复执行'
+  else
+    suffix='待验收，不在此重复执行'
+  fi
+  ui_paint '2' "$name — 常用$no · $suffix" 2
+}
+# 分类页渲染（交互菜单与 CLI toolbox 11-18 共用同一份，避免两处漂移）：
+# 可执行工具编号可选；常用工具只灰色提示「常用0X」；待验收灰色列出。
+# 可选 ID 写入全局数组 menu_group_current_ids 供交互选择对应。
+menu_group_current_ids=()
+menu_render_group() {
+  local group="$1" n id
+  local -a ids=() held=() common=()
+  mapfile -t ids < <(menu_group_ids "$group")
+  mapfile -t common < <(menu_group_common_ids "$group")
+  mapfile -t held < <(menu_group_held_ids "$group" | while IFS= read -r _h; do case " ${ids[*]} " in *" $_h "*) ;; *) printf '%s\n' "$_h" ;; esac; done)
+  menu_group_current_ids=("${ids[@]}")
+  ui_title_compact "$(menu_group_title "$group")"
+  for n in "${!ids[@]}"; do menu_tool_row "$((n + 1))" "${ids[n]}"; done
+  if [ "${#ids[@]}" -eq 0 ] && { [ "${#held[@]}" -gt 0 ] || [ "${#common[@]}" -gt 0 ]; }; then
+    ui_dim '  暂无开放工具，以下待验收（不能执行）：'
+  fi
+  for id in "${common[@]}"; do menu_common_hint_row "$id"; done
+  for n in "${!held[@]}"; do menu_tool_row "$(( ${#ids[@]} + n + 1 ))" "${held[n]}"; done
+}
+menu_tool_row() {
+  local n="$1" id="$2" name desc line
+  line=$(tool_catalog_line "$id")
+  name=$(cut -f3 <<< "$line"); desc=$(cut -f10 <<< "$line")
+  if tool_front_available "$id"; then
+    # Keep the English original and short Chinese use on the same line when possible.
+    ui_tool_item "$n" "$name" "$desc"
+  else
+    ui_tool_item "$n" "$name" "$desc · 待验收" 1
+  fi
+}
 menu_toolbox_home() {
-  ui_title "常用 VPS 工具箱"
-  echo "  选数字直接运行，跑完停住看结果。"
+  ui_title_compact '常用 VPS 工具箱'
+  ui_section '常用精选'
+  local i
+  for i in "${!menu_common_ids[@]}"; do menu_tool_row "$((i+1))" "${menu_common_ids[i]}"; done
+  ui_paint '2' '[10] 预留 — acme.sh 建议，未验收，不执行' 2
   echo ""
-  ui_section "常用"
-  echo "  [1] 3x-ui        装面板建节点，已装进原生管理菜单"
-  echo "  [2] IPQuality    查IP纯净度、风控、流媒体原生情况"
-  echo "  [3] TcpQuality   测电信联通移动三网回程线路"
-  echo "  [4] NodeQuality  整机综合测评：硬件+IP+线路一次看完"
-  echo "  [5] tcpfit       网络调优，自动配Swap和BBR等参数"
-  echo "  [6] WARP         Cloudflare WARP出口，补全IPv6与解锁"
-  echo "  [7] 流媒体解锁   查Netflix/ChatGPT/TikTok等地区解锁"
-  echo "  [8] NextTrace    路由追踪，看数据经过哪些节点"
-  echo "  [9] Speedtest    Ookla官方带宽测速，耗流量"
-  echo "  [10] 预留"
+  ui_section '更多实用工具'
+  # 60 列起分类双列：左列定宽 33 + 右列最长 20 + 缩进 2 = 55，不超 60。
+  if [ "$(ui_width)" -ge 60 ]; then
+    local a b left pad nwide
+    for a in 11 13 15 17; do
+      b=$((a+1)); left="[$a] $(menu_group_title "$a")"
+      nwide=$(ui_text_width "$left")
+      printf -v pad '%*s' "$((33-nwide))" ''
+      if ui_color_ok; then printf '  \033[1;32m[%s]\033[0m %s%s\033[1;32m[%s]\033[0m %s\n' "$a" "$(menu_group_title "$a")" "$pad" "$b" "$(menu_group_title "$b")"; else printf '  %s%s[%s] %s\n' "$left" "$pad" "$b" "$(menu_group_title "$b")"; fi
+    done
+  else
+    for i in 11 12 13 14 15 16 17 18; do ui_menu_item "$i" "$(menu_group_title "$i")" ''; done
+  fi
   echo ""
-  ui_section "分类"
-  echo "  [11] 系统状态与磁盘  htop/ncdu/端口/失败服务"
-  echo "  [12] 网络检测与测速  NetQuality/MTR/iperf3/vnStat"
-  echo "  [13] 整机与硬件测评  HardwareQuality"
-  echo "  [14] SSH与安全防护   公钥/防火墙检查/Fail2ban"
-  echo "  [15] 面板与应用      3x-ui"
-  echo "  [16] 内存与网络调优  Swap/BBR/tcpfit/WARP"
-  echo "  [17] 域名与SSL证书   域名证书检查"
-  echo "  [18] 备份与迁移      本机备份/rsync"
-  echo "  [0] 返回"
+  ui_menu_item 0 '返回首页' ''
+  echo ""
+}
+menu_number() {
+  local raw="$1"
+  [[ "$raw" =~ ^[0-9]{1,3}$ ]] || return 1
+  printf '%s\n' "$((10#$raw))"
 }
 menu_toolbox_cat() {
-  local title="$1"; shift
-  local ids="$*" input id n
+  local group="$1" input n
+  local -a ids=()
   while true; do
-    ui_clear; ui_title "$title"
-    n=1
-    for id in $ids; do
-      printf "  [%s] %s
-" "$n" "$(ui_tool_name "$id")"
-      n=$((n+1))
+    ui_clear; menu_render_group "$group"
+    ids=("${menu_group_current_ids[@]}")
+    echo ""; ui_menu_item 0 '返回工具箱' ''; echo ""
+    while true; do
+      ui_prompt '请选择：'; IFS= read -r input || return 0
+      n=$(menu_number "$input") || n=-1
+      [ "$n" -eq 0 ] && return 0
+      if ((n>=1 && n<=${#ids[@]})); then
+        tool_run "${ids[n-1]}" || true; ui_pause; break
+      fi
+      ui_notice '请输入列表中的数字，0 返回。'
     done
-    echo "  [0] 返回"
-    printf "请选择："
-    if ! IFS= read -r input; then echo ""; return 0; fi
-    [ "$input" = "0" ] || [ -z "$input" ] && return 0
-    # shellcheck disable=SC2086 # ids 为空格分隔列表，故意分词
-    id=$(menu_pick_id "$(printf '%s
-' $ids)" "$input")
-    if [ -n "$id" ]; then tool_run "$id" || true; ui_pause; else echo "没看懂，输入上面数字，0返回。"; fi
   done
 }
 menu_toolbox() {
-  local input
+  local input n id
   while true; do
     ui_clear; menu_toolbox_home
-    printf "请选择："
-    if ! IFS= read -r input; then echo ""; return 0; fi
-    case "$input" in
-      0|"") return 0 ;;
-      1) tool_run xui || true; ui_pause ;;
-      2) tool_run ipquality || true; ui_pause ;;
-      3) tool_run tcpquality || true; ui_pause ;;
-      4) tool_run nodequality || true; ui_pause ;;
-      5) tool_run tcpfit || true; ui_pause ;;
-      6) tool_run warp || true; ui_pause ;;
-      7) tool_run unlock-media || true; ui_pause ;;
-      8) tool_run nexttrace || true; ui_pause ;;
-      9) tool_run speedtest || true; ui_pause ;;
-      11) menu_toolbox_cat "系统状态与磁盘" overview htop ncdu listeners failed-services nat-ipv6 ;;
-      12) menu_toolbox_cat "网络检测与测速" netquality mtr iperf3 vnstat tcpquality nexttrace speedtest ;;
-      13) menu_toolbox_cat "整机与硬件测评" hardwarequality nodequality ;;
-      14) menu_toolbox_cat "SSH与安全防护" ssh-key firewall-check fail2ban ;;
-      15) menu_toolbox_cat "面板与应用" xui ;;
-      16) menu_toolbox_cat "内存与网络调优" swap-zram bbr tcpfit warp ;;
-      17) menu_toolbox_cat "域名与SSL证书" dns-cert ;;
-      18) menu_toolbox_cat "备份与迁移" backup-local rsync ;;
-      *) echo "输入上面数字，0返回。" ;;
-    esac
+    while true; do
+      ui_prompt '请选择：'; IFS= read -r input || return 0
+      n=$(menu_number "$input") || n=-1
+      case "$n" in
+        0) return 0 ;;
+        1|2|3|4|5|6|7|8|9)
+          id=${menu_common_ids[n-1]}
+          if ! tool_front_available "$id"; then ui_notice '该工具尚未完成安全验收，暂不运行。'; continue; fi
+          tool_run "$id" || true; ui_pause; break ;;
+        10) ui_dim '第 10 项预留：建议 acme.sh，未验收，尚不执行。' ;;
+        11|12|13|14|15|16|17|18) menu_toolbox_cat "$n"; break ;;
+        *) ui_notice '请输入列表中的数字，0 返回。' ;;
+      esac
+    done
   done
 }
 
@@ -294,29 +332,7 @@ menu_diagnose() {
 }
 
 cmd_rollback() {
-  local base
-  base=$(dirname "$VPSDAZI_HOME")
-  # versions/current 布局：VPSDAZI_HOME=.../current，上一版在 previous 链接
-  if [ -L "$base/previous" ] && [ -d "$base/previous" ]; then
-    local target
-    target=$(readlink -f "$base/previous" 2>/dev/null)
-    echo "上一版本：$target"
-    if [ ! -t 0 ]; then echo "回退需要交互确认。"; return 1; fi
-    confirm_yes "切回上一版本吗？（当前版本保留，可再切回）" || { echo "已取消。"; return 0; }
-    local cur_target tmp_link
-    cur_target=$(readlink -f "$base/current" 2>/dev/null)
-    tmp_link="$base/.current.tmp.$$"
-    if ! ln -s "$target" "$tmp_link" || ! mv -T "$tmp_link" "$base/current"; then
-      echo "切换失败，当前版本未动。" >&2; return 1
-    fi
-    if ln -s "$cur_target" "$base/.previous.tmp.$$"; then
-      mv -T "$base/.previous.tmp.$$" "$base/previous" || true
-    fi
-    echo "已切回上一版本。敲 vpsdazi --version 确认。"
-    return 0
-  fi
-  echo "没有可回退的上一版本（$base/previous 不存在）。当前版本 $VPSDAZI_VERSION 继续可用。"
-  return 1
+  echo '自动回退暂不开放：旧版本缺少独立完整性记录。请核验旧发行包后重新安装。'; return 2
 }
 
 cmd_doctor() {
@@ -329,7 +345,7 @@ cmd_doctor() {
   done
   echo "状态目录：$(state_dir)"
   if [ -f "$(state_dir)/ssh-restore.state" ]; then
-    echo "SSH 自动恢复：待触发（首页 4 菜单 7 查看/取消）"
+    echo "SSH 自动恢复：待触发（请管理员核实定时任务，不随意取消）"
     cat "$(state_dir)/ssh-restore.state"
   else
     echo "SSH 自动恢复：无待触发"
@@ -344,95 +360,36 @@ cmd_doctor() {
 }
 
 cmd_uninstall() {
-  echo "卸载只删搭子程序本身，不动系统配置、不删状态目录里的备份与记录（$(state_dir)）。"
-  if [ ! -t 0 ]; then echo "卸载需要交互确认。"; return 1; fi
-  confirm_danger "确认卸载 vpsdazi $VPSDAZI_VERSION 吗？" || { echo "已取消，没有卸载。"; return 0; }
-  local base
-  base=$(dirname "$VPSDAZI_HOME")
-  case "$VPSDAZI_HOME" in
-    /usr/local/lib/vpsdazi/*|"$HOME"/.local/lib/vpsdazi/*)
-      rm -rf "$base"
-      # 命令入口软链接
-      rm -f /usr/local/bin/vpsdazi "$HOME/.local/bin/vpsdazi" 2>/dev/null || true
-      echo "已卸载程序目录 $base。备份与记录保留在 $(state_dir)，需要时手动删。"
-      ;;
-    *)
-      echo "当前从 $VPSDAZI_HOME 运行（不是标准安装目录），不自动删。手动删这个目录即可，备份在 $(state_dir)。"
-      return 1
-      ;;
-  esac
+  echo '本候选版不自动删除版本目录。请由管理员核对安装路径及备份后卸载。'; return 2
 }
 
 menu_main() {
   local input
   while true; do
     ui_clear; ui_home
-    printf "请选择 [0-2]："
-    if ! IFS= read -r input; then echo ""; return 0; fi
-    case "$input" in
-      1) run_oneclick ;;
-      2) menu_toolbox ;;
-      0) echo "再见。"; return 0 ;;
-      *) echo "输入 1 一条龙、2 工具箱、0 退出。" ;;
-    esac
+    while true; do
+      ui_prompt '请选择 [0-2]：'
+      IFS= read -r input || return 0
+      case "$(menu_number "$input" || echo invalid)" in
+        1) run_oneclick || true; break ;;
+        2) menu_toolbox; break ;;
+        0) echo "再见。"; return 0 ;;
+        *) ui_notice '输入 1 一条龙、2 工具箱、0 退出。' ;;
+      esac
+    done
   done
 }
-
 # 更新搭子本身：先下载新版安装器到临时目录，显示版本，你确认后才运行。
 # 安装器内部固定 commit 并逐文件校验和验证，不会悄悄替换正在运行的代码。
 cmd_update() {
-  local check_only=0
-  [ "${1:-}" = "--check" ] && check_only=1
-  if [ "$check_only" -eq 0 ] && [ ! -t 0 ]; then
-    echo "更新需要交互终端确认（日常打开只敲 vpsdazi，不用更新）。直接重跑一行安装也可以更新："
-    echo "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)"
-    return 1
-  fi
-  command -v curl >/dev/null 2>&1 || { echo "缺少 curl，无法检查更新。"; return 1; }
-  local tmp newver pin
-  tmp=$(mktemp -d) || return 1
-  echo "正在检查新版本（只下载安装器看版本号，不改系统）……"
-  if ! curl -fsSL --max-time 30 "https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh" -o "$tmp/install.sh"; then
-    echo "下载安装器失败，网络或 GitHub 暂时不可用。当前版本 $VPSDAZI_VERSION 继续可用，没有改动。"
-    rm -rf "$tmp"
-    return 1
-  fi
-  newver=$(sed -n 's/^VPSDAZI_RELEASE_VERSION="\(.*\)"/\1/p' "$tmp/install.sh" | head -n1)
-  if [ -z "$newver" ]; then
-    echo "没看懂新版安装器的版本号，停止更新。当前版本 $VPSDAZI_VERSION 继续可用。"
-    rm -rf "$tmp"
-    return 1
-  fi
-  pin=$(sed -n 's/^VPSDAZI_PIN_COMMIT="\(.*\)"/\1/p' "$tmp/install.sh" | head -n1)
-  echo "当前版本：$VPSDAZI_VERSION；目标版本：$newver（公共预览）。"
-  echo "目标固定 commit：${pin:-无法确认}（安装器将下载该 commit 并逐文件校验；清单在安装器内，防不了仓库账号被盗，无签名）。"
-  if [ "$newver" = "$VPSDAZI_VERSION" ]; then
-    echo "已经是目标版本，不用更新。"
-    rm -rf "$tmp"
+  if [ "${1:-}" = '--check' ]; then
+    echo "当前版本：$VPSDAZI_VERSION。请查看 GitHub Releases 中经过维护者核验的发行版。"
+    echo 'https://github.com/johnnyliat/vpsdazi/releases'
     return 0
   fi
-  if [ "$check_only" -eq 1 ]; then
-    echo "有新版本 $newver 可更新（只检查，没有更新）。敲 vpsdazi update 更新。"
-    rm -rf "$tmp"
-    return 0
-  fi
-  echo "更新会下载固定版本并逐文件校验和验证，装到新版本目录后切换，旧版本保留可回退（install.sh --rollback）。"
-  if confirm_yes "确认目标 commit ${pin:-无法确认} 无误，现在更新到 $newver 吗？"; then
-    bash "$tmp/install.sh" --no-run
-    local rc=$?
-    rm -rf "$tmp"
-    if [ "$rc" -eq 0 ]; then
-      echo "更新完成。以后日常敲 vpsdazi 打开就是新版本；下次更新再敲 vpsdazi update。"
-    else
-      echo "更新没有完成，旧版本保持可用。看上面的报错处理后再试。"
-    fi
-    return "$rc"
-  fi
-  echo "已取消更新，当前版本继续可用；日常敲 vpsdazi 打开。"
-  rm -rf "$tmp"
-  return 0
+  echo '本候选版禁止自动执行浮动 main 安装器。请下载并核验发行包，再运行包内 install.sh --local。'
+  return 2
 }
-
 main() {
   local cmd="${1:-}"
   case "$cmd" in
@@ -447,9 +404,10 @@ main() {
       ;;
     toolbox)
       case "${2:-}" in
-        "") ui_toolbox_list ;;
-        1|2|3|4|5|6|7|8|9|01|02|03|04|05|06|07|08|09|10) ui_toolbox_group "$2" ;;
-        11|12|13|14|15|16|17|18|19) ui_toolbox_group $((10#$2 - 10)) ;;
+        "") menu_toolbox_home ;;
+        1|2|3|4|5|6|7|8|9|01|02|03|04|05|06|07|08|09) menu_tool_row "$((10#$2))" "${menu_common_ids[$((10#$2-1))]}" ;;
+        10) ui_dim '第 10 项预留：建议 acme.sh，未验收，尚不执行。' ;;
+        11|12|13|14|15|16|17|18) menu_render_group "$2" ;;
         20) ui_toolbox_candidates reference ;;
         21|high-risk) ui_toolbox_candidates disabled ;;
         candidates) ui_toolbox_candidates all ;;
@@ -461,7 +419,9 @@ main() {
                state_add_favorite "$3"
              fi ;;
         recent) ui_toolbox_saved recent ;;
-        *) ui_tool_card "$2" ;;
+        *)
+          _line=$(tool_catalog_line "$2"); [ -n "$_line" ] || { echo "未找到工具：$2"; return 2; }
+          ui_tool_card "$2" ;;
       esac
       ;;
     run)

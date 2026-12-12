@@ -23,7 +23,9 @@ state_dir() {
 state_ensure_dir() {
   local dir
   dir=$(state_dir)
+  [ ! -L "$dir" ] || return 1
   mkdir -p "$dir" 2>/dev/null || return 1
+  [ "$(stat -c %u "$dir")" = "$(id -u)" ] || return 1
   chmod 700 "$dir" 2>/dev/null || return 1
   echo "$dir"
 }
@@ -119,7 +121,7 @@ state_mutation_unlock() {
   return 0
 }
 
-_state_now() { date '+%Y-%m-%d %H:%M:%S'; }
+_state_now() { TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ'; }
 
 # 记录字段里不许出现分隔符和换行，避免把一行记录拆坏
 _state_clean() {

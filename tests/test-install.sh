@@ -151,8 +151,8 @@ RC=$?
 assert_eq "装好的命令 --version 退出码 0" "0" "$RC"
 assert_contains "装好的命令报 1.0.0" "$VER" "1.0.0"
 assert_contains "PATH 不在时给完整路径" "$OUT" "$PREFIX/bin/vpsdazi"
-assert_contains "PATH 不在时安装输出精简指向详细说明" "$OUT" "PATH 设置步骤在菜单 h 详细说明里"
-assert_contains "PATH 精简提示不擅改 shell 配置" "$OUT" "搭子不替你改 shell 配置"
+assert_contains "PATH 不在时给加入 PATH 提示" "$OUT" "可自行将该目录加入 PATH"
+assert_contains "PATH 提示不擅改 shell 配置" "$OUT" "搭子不修改 shell 配置"
 case "$OUT" in *"不要 sudo 家目录"*) ok "sudo 不推荐家目录脚本" ;; *) bad "sudo 不推荐家目录脚本" ;; esac
 (cd "$PREFIX/lib/vpsdazi/versions/1.0.0" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$TMP/installed-files.txt"
 cut -d' ' -f1 "$INST1.manifest" > "$TMP/manifest-files.txt"
@@ -168,7 +168,7 @@ VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST1" --no-run 2>&1)
 RC=$?
 assert_eq "同版本重装退出码 0" "0" "$RC"
 assert_contains "同版本重装报已是当前版本" "$OUT" "已是当前版本"
-assert_contains "同版本重装区分日常与更新" "$OUT" "日常敲 vpsdazi 打开；想查有没有更新敲 vpsdazi update"
+assert_contains "同版本重装区分日常与更新" "$OUT" "日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check"
 OLD_DIRS=$(find "$PREFIX/lib/vpsdazi/versions" -maxdepth 1 -name '*.old-*' -print)
 assert_eq "同版本重装不生成 .old 副本" "" "$OLD_DIRS"
 assert_eq "同版本重装 current 不变" "versions/1.0.0" \
@@ -285,10 +285,15 @@ else
   bad "MANIFEST 为空时没有装出 current"
 fi
 
-# ---------- --rollback 互换 ----------
+# ---------- --rollback：非测试模式暂停，测试模式互换逻辑仍验 ----------
 OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
 RC=$?
-assert_eq "回滚退出码 0" "0" "$RC"
+if [ "$RC" -ne 0 ]; then ok "非测试模式回滚暂停拒绝"; else bad "非测试模式回滚暂停拒绝"; fi
+assert_contains "回滚暂停说明完整性原因" "$OUT" "旧版本尚无独立完整性清单"
+assert_eq "回滚拒绝后 current 不变" "versions/1.0.1" "$(readlink "$PREFIX/lib/vpsdazi/current")"
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
+RC=$?
+assert_eq "测试模式回滚退出码 0" "0" "$RC"
 assert_eq "回滚后 current 指向旧版" "$PREV_BEFORE" \
   "$(readlink "$PREFIX/lib/vpsdazi/current")"
 assert_eq "回滚后 previous 指向被换下的版本" "versions/1.0.1" \
@@ -297,14 +302,14 @@ assert_file_not_contains "回滚后内容是旧版" \
   "$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
 VER=$("$PREFIX/bin/vpsdazi" --version 2>/dev/null)
 assert_contains "回滚后命令可运行" "$VER" "1.0.0"
-OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
 RC=$?
 assert_eq "再次回滚退出码 0（互换回来）" "0" "$RC"
 assert_file_contains "再次回滚后内容是新版" \
   "$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
 
 # 没有 previous 时回滚报错
-OUT=$(env VPSDAZI_INSTALL_PREFIX="$TMP/prefix-empty" bash "$INST_UP" --rollback 2>&1)
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_INSTALL_PREFIX="$TMP/prefix-empty" bash "$INST_UP" --rollback 2>&1)
 RC=$?
 if [ "$RC" -ne 0 ]; then
   ok "无 previous 时回滚报错"
@@ -336,6 +341,7 @@ exit 22
 STUB_EOF
 chmod +x "$STUB/curl"
 CUR_BEFORE=$(readlink "$PREFIX/lib/vpsdazi/current")
+chmod go-w "$PREFIX" "$PREFIX/lib" "$PREFIX/lib/vpsdazi" "$PREFIX/lib/vpsdazi/versions" "$PREFIX/bin"
 OUT=$(env -u VPSDAZI_TEST_MODE \
 VPSDAZI_SOURCE_DIR="$SRC_UP" \
 VPSDAZI_TARBALL_URL="https://example.invalid/evil.tar.gz" \
@@ -383,7 +389,7 @@ fi
 OUT=$(bash "$REPO_DIR/install.sh" --help 2>&1)
 RC=$?
 assert_eq "--help 退出码 0" "0" "$RC"
-assert_contains "--help 说明 --rollback" "$OUT" "--rollback"
+assert_contains "--help 说明 --local" "$OUT" "--local"
 assert_contains "--help 说明 --no-run" "$OUT" "--no-run"
 
 echo "----------------------------------------"

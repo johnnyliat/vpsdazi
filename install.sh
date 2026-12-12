@@ -23,32 +23,34 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="2.0.0"
+VPSDAZI_RELEASE_VERSION="2.0.1"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="c3806a179edfff4006a0c902e7b93f94a53d8b2f"
+VPSDAZI_PIN_COMMIT="UNPUBLISHED"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md f5f1d756f5cefb5c72107de73e946c4e99966f299dd2874a9c53ca8725bdf3de
-bin/vpsdazi 4924b3fa8ae71b8399a42dc05f0c72f0c4e85f173d68a346c238544146d020fa
-catalog/locks.tsv 4cca220345485023807c3fec5a39e63c012bdf4b0d2fc0c0efda92bec6f5d791
-catalog/tools.tsv 22507a870edffe2d51f49f2a7c16d47e3fc607ae8f94663b1d57ce42d444780b
+README.md 923d2bd7d6149964b1df676a8a49454da29536ec79376687ad71db4aa3109c86
+bin/vpsdazi 9ac0bfa37eed5a15e28d36f229c94af47cfef232a700fa895382344082ba85a5
+catalog/locks.tsv fbd9c6ccdafed117286c242b47ef93e9af28228ad92bda3617779084d81d65ab
+catalog/tools.tsv bb0529eed91e31aec89a129b5aa6d707cda600b095b0c9790415c2fbd3385a0d
 core/detect.sh 9701222854bfbc91b25144fc1d1a3398b5877f1546c2797c74052e33206aa6fc
 core/diagnostics.sh 0b63a62ba5f703a5ae67931a21911e634a6f570a8a970a4c7687d2388e2d56a9
-core/exec.sh 296b3de01524c70878acda900983d1010ee00072f8297c1f6a9847dbc1f2376d
+core/exec.sh b19aba233983c93bb93aab4515d1a2990112ca019b4e6055a2d9f0295d807dbe
 core/rules.sh 9635700c99da9e04e9224289d2a655d93c6746d640f08882c379563be9ed9c7a
-core/state.sh 0cb51ef95984aec22b7e8cb5b1a762a427f221e884b411cec1a3a60f3260146d
-core/toolbox.sh bda56763747f58c04f0e991c255c11ac6f61df93658490f39ba4b48d515c10fc
-core/ui.sh 665f3adcb7f41e1a2a0fbc2fbeca44f55e1ed4fbe98ef5b48c74b0bbfa97c176
-docs/beginner-guide.md c81347189c4475b53bae9e8d83ea66aa550d0ffcbe8660a9b7213b3e6e673820
-docs/recovery-guide.md 3a99b0e75fcfa64b3cdc915f608c0c1c210d41d3011abedbdd2dda0bacf0e328
-docs/roadmap.md 6d208729e6a22680297bb08986a1d58b2bda8eba46f7fd194c2eb93709b772c1
-docs/security-model.md cfdff1cb80cfe69429f6c9a985cdde8e81ba262e8026340c837a814d459eec96
-docs/tool-selection.md b7211241c1efe20ca042716f6fb99a516b0b18e09cbd46781bfda9231c5eec5b
-docs/tool-source-audit.md 7cd2dce107fab8d3ec28963e0fc4d3bbe2baa2fc3f1e93a164b1af4d7d04c8a0
+core/state.sh b254f134126a973e46aa2aebf5228037df1222b6ae10266fa4606f6398731cac
+core/toolbox.sh f3d17c7abe49372983bbb8ed728b863bddd6b4670f07cc46dd326e1b10e3adc0
+core/ui.sh 81ba2018c3ff12d2e2efd4b82daa032a7fd5085bc74e0d2dab390087df83240d
+docs/audit-v201.md 3dc2319fa760c1ceb20db3582a2d011b15859df3045033c10a6f62c68e5229ff
+docs/beginner-guide.md 5259f8c8d194908ca843dbaa6634f5df3ddda29de6502e5eaaf2fcc3d2f7cf15
+docs/handoff.md 38987ea58873f4a5c14682b7832c01b249853b792e189df40b8d24a29979566a
+docs/recovery-guide.md 89063e6bb6546ac76b0400b6014a8739e5619c4f820bea06b0152099fb7e835b
+docs/roadmap.md ae37aa6ffe2958be3fddc6b788abee1a1f4432aed72531ecfea0cc4640b564b9
+docs/security-model.md b576e5fb2988f17d0d838c2b793eadfcf6202c432c0355863ae80d1a6f03276a
+docs/tool-selection.md d1a46a1a7c4e4e9da6db72bceb1beb6c4112557f5d7f2e029e9897f1085ec80b
+docs/tool-source-audit.md a5e3810402d8e2aff3b83affab9b9c9696fb0507933952ecbd6845522fcb3db7
 scripts/gen-manifest.sh 40dd56d58e66e3f01f7ce795251880fb7bc24a609c280eadea05cf5dbad129ae
 __MANIFEST_END__
 __VPSDAZI_MANIFEST_EOF__
@@ -64,18 +66,20 @@ if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
 fi
 
 NO_RUN=0
+LOCAL_INSTALL=0
 ROLLBACK=0
 for arg in "$@"; do
   case "$arg" in
     --no-run) NO_RUN=1 ;;
+    --local) LOCAL_INSTALL=1 ;;
     --rollback) ROLLBACK=1 ;;
     --help|-h)
-      echo "用法：bash install.sh [--no-run] [--rollback]"
+      echo "用法：bash install.sh --local [--no-run]"
       echo "  默认下载固定版本 $VPSDAZI_RELEASE_VERSION、校验、安装后直接打开菜单。"
       echo "  --no-run    只安装不打开菜单。"
-      echo "  --rollback  不下载，把 current 切回上一个版本（previous），两者互换。"
+      echo "  --local     使用已核验的本地发行包，不联网。"
       echo "安装位置：root 装到 /usr/local，普通用户装到 ~/.local。"
-      echo "首次安装：敲一行安装命令。日常启动：敲 vpsdazi 打开菜单，不用重跑安装。"
+      echo "首次安装：解包并核验来源后 bash install.sh --local。日常启动：vpsdazi。"
       echo "更新方式：敲 vpsdazi update，或重跑一行安装命令，就是你主动更新到固定版本。"
       exit 0 ;;
     *) echo "不认识的参数：$arg（只支持 --no-run、--rollback、--help）" >&2; exit 2 ;;
@@ -145,17 +149,7 @@ normalize_version_target() {
 }
 
 # 读某个版本目录的版本显示（跑它的 --version），跑不起来就退回目录名。
-version_label_of() {
-  # $1 版本目录绝对路径
-  if [ -f "$1/bin/vpsdazi" ]; then
-    label=$(bash "$1/bin/vpsdazi" --version 2>/dev/null | head -n 1) || label=""
-    if [ -n "$label" ]; then
-      printf '%s\n' "$label"
-      return 0
-    fi
-  fi
-  basename "$1"
-}
+version_label_of() { local b; b=$(basename "$1"); case "$b" in [0-9]*.[0-9]*.[0-9]*) printf 'vpsdazi %s\n' "$b" ;; *) printf '%s\n' "$b" ;; esac; }
 
 # ---- --rollback：current 与 previous 互换，不下载、不校验 MANIFEST ----
 do_rollback() {
@@ -190,8 +184,8 @@ do_rollback() {
 }
 
 if [ "$ROLLBACK" -eq 1 ]; then
-  do_rollback
-  exit 0
+  if [ "$TEST_MODE" -eq 1 ]; then do_rollback; exit 0; fi
+  die "旧版本尚无独立完整性清单，不自动切换；请使用可信的旧发行包重新安装。"
 fi
 
 # ---- 校验清单与固定 commit 先行检查（在动任何安装文件之前） ----
@@ -252,11 +246,36 @@ if [ -n "${VPSDAZI_TARBALL_URL:-}" ]; then
 echo "提示：已忽略 VPSDAZI_TARBALL_URL（非测试模式不接受环境变量改下载来源）。"
 fi
 fi
+if [ "$LOCAL_INSTALL" -eq 1 ]; then
+  USE_SOURCE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || die "无法确定本地发行包目录"
+  USE_TARBALL_URL=""
+fi
 if [ -z "$USE_SOURCE_DIR" ] && [ -z "$USE_TARBALL_URL" ] && [ "$pin_is_valid" -eq 0 ]; then
 die "固定提交号尚未填入（VPSDAZI_PIN_COMMIT 仍是占位或格式不对），停止安装，没有改动现有安装。发布前须填入发布 commit 的完整 40 位 SHA。"
 fi
 
 # ---- 现有安装状态（只读探测，失败不继续） ----
+# Serialise installations; no concurrent current/previous changes.
+# root 安装时先查已存在的目录链（软链接/非 root 属主/组或他人可写一律拒绝，
+# 不替用户改既有目录权限），再以 umask 022 创建缺失目录：否则 root 的
+# umask 为 002/007 时自建目录带组写权限，会被下面的安全检查自己拒绝。
+check_root_install_dirs() {
+  for d in "$PREFIX" "$PREFIX/lib" "$LIB_DIR" "$LIB_DIR/versions" "$BIN_DIR"; do
+    if [ "$1" = "existing" ] && [ ! -e "$d" ] && [ ! -L "$d" ]; then continue; fi
+    if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(stat -c %u "$d")" != 0 ] || [ -n "$(find "$d" -maxdepth 0 -perm /022 -print)" ]; then die "不安全的安装目录：$d"; fi
+  done
+}
+if [ "$TEST_MODE" -eq 0 ] && [ "$(id -u)" -eq 0 ]; then
+  check_root_install_dirs existing
+  (umask 022; mkdir -p "$LIB_DIR/versions" "$BIN_DIR") || die "无法创建安装目录"
+  check_root_install_dirs all
+else
+  mkdir -p "$LIB_DIR/versions" "$BIN_DIR" || die "无法创建安装目录"
+fi
+command -v flock >/dev/null || die "缺少 flock，停止安装"
+[ ! -L "$LIB_DIR/.install.lock" ] || die "安装锁路径异常"
+exec 9>"$LIB_DIR/.install.lock"
+flock -n 9 || die "另一安装正在进行"
 OLD_CURRENT_REL=""
 OLD_PREVIOUS_REL=""
 OLD_LABEL="未安装"
@@ -392,11 +411,7 @@ EOF
 # 验过才进入版本目录并切换。来源目录里的 tests/ 等未登记
 # 内容不会被复制进来。
 mkdir -p "$LIB_DIR/versions" "$BIN_DIR"
-STAGING="$LIB_DIR/versions/.tmp-$VPSDAZI_RELEASE_VERSION.$$"
-if [ -e "$STAGING" ]; then
-  rm -rf "$STAGING"
-fi
-mkdir -p "$STAGING"
+STAGING=$(mktemp -d "$LIB_DIR/versions/.tmp-$VPSDAZI_RELEASE_VERSION.XXXXXX") || die "无法创建暂存目录"
 # 只复制程序需要的部分（与 MANIFEST 覆盖范围一致），不复制
 # tests/、.github/ 和 install.sh 自身。
 for d in bin core catalog docs scripts; do
@@ -451,11 +466,11 @@ print_path_hints() {
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *)
-      echo "提示：$BIN_DIR 不在 PATH 里，现在敲完整路径 $BIN_LINK；PATH 设置步骤在菜单 h 详细说明里（搭子不替你改 shell 配置）。"
+      echo "提示：$BIN_DIR 不在 PATH 里，现在敲完整路径 $BIN_LINK；可自行将该目录加入 PATH（搭子不修改 shell 配置）。"
       ;;
   esac
   if [ "$BIN_DIR" != "/usr/local/bin" ]; then
-    echo "需要管理员权限时：用 root 重跑一行安装装到 /usr/local 后敲 sudo vpsdazi（不要 sudo 家目录脚本）。"
+    echo "需要管理员权限时：由管理员核验本地发行包并安装到 /usr/local（不要 sudo 家目录脚本）。"
   fi
 }
 
@@ -464,14 +479,16 @@ print_path_hints() {
 print_daily_command() {
   case ":$PATH:" in
     *":$BIN_DIR:"*)
-      echo "日常启动：敲 vpsdazi 打开菜单。更新：敲 vpsdazi update（确认后才替换）。"
+      echo "日常启动：敲 vpsdazi 打开菜单。查看发行入口：vpsdazi update --check。"
       ;;
     *)
-      echo "日常启动：敲完整路径 $BIN_LINK 打开菜单（PATH 设置好后只敲 vpsdazi）。更新：敲 $BIN_LINK update。"
+      echo "日常启动：敲完整路径 $BIN_LINK 打开菜单（PATH 设置好后只敲 vpsdazi）。查看发行入口：$BIN_LINK update --check。"
       ;;
   esac
 }
 
+if [ "$(id -u)" -eq 0 ]; then chown -hR root:root "$STAGING" || die "无法设置程序属主"; fi
+chmod -R go-w "$STAGING" || die "无法设置程序权限"
 verify_tree "$STAGING" || exit 1
 echo "校验通过：$manifest_count 个文件 sha256 全部对上，版本 $VPSDAZI_RELEASE_VERSION。"
 
@@ -526,9 +543,9 @@ if [ "$ALREADY_CURRENT" -eq 0 ]; then
 fi
 
 if [ "$ALREADY_CURRENT" -eq 1 ]; then
-  echo "已是当前版本：vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致，不重装、没有生成旧副本。日常敲 vpsdazi 打开；想查有没有更新敲 vpsdazi update。"
+  echo "已是当前版本：vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致，不重装、没有生成旧副本。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
 else
-  echo "安装完成：vpsdazi $VPSDAZI_RELEASE_VERSION（命令 $BIN_LINK${PREVIOUS_TARGET:+，上一版本可 --rollback 切回}）"
+  echo "安装完成：vpsdazi $VPSDAZI_RELEASE_VERSION（命令 $BIN_LINK）"
 fi
 
 print_path_hints

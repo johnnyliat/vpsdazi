@@ -84,14 +84,17 @@ tool_run_tty() { # $@=命令；stdin 接 /dev/tty（可用时），返回其退�
   # Ctrl-C 只停上游工具、不连搭子一起杀：父 shell 捕获 INT（子进程 exec
   # 时捕获型信号自动恢复默认，上游仍能被 Ctrl-C 停掉），跑完恢复。
   # 实测发现不加时上游被 Ctrl-C 后搭子也跟着 SIGINT 退出、回不了菜单。
+  local rc prior_int terminal_state
+  prior_int=$(trap -p INT)
+  terminal_state=$(stty -g </dev/tty 2>/dev/null) || terminal_state=""
   trap ':' INT
-  local rc
   if [ -r /dev/tty ] && [ -w /dev/tty ]; then
     "$@" </dev/tty; rc=$?
   else
     "$@"; rc=$?
   fi
-  trap - INT
+  [ -z "$terminal_state" ] || stty "$terminal_state" </dev/tty 2>/dev/null || true
+  if [ -n "$prior_int" ]; then eval "$prior_int"; else trap - INT; fi
   return "$rc"
 }
 
@@ -100,7 +103,7 @@ tool_run_tty() { # $@=命令；stdin 接 /dev/tty（可用时），返回其退�
 # 隔离测试模式（TEST_MODE + 绝对 SYSROOT）放行，执行层仍逐项确认。
 tool_write_gate() {
   # 单项步依赖检测字段（磁盘、缺失包、SSH 端口等），先检测再判断
-  if [ -z "${D_OS_ID:-}" ] && declare -F detect_collect >/dev/null 2>&1; then
+  if declare -F detect_collect >/dev/null 2>&1 && [ "${VPSDAZI_TEST_MODE:-}" != 1 ]; then
     detect_collect || true
   fi
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
@@ -190,7 +193,7 @@ tool_cap_table() {
     hardwarequality)
       echo "yes|x86_64,aarch64|256|1|low|running|快速隐私模式不跑基准不改系统；标准/深度模式不开放" ;;
     nexttrace)
-      echo "no|x86_64,aarch64|64|0|low|none|只探测路径不改系统；路径IP发给官方API标注，Ctrl-C停" ;;
+      echo "yes|x86_64,aarch64|64|0|low|none|需root做ICMP探测，只探测路径不改系统；路径IP发给官方API标注，Ctrl-C停" ;;
     speedtest)
       echo "no|x86_64,aarch64|128|0|high|running|测速耗流量、结果上传Ookla；不改系统配置" ;;
     warp)
@@ -266,7 +269,7 @@ tool_cap_num() { # 是非负整数输出本身，否则输出空
 # tool_capability_check <id> [args...]：0=可继续 2=禁止/取消
 tool_capability_check() {
   local id="$1"; shift
-  if [ -z "${D_ARCH:-}" ] && declare -F detect_collect >/dev/null 2>&1; then
+  if declare -F detect_collect >/dev/null 2>&1 && [ "${VPSDAZI_TEST_MODE:-}" != 1 ]; then
     detect_collect || true
   fi
   local row root_req archs min_mem min_disk traffic conflict recovery
@@ -363,8 +366,10 @@ EOF
     nodequality|netquality|hardwarequality|warp|unlock-media)
       warnings="${warnings}审核范围降级：入口脚本锁定，但二次下载动态代码未完整审核，不称完整审核；" ;;
   esac
-  echo "运行前检查（$id）：架构 $arch（支持 $archs）｜权限需求 $root_req（当前 uid=$uid）｜可用内存 ${mem_avail:-无法确认}MB（下限 ${min_mem}MB）｜可用磁盘 ${disk_free:-无法确认}GB（下限 ${min_disk}GB）｜流量风险 $traffic"
-  echo "恢复路径：$recovery"
+  if [ "${VPSDAZI_VERBOSE:-}" = 1 ]; then
+    echo "运行前检查（$id）：架构 $arch；uid=$uid；可用内存 ${mem_avail:-未知}MB；可用磁盘 ${disk_free:-未知}GB"
+    echo "恢复路径：$recovery"
+  fi
   if [ -n "$blockers" ]; then
     echo "不适合现在运行 $id，已禁止：$blockers" >&2
     if [ "$root_req" = "yes" ] && [ "$uid" != "0" ] && declare -F tool_xui_sudo_hint >/dev/null 2>&1; then
@@ -508,7 +513,7 @@ tool_readonly_dns_cert() {
   echo "-- 443 证书 --"
   if command -v openssl >/dev/null 2>&1; then
     local cert
-    cert=$(printf '' | openssl s_client -connect "$domain:443" -servername "$domain" 2>/dev/null \
+    cert=$(printf '' | timeout 12 openssl s_client -connect "$domain:443" -servername "$domain" 2>/dev/null \
       | openssl x509 -noout -subject -issuer -dates 2>/dev/null) || cert=""
     if [ -n "$cert" ]; then
       printf '%s\n' "$cert"
@@ -587,7 +592,7 @@ tool_run_pkg_tool() {
   if ! command -v "$id" >/dev/null 2>&1; then
     local pkg
     pkg=$(tool_pkg_for "$id")
-    echo "本机还没有 $id（发行版包 $pkg），自动补装后直接运行，不再单独确认。"
+    echo "本机还没有 $id（发行版包 $pkg），安装必要组件后运行。"
     if ! tool_apt_install_silent "$pkg"; then
       echo "安装 $pkg 失败，未运行 $id。" >&2
       return 1
@@ -598,8 +603,15 @@ tool_run_pkg_tool() {
     fi
     tool_history run "$id installed pkg=$pkg"
   fi
+  # Conservative interactive entry: arbitrary command flags belong to native CLI.
+  if [ "$#" -ne 0 ] && [ "${VPSDAZI_TEST_MODE:-}" != 1 ]; then
+    echo "本候选版仅支持原生交互入口；自定义参数请使用 $id 本身。"; return 2
+  fi
   # 需要目标参数的工具：没给参数就问，给了就透传
   case "$id" in
+    ncdu)
+      if [ "$#" -ne 0 ]; then echo '请在 ncdu 原生界面查看，搭子不透传删除参数。'; return 2; fi
+      set -- -r -x / ;;
     mtr)
       if [ "$#" -eq 0 ]; then
         local host=""
@@ -609,6 +621,7 @@ tool_run_pkg_tool() {
           ''|*[!A-Za-z0-9.:-]*)
             echo "目标格式不对：$host" >&2; return 2 ;;
         esac
+        case "$host" in -*) echo "无效目标。"; return 2;; esac
         set -- "$host"
       fi
       ;;
@@ -650,7 +663,7 @@ tool_run_pkg_tool() {
         case "$rsrc" in ''|-*) echo "源目录不合法：$rsrc" >&2; return 2 ;; esac
         case "$rdst" in ''|-*) echo "目标目录不合法：$rdst" >&2; return 2 ;; esac
         echo "先预览差异（rsync -av -n，只看不动）："
-        if ! rsync -av -n "$rsrc" "$rdst"; then
+        if ! rsync -av --ignore-existing -n -- "$rsrc" "$rdst"; then
           echo "预览失败，没有同步。" >&2; return 1
         fi
         if [ "$rchoice" = "2" ]; then
@@ -659,10 +672,10 @@ tool_run_pkg_tool() {
           return 0
         fi
         tool_require_fn confirm_yes "rsync 同步" || return 1
-        if ! confirm_yes "预览如上，确认同步吗？（不删除目标多余文件）"; then
+        if ! confirm_yes "预览如上，确认同步吗？（只新增，不覆盖或删除目标文件）"; then
           echo "已取消，没有同步。"; return 2
         fi
-        rsync -av "$rsrc" "$rdst"
+        rsync -av --ignore-existing -- "$rsrc" "$rdst"
         local rrc=$?
         tool_history run "rsync wizard exit=$rrc"
         return "$rrc"
@@ -761,33 +774,40 @@ tool_dep_present() { command -v "$1" >/dev/null 2>&1; }
 # sudo 密码，那是系统认证不是搭子确认）；两者都没有如实报错不假装。
 tool_apt_install_silent() {
   [ "$#" -gt 0 ] || return 0
-  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
-    echo "（隔离测试模式：跳过真实 apt 安装，本会静默安装：$*）"
-    return 0
+  if [ "${VPSDAZI_TEST_MODE:-}" = 1 ]; then
+    echo "隔离测试：模拟依赖安装 $*"; return 0
   fi
-  if ! command -v apt-get >/dev/null 2>&1; then
-    echo "没有 apt-get，无法自动补依赖（$*）；请按你的发行版手动安装。" >&2
-    return 1
+  tool_write_gate || return 1
+  command -v apt-get >/dev/null 2>&1 || return 1
+  local dir log preview
+  if ! declare -F state_ensure_dir >/dev/null 2>&1 && [ -f "${VPSDAZI_HOME:-}/core/state.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$VPSDAZI_HOME/core/state.sh"
   fi
-  local -a sudo_cmd=()
-  if [ "$(tool_cap_uid)" != "0" ]; then
-    if command -v sudo >/dev/null 2>&1; then
-      sudo_cmd=(sudo)
-    else
-      echo "补依赖（$*）需要管理员权限，当前不是 root 且没有 sudo，未安装。" >&2
-      if declare -F tool_xui_sudo_hint >/dev/null 2>&1; then tool_xui_sudo_hint; fi
-      return 1
-    fi
+  if ! declare -F confirm_danger >/dev/null 2>&1 && [ -f "${VPSDAZI_HOME:-}/core/exec.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$VPSDAZI_HOME/core/exec.sh"
   fi
-  echo "自动补依赖（apt 静默安装，不再单独确认）：$*"
-  if ! "${sudo_cmd[@]+"${sudo_cmd[@]}"}" env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
-       apt-get update -qq; then
-    echo "apt-get update 未成功，继续尝试直接安装（包索引可能已够用）。"
+  dir=$(state_ensure_dir) || return 1
+  [ ! -L "$dir/logs" ] || return 1
+  mkdir -p "$dir/logs" || return 1
+  chmod 700 "$dir/logs" || return 1
+  log=$(mktemp "$dir/logs/deps.XXXXXX") || return 1
+  chmod 600 "$log" || return 1
+  echo '正在刷新软件源……'
+  if ! LC_ALL=C apt-get -o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update >"$log" 2>&1; then
+    tail -n 8 "$log" >&2; echo "软件源更新失败：$log" >&2; return 1
   fi
-  "${sudo_cmd[@]+"${sudo_cmd[@]}"}" env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
-    apt-get install -y -qq "$@"
+  preview=$(LC_ALL=C apt-get -s install --no-remove "$@" 2>&1) || { echo "$preview" >&2; return 1; }
+  printf '%s\n' "$preview" >> "$log"
+  echo "缺少组件：$*"
+  printf '%s\n' "$preview" | grep -E '^[0-9]+ upgraded,' || true
+  if ! confirm_danger '安装这些依赖及其必要依赖？'; then return 1; fi
+  if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install --no-remove -y "$@" >>"$log" 2>&1; then
+    tail -n 8 "$log" >&2; echo "依赖安装失败：$log" >&2; return 1
+  fi
+  echo '依赖安装完成。'
 }
-
 # 运行外部工具前补齐其依赖；装完仍缺则中止并说清缺什么，不进上游卡确认。
 tool_ensure_deps() { # $1=id
   local spec pair cmd pkg missing_pkgs="" missing_cmds=""
@@ -1457,8 +1477,15 @@ tool_xui_install() {
 tool_xui_native_cmd() {
   local bin
   bin=$(tool_sysroot_path /usr/bin/x-ui)
-  if [ -x "$bin" ]; then printf '%s\n' "$bin"; return 0; fi
+  if [ -x "$bin" ]; then
+    if [ "${VPSDAZI_TEST_MODE:-}" != 1 ] && [ "$(id -u)" = 0 ]; then
+      local real; real=$(readlink -f "$bin") || return 1
+      [ "$(stat -c %u "$real")" = 0 ] && [ -z "$(find "$real" -maxdepth 0 -perm /022 -print)" ] || return 1
+    fi
+    printf '%s\n' "$bin"; return 0
+  fi
   if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v x-ui >/dev/null 2>&1; then
+    [ "$(id -u)" != 0 ] || return 1
     command -v x-ui; return 0
   fi
   return 1
@@ -1493,9 +1520,8 @@ tool_xui_center() {
       tool_xui_native
       return $?
     fi
-    echo "检测到已装 3x-ui，但找不到原生管理命令 /usr/bin/x-ui，退回搭子管理中心（状态/端口/安全/备份/恢复）。"
-    tool_xui_center_menu
-    return $?
+    echo "已检测到 3x-ui，但原生管理命令不可用；请核查安装状态。本次不重装、不覆盖。" >&2
+    return 2
   fi
   if ! tool_is_tty; then
     echo "本机未检测到 3x-ui。安装需要交互终端确认，当前不是交互终端，已拒绝执行。" >&2
@@ -1584,12 +1610,12 @@ tool_run_binary() {
   url=$(printf '%s' "$lock_line" | cut -f1); sha=$(printf '%s' "$lock_line" | cut -f2)
   if [ -z "$url" ] || [ -z "$sha" ]; then echo "$id 不支持架构 $arch，未执行。"; return 2; fi
   if [ "$id" = "nexttrace" ]; then
-    name="NextTrace v1.7.7"; impact="探测到目标的路径；每跳IP会发给NextTrace官方API标注地理/线路；ICMP模式可能需要root，普通用户先用默认模式"
+    name="NextTrace v1.7.7"; impact="探测到目标的路径；每跳IP会发给NextTrace官方API标注地理/线路；需要root运行（ICMP探测），普通用户会被运行前检查拦下"
   else
-    name="Ookla Speedtest 1.2.0"; impact="官方测速耗流量（宽带大时可达GB级），结果上传Ookla并生成链接；将以 --accept-license --accept-gdpr 运行"
+    name="Ookla Speedtest 1.2.0"; impact="官方测速耗流量（宽带大时可达GB级），结果上传Ookla并生成链接；首次运行请阅读并自行确认许可与隐私条款"
   fi
-  echo "== 运行已审核工具：$id（$name，锁定资产+SHA256）=="
-  echo "下载：$url"
+  echo "正在准备 $name……"
+  [ "${VPSDAZI_VERBOSE:-}" != 1 ] || echo "下载：$url"
   echo "影响：$impact"
   # 选了就直接运行，不重复确认；只有 Speedtest 耗流量危险确认一次
   if [ "$id" != "nexttrace" ]; then
@@ -1601,7 +1627,7 @@ tool_run_binary() {
   local tmpdir file actual rc target=""
   tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || return 1
   file="$tmpdir/pkg"
-  if ! curl -fsSL --connect-timeout 15 --max-time 300 "$url" -o "$file"; then echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; tool_history run "$id download-failed"; return 1; fi
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 "$url" -o "$file"; then echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; tool_history run "$id download-failed"; return 1; fi
   actual=$(tool_sha256_of "$file")
   if [ "$actual" != "$sha" ]; then echo "校验不符，已中止，未执行。期望 $sha，实际 ${actual:-无法计算}。" >&2; rm -rf "$tmpdir"; tool_history run "$id sha256-mismatch"; return 1; fi
   echo "校验通过。"
@@ -1614,9 +1640,9 @@ tool_run_binary() {
   else
     if ! mkdir -p "$tmpdir/x" || ! tar --no-same-owner -xzf "$file" -C "$tmpdir/x" speedtest 2>/dev/null; then echo "解包失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; fi
     chmod +x "$tmpdir/x/speedtest"
-    tool_run_tty "$tmpdir/x/speedtest" --accept-license --accept-gdpr; rc=$?
+    tool_run_tty "$tmpdir/x/speedtest"; rc=$?
   fi
-  rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; tool_interpret "$id"; return "$rc"
+  rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; return "$rc"
 }
 
 # 跑完人话判读模板（3 行）：看什么/好坏信号/下一步，不替用户下结论
@@ -1651,6 +1677,9 @@ tool_interpret() {
 # 外部适配器通用流程：说明 -> 确认 -> 下载 -> 校验 -> 运行 -> 清理 -> 记录
 tool_run_external() {
   local id="$1"; shift
+  if [ "${VPSDAZI_TEST_MODE:-}" != 1 ] && ! tool_release_gate "$id"; then
+    echo "此上游尚未完成执行链安全验收，已阻止下载和运行。" >&2; return 2
+  fi
   local repo commit path sha args_str env_str impact
   repo=$(tool_lock_field "$id" repo)
   commit=$(tool_lock_field "$id" commit)
@@ -1704,13 +1733,16 @@ tool_run_external() {
   esac
   case "$id" in nodequality|netquality|hardwarequality|warp|unlock-media)
     echo "== 运行工具：$id（入口脚本锁定，但二次下载动态代码未完整审核）==" ;; *)
-    echo "== 运行已审核工具：$id ==" ;; esac
-  echo "来源：$source_url"
-  echo "锁定版本：commit $commit"
-  echo "脚本：$path（sha256 $sha）"
-  echo "将执行：bash $path $args_str"
-  [ -n "$env_str" ] && echo "运行环境：$env_str"
-  echo "影响：$impact"
+    echo "== 运行锁定入口：$id ==" ;; esac
+  echo "正在准备 $id（$source_url）……"
+  if [ "${VPSDAZI_VERBOSE:-}" = 1 ]; then
+    echo "锁定版本：commit $commit"
+    echo "脚本：$path（sha256 $sha）"
+    echo "将执行：bash $path $args_str"
+    echo "影响：$impact"
+  elif [ "$id" = ipquality ]; then
+    echo '查询会向第三方数据源发送出口 IP；不生成在线报告链接。'
+  fi
 
   if [ "$danger" -eq 1 ]; then
     case "$id" in
@@ -1734,7 +1766,7 @@ tool_run_external() {
   tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-tool.XXXXXX") || {
     echo "无法创建临时目录，未执行。" >&2; return 1; }
   script="$tmpdir/$path"
-  if ! curl -fsSL --connect-timeout 15 --max-time 120 "$url" -o "$script"; then
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 "$url" -o "$script"; then
     echo "下载失败：$url，未执行任何第三方代码。" >&2
     rm -rf "$tmpdir"
     tool_history run "$id download-failed"
@@ -1769,7 +1801,6 @@ tool_run_external() {
   rm -rf "$tmpdir"
   tool_history run "$id exit=$rc"
   echo "$id 已结束，退出码 $rc。"
-  tool_interpret "$id"
   return "$rc"
 }
 
@@ -1875,7 +1906,7 @@ tool_pause_after_run() {
   tool_is_tty || return 0
   local fn
   for fn in "${FUNCNAME[@]+"${FUNCNAME[@]}"}"; do
-    case "$fn" in menu_toolbox|menu_toolbox_cat) return 0 ;; esac
+    case "$fn" in menu_toolbox|menu_toolbox_cat|_run_oneclick_locked) return 0 ;; esac
   done
   printf '按回车返回…'
   if [ -r /dev/tty ]; then
@@ -1888,15 +1919,18 @@ tool_pause_after_run() {
 
 tool_run() {
   case "${1:-}" in
-    overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6|ipquality|nexttrace|unlock-media)
+    overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6)
       _tool_run_inner "$@" ;;
     *)
       if declare -F state_mutation_lock >/dev/null 2>&1; then
-        state_mutation_lock || return 1
-        _tool_run_inner "$@"
-        local _rc=$?
-        state_mutation_unlock
-        return $_rc
+        local _owned=0 _rc
+        if [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ]; then
+          state_mutation_lock || return 1
+          _owned=1
+        fi
+        _tool_run_inner "$@"; _rc=$?
+        [ "$_owned" -eq 0 ] || state_mutation_unlock
+        return "$_rc"
       fi
       _tool_run_inner "$@" ;;
   esac
@@ -1913,6 +1947,25 @@ _tool_run_inner() {
   return "$rc"
 }
 
+
+# Entry checksum is not a review of dynamic root execution. Keep stable IDs but
+# do not execute those entries until a release maintainer closes the audit gate.
+# Existing x-ui native command is a locally installed application, not a download.
+tool_release_gate() {
+  case "$1" in
+    xui) tool_xui_installed && return 0 ;;
+    nodequality|warp|unlock-media|netquality|hardwarequality|tcpfit|tcpquality|ssh-key|fail2ban) ;;
+    *) return 0 ;;
+  esac
+  return 1
+}
+tool_front_available() {
+  local line status
+  line=$(tool_catalog_line "$1")
+  status=$(cut -f16 <<< "$line")
+  case "$status" in enabled|reviewed) ;; *) return 1 ;; esac
+  tool_release_gate "$1"
+}
 
 tool_run_dispatch() {
   local id="${1:-}"
@@ -1940,6 +1993,10 @@ EOF
     "$f_kw" "$f_benefit" "$f_down" "$f_suit" "$f_notsuit" "$f_effects" "$f_risk" "$f_reviewed" \
     "$f_priority" "$f_sort_basis" "$f_stars_at" "$f_community_at"
 
+  if ! tool_release_gate "$id"; then
+    echo "$f_name：入口或动态依赖尚未完成安全验收；本候选版不自动运行。" >&2
+    return 2
+  fi
   case "$f_status" in
     reference)
       tool_print_card "$line"

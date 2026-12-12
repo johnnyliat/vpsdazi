@@ -481,7 +481,7 @@ assert_eq "1" "$rc" "无记录时 state_has_records 返回 1"
 history_append "test" "do" "something"
 state_has_records; rc=$?
 assert_eq "0" "$rc" "有 history 后 state_has_records 返回 0"
-if grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}\|test\|do\|something$' "$VPSDAZI_STATE_DIR/history.log"; then
+if grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\|test\|do\|something$' "$VPSDAZI_STATE_DIR/history.log"; then
   ok "history_append 格式 时间|module|action|detail"
 else
   not_ok "history_append 格式 时间|module|action|detail"
@@ -547,7 +547,8 @@ assert_contains "$out" "install.sh | sudo bash" "preflight 非 root 给系统级
 echo 0 > "$FAKE_STATE/uid"
 D_OS_ID=ubuntu; D_OS_VERSION=24.04
 out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
-assert_eq "0" "$rc" "preflight Ubuntu 允许一条龙写入"
+assert_eq "1" "$rc" "preflight Ubuntu 写入待真机验收只读"
+assert_contains "$out" "Ubuntu 尚未完成真实 VPS 写入验收" "preflight Ubuntu 说明只读原因"
 D_OS_ID=debian; D_OS_VERSION=13
 # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { [ -t 0 ]; }
@@ -571,17 +572,17 @@ case " ${_EXEC_BASE_PACKAGES[*]} ${_EXEC_OPTIONAL_PACKAGES[*]} " in *" screen "*
 seed_base_except curl wget
 out=$(step_apt_base 2>&1); rc=$?
 assert_eq "0" "$rc" "apt 精简步安装缺失包成功"
-assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 install -y curl wget" "apt 只装缺失的精简包"
+assert_file_contains "$FAKE_LOG" "install --no-remove -y curl wget" "apt 只装缺失的精简包"
 case "$out" in *"APT-RAW-OUTPUT"*) not_ok "apt 原始输出不刷屏" ;; *) ok "apt 原始输出不刷屏（进日志，终端一行）" ;; esac
 apt_log=$(find "$VPSDAZI_STATE_DIR/logs" -name 'apt-*.log' | head -n 1)
 assert_file_contains "$apt_log" "APT-RAW-OUTPUT" "apt 原始输出进日志文件"
-assert_file_contains "$apt_log" "Asia/Shanghai" "apt 日志时间统一上海时区"
+if grep -Eq '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\]' "$apt_log"; then ok "apt 日志时间 UTC ISO8601"; else not_ok "apt 日志时间 UTC ISO8601"; fi
 reset_case
 seed_base_except
 _EXEC_PKG_MODE="full"
 out=$(step_apt_base 2>&1); rc=$?
 assert_eq "0" "$rc" "apt 全能包可选安装成功"
-assert_file_contains "$FAKE_LOG" "install -y vim tar lsof python3 mtr-tiny gnupg" "全能包含可选工具"
+assert_file_contains "$FAKE_LOG" "install --no-remove -y git nano tar python3" "全能包含可选工具"
 reset_case
 seed_base_except curl
 touch "$FAKE_STATE/fail-apt-update"
@@ -602,11 +603,11 @@ seed_base_except curl
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 out=$(printf 'y\n' | step_apt_all 2>&1); rc=$?
 assert_eq "0" "$rc" "apt 一条龙已有业务确认后升级成功"
-upd=$(grep -n "apt-get -o DPkg::Lock::Timeout=60 update" "$FAKE_LOG" | head -n1 | cut -d: -f1)
+upd=$(grep -n "Error-Mode=any update" "$FAKE_LOG" | head -n1 | cut -d: -f1)
 sim=$(grep -n "apt-get -s upgrade" "$FAKE_LOG" | head -n1 | cut -d: -f1)
-ins=$(grep -n "install -y curl" "$FAKE_LOG" | head -n1 | cut -d: -f1)
+ins=$(grep -n "install --no-remove -y curl" "$FAKE_LOG" | head -n1 | cut -d: -f1)
 upg=$(grep -n "upgrade -y" "$FAKE_LOG" | head -n1 | cut -d: -f1)
-if [ "$upd" -lt "$sim" ] && [ "$sim" -lt "$ins" ] && [ "$ins" -lt "$upg" ]; then ok "升级预览顺序 update<预览<补包<升级"; else not_ok "升级预览顺序 update<预览<补包<升级（$upd/$sim/$ins/$upg）"; fi
+if [ "$upd" -lt "$sim" ] && [ "$sim" -lt "$upg" ] && [ "$upg" -lt "$ins" ]; then ok "升级预览顺序 update<预览<升级<补包"; else not_ok "升级预览顺序 update<预览<升级<补包（$upd/$sim/$ins/$upg）"; fi
 assert_contains "$out" "升级预览 1 个包" "已有业务升级单独确认带预览"
 reset_case
 D_PROTECT_MODE=yes
@@ -614,9 +615,9 @@ seed_base_except curl
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 out=$(printf '\n' | step_apt_all 2>&1); rc=$?
 assert_eq "0" "$rc" "apt 已有业务回车不升级只补包"
-assert_contains "$out" "升级 1 个已单独跳过" "已有业务升级单独跳过说明"
+assert_contains "$out" "已跳过整体升级" "已有业务升级单独跳过说明"
 if grep -q "upgrade -y" "$FAKE_LOG"; then not_ok "已有业务跳过升级不执行 upgrade"; else ok "已有业务跳过升级不执行 upgrade"; fi
-assert_file_contains "$FAKE_LOG" "install -y curl" "已有业务跳过升级仍补基础包"
+assert_file_contains "$FAKE_LOG" "install --no-remove -y curl" "已有业务跳过升级仍补基础包"
 
 # ---------- step_timezone ----------
 reset_case
@@ -667,9 +668,14 @@ assert_file_contains "$VPSDAZI_STATE_DIR/managed.tsv" "99-vpsdazi.conf" "journal
 reset_case
 D_DISK_TOTAL=40G; D_DISK_FREE_GB=3
 out=$(step_journal 2>&1); rc=$?
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "SystemMaxUse=500M" "journal 总量40G分档500M（余量小不降档）"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "SystemMaxFileSize=50M" "journal 40G档单文件50M"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "SystemMaxUse=128M" "journal 总量40G余量3G降档128M"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "SystemMaxFileSize=16M" "journal 降档单文件16M"
 assert_contains "$out" "按磁盘总量 40G 分档" "journal 说明按总量分档"
+reset_case
+D_DISK_TOTAL=40G; D_DISK_FREE_GB=20
+out=$(step_journal 2>&1); rc=$?
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "SystemMaxUse=500M" "journal 总量40G余量足分档500M"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "SystemMaxFileSize=50M" "journal 40G档单文件50M"
 reset_case
 D_DISK_TOTAL=8G; D_DISK_FREE_GB=60
 out=$(step_journal 2>&1); rc=$?
@@ -968,29 +974,31 @@ out=$(
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
   # 1回车精简 2回车+1验证 3回车 4回车 5回车搭子Swap 6BBR自动 7回车跳tcpfit 8y改2718+1验证 9回车 结果单回车
-  printf '\n\n1\n\n\n\n\ny\n1\n\n\n' | run_oneclick 2>&1
+  printf '\ny\n1\n\n\n\ny\n1\n\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "一条龙七模块全流程成功"
 assert_contains "$out" "一条龙方案（7 个模块" "一条龙先一屏方案表"
 for _m in 1 2 3 4 5 6 7; do
   assert_contains "$out" "[$_m/7]" "方案表模块 [$_m/7]"
 done
-assert_contains "$out" "[3/7] 时间与日志" "方案表模块3 时间与日志合并"
-assert_contains "$out" "[4/7] 性能（Swap/BBR/tcpfit）" "方案表模块4 性能合并"
-assert_contains "$out" "[7/7] 验收" "方案表模块7 验收"
-assert_eq "7" "$(printf '%s\n' "$out" | grep -c '^  当前：')" "方案表逐模块当前共7行"
-assert_eq "7" "$(printf '%s\n' "$out" | grep -c '^  建议：')" "方案表逐模块建议共7行"
-assert_eq "7" "$(printf '%s\n' "$out" | grep -c '^  用途：')" "方案表逐模块用途共7行"
+assert_contains "$out" "[3/7] 上海时区与时间同步" "逐项模块3 时间"
+assert_contains "$out" "[4/7] 系统日志限制" "逐项模块4 日志"
+assert_contains "$out" "[5/7] 内存与网络性能优化" "逐项模块5 性能"
+assert_contains "$out" "[7/7] Fail2ban 登录防护" "逐项模块7 Fail2ban"
+assert_eq "8" "$(printf '%s\n' "$out" | grep -c '^ *当前：')" "逐项当前共8行"
+assert_eq "7" "$(printf '%s\n' "$out" | grep -c '^ *建议：')" "逐项建议共7行"
+assert_eq "8" "$(printf '%s\n' "$out" | grep -c '^ *用途：')" "逐项用途共8行"
 assert_contains "$out" "当前：" "逐项提示-当前"
 assert_contains "$out" "建议：" "逐项提示-建议"
 assert_contains "$out" "用途：" "逐项提示-用途"
 assert_contains "$out" "回车=推荐" "逐项三行-回车推荐"
-assert_eq "9" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "每步一行结果共9行"
+assert_eq "8" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "执行步一行结果共8行"
+assert_contains "$out" "tcpfit：保持 / 跳过" "tcpfit 未选跳过一行"
 case "$out" in *"APT-RAW-OUTPUT"*) not_ok "一条龙 apt 不刷屏" ;; *) ok "一条龙 apt 不刷屏" ;; esac
 case "$out" in *"TOOL_RUN_CALLED"*) not_ok "选搭子性能时 tcpfit 跳过" ;; *) ok "选搭子性能时 tcpfit 跳过" ;; esac
-assert_contains "$out" "结果单" "结束结果单"
+assert_contains "$out" "本次优化结果" "结束结果单"
 assert_contains "$out" "按回车结束" "结果单停住等回车"
-assert_contains "$out" "备份都在" "结果单说明备份位置"
+assert_contains "$out" "完整记录：" "结果单说明记录位置"
 assert_exists "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "一条龙执行 journal"
 assert_exists "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "一条龙 BBR 直接开"
 assert_exists "$VPSDAZI_SYSROOT/swapfile" "一条龙 Swap 1G"
@@ -1010,11 +1018,11 @@ out=$(
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   PATH="$IDBIN:$PATH"; export PATH
-  printf 'n\nn\nn\nn\nn\n\n\nn\n\n' | run_oneclick 2>&1
+  printf 'n\nn\nn\nn\nn\n\nn\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "一条龙全部跳过成功"
-assert_contains "$out" "跳过不算未验收" "跳过不算未验收说明"
-assert_contains "$out" "初始化全部完成" "全部跳过结论完成"
+assert_contains "$out" "（不算未验收）" "跳过不算未验收说明"
+assert_contains "$out" "本次流程已结束；跳过项未执行" "全部跳过不冒充全部完成"
 case "$out" in *"未验收"*"需要你处理"*|*"不能确认全部完成"*) not_ok "跳过不报未验收/无法判断" ;; *) ok "跳过不报未验收/无法判断" ;; esac
 assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "性能选都不做 BBR 跳过"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "SSH 回车默认不改"
@@ -1027,7 +1035,7 @@ out=$(
   # shellcheck disable=SC2329
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
-  printf 'n\nn\nn\nn\nt\n\n\nn\n\n' | run_oneclick 2>&1
+  printf 'n\nn\nn\nn\nt\n\nn\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "性能三选一 tcpfit 流程成功"
 assert_contains "$out" "TOOL_RUN_CALLED tcpfit" "选 tcpfit 运行原代码 tool_run tcpfit"
@@ -1094,7 +1102,7 @@ touch "$FAKE_STATE/fail-apt-install-curl"
 out=$(step_apt_base 2>&1); rc=$?
 assert_eq "1" "$rc" "APT 补包失败该步失败"
 assert_contains "$out" "部分修改保留" "APT 补包失败文案为部分保留"
-assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 update" "APT 补包先更新索引"
+assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update" "APT 补包先更新索引"
 
 # plan_actions 状态映射
 reset_case
@@ -1178,15 +1186,15 @@ out=$(
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   PATH="$IDBIN:$PATH"; export PATH
-  printf 'n\nn\nn\nn\nn\n\n\nn\n\n' | run_oneclick 2>&1
+  printf 'n\nn\nn\nn\nn\n\nn\n\n' | run_oneclick 2>&1
 )
-assert_eq "7" "$(printf '%s\n' "$out" | grep -E '^\[[1-7]/7\] ' | grep -vc ' — ')" "一屏方案表七模块标题（子项提示带后缀不计）"
+assert_eq "8" "$(printf '%s\n' "$out" | grep -cE '^\[[1-7]/7\] ')" "逐项七模块标题共8行（性能含Swap/BBR两子项）"
 # 方案表在执行提示之前：首个 [1/7] 标题后紧跟当前/建议/用途三行
-assert_eq "[1/7] 更新基础包" "$(printf '%s\n' "$out" | grep -m1 '^\[1/7\]')" "方案表首模块更新基础包"
+assert_eq "[1/7] 系统更新与基础组件" "$(printf '%s\n' "$out" | grep -m1 '^\[1/7\]')" "方案表首模块系统更新"
 assert_contains "$out" "性能三选一" "方案含性能三选一"
-assert_contains "$out" "回车不改" "方案 SSH 默认不改"
-assert_contains "$out" "10 分钟内 5 次失败封 1 小时" "方案 Fail2ban 温和档"
-assert_contains "$out" "按磁盘总量" "方案日志按总量分档"
+assert_contains "$out" "回车=推荐（不改）" "方案 SSH 默认不改"
+assert_contains "$out" "按实际登录方式防护反复尝试登录" "方案 Fail2ban 用途"
+assert_contains "$out" "系统日志：当前" "方案日志分档建议"
 
 # sudo 完整路径提示（家目录安装）
 reset_case
@@ -1266,12 +1274,12 @@ out=$(
   # shellcheck disable=SC2329
   step_fail2ban() { echo "FAIL2BAN-SHOULD-NOT-RUN"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
-  printf 'n\n\nn\nn\nn\n\n\n\n\n\n' | run_oneclick 2>&1
+  printf 'n\ny\nn\nn\nn\n\n\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "1" "$rc" "危险步未确认一条龙返回失败"
 case "$out" in *"FAIL2BAN-SHOULD-NOT-RUN"*) not_ok "恢复未确认暂停 SSH/Fail2ban" ;; *) ok "恢复未确认暂停 SSH/Fail2ban" ;; esac
 assert_contains "$out" "不能确认全部完成" "无法判断不标全部完成"
-assert_contains "$out" "结果单" "结果单呈现未确认"
+assert_contains "$out" "本次优化结果" "结果单呈现未确认"
 
 reset_case
 out=$(
@@ -1280,11 +1288,11 @@ out=$(
   # shellcheck disable=SC2329
   baseline_save() { return 1; }
   PATH="$IDBIN:$PATH"; export PATH
-  printf 'n\nn\nn\nn\nn\n\n\nn\n\n' | run_oneclick 2>&1
+  printf 'n\nn\nn\nn\nn\n\nn\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_contains "$out" "基线保存失败" "baseline 失败明说"
 case "$out" in *"基线已保存"*) not_ok "baseline 失败不报已保存" ;; *) ok "baseline 失败不报已保存" ;; esac
-assert_contains "$out" "结论：初始化全部完成" "全部跳过可标全部完成"
+assert_contains "$out" "本次流程已结束；跳过项未执行" "全部跳过不标全部完成"
 
 assert_eq "complete" "$(_exec_result_disposition bbr blocked blocked)" "没开 BBR（不适用）不判失败"
 assert_eq "complete" "$(_exec_result_disposition swap blocked blocked)" "没装 ZRAM（容器不适用）不判失败"
@@ -1458,10 +1466,10 @@ out=$(
   _EXEC_RESULT_KEYS=(apt-all); _EXEC_RESULT_PLANNED=(apply); _EXEC_RESULT_DETAILS=("用户跳过")
   printf '\n' | _exec_oneclick_finish 2>&1
 )
-assert_contains "$out" "结果单" "结束结果单"
+assert_contains "$out" "本次优化结果" "结束结果单"
 assert_contains "$out" "按回车结束" "结果单停住等回车"
-assert_contains "$out" "备份都在" "结果单备份位置"
-assert_contains "$out" "初始化全部完成" "跳过结果单结论完成"
+assert_contains "$out" "完整记录：" "结果单记录位置"
+assert_contains "$out" "本次流程已结束；跳过项未执行" "跳过结果单不冒充完成"
 
 # 7) 不加清单 grep 自查：核心三文件无这些默认行为
 for _pat in 'warp-cli' 'xanmod' 'liquorix' 'ufw allow 80' 'ufw allow 443' \
@@ -1511,11 +1519,11 @@ out=$(
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   PATH="$IDBIN:$PATH"; export PATH
-  printf 'n\nn\nn\nn\nn\n\n\nn\n\n' | run_oneclick 2>&1
+  printf 'n\nn\nn\nn\nn\n\nn\n\n' | run_oneclick 2>&1
 )
-assert_contains "$out" "[2/7] UFW" "跳过模块1继续模块2"
-assert_contains "$out" "[6/7] Fail2ban" "逐项走到模块6 Fail2ban"
-assert_contains "$out" "[7/7] 验收 — 结果单" "最后模块7验收结果单"
+assert_contains "$out" "[2/7] UFW 防火墙" "跳过模块1继续模块2"
+assert_contains "$out" "[7/7] Fail2ban 登录防护" "逐项走到模块7 Fail2ban"
+assert_contains "$out" "本次优化结果" "最后结果单"
 
 assert_eq "$HOST_SNAPSHOT_BEFORE" "$(host_snapshot)" "测前后宿主机关键文件不变"
 

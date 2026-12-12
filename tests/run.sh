@@ -44,12 +44,14 @@ if [ "$dup" -eq 0 ]; then ok "工具 ID 唯一"; else bad "工具 ID 唯一（�
 if awk -F'\t' '!/^#/{ if ($16!="enabled" && $16!="reviewed" && $16!="restricted" && $16!="reviewed-closed" && $16!="reference" && $16!="disabled") exit 1 }' catalog/tools.tsv; then
   ok "execution_status 合法值"
 else bad "execution_status 合法值"; fi
-for id in xui ipquality tcpquality tcpfit; do
+for id in xui ipquality; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
   if [ "$st" = "reviewed" ]; then ok "我的常用 $id 完整审核可执行"; else bad "我的常用 $id 状态（实际 $st）"; fi
 done
-st=$(awk -F'\t' '$1=="nodequality"{print $16}' catalog/tools.tsv)
-if [ "$st" = "restricted" ]; then ok "nodequality 受限状态 restricted"; else bad "nodequality 应 restricted（实际 $st）"; fi
+for id in tcpquality nodequality tcpfit warp unlock-media; do
+  st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
+  if [ "$st" = "reviewed-closed" ]; then ok "待验收关闭 $id"; else bad "待验收关闭 $id（实际 $st）"; fi
+done
 cats=$(awk -F'\t' '!/^#/{print $2}' catalog/tools.tsv | sort -u | wc -l | tr -d ' ')
 if [ "$cats" -eq 10 ]; then ok "工具箱九大分类加高风险共十个编号"; else bad "工具箱分类编号数（实际 $cats）"; fi
 if awk -F'\t' '!/^#/ && $2 !~ /^(0[1-9]|10)$/ {exit 1}' catalog/tools.tsv; then
@@ -73,15 +75,11 @@ assert_not_contains "--help 无只读预览" "$out" "只读预览"
 "${BIN[@]}" diagnose nosuch >/dev/null 2>&1; assert_exit "未知症状退出码2" 2 $?
 "${BIN[@]}" toolbox nosuchtool >/dev/null 2>&1; assert_exit "未知工具退出码2" 2 $?
 "${BIN[@]}" run >/dev/null 2>&1; assert_exit "run 缺参数退出码2" 2 $?
-# SYSROOT 隔离模式下能力检查不因 CI 非 root 先拦 warp，才能测到非 tty 拒绝本身；
-# STATE_DIR 同样隔离，避免依赖运行用户的 HOME 可写。
 RUN_TMP=$(mktemp -d)
-out=$(VPSDAZI_SYSROOT="$RUN_TMP/sysroot" VPSDAZI_STATE_DIR="$RUN_TMP/state" "${BIN[@]}" run warp </dev/null 2>&1); rc=$?; assert_exit "run warp 可运行（非终端确认拒绝）" 2 "$rc"
-assert_contains "run warp 需交互确认" "$out" "需要交互确认"
-assert_not_contains "run warp 非计划接入" "$out" "计划接入，尚未开放执行"
-out=$(VPSDAZI_SYSROOT="$RUN_TMP/sysroot" VPSDAZI_STATE_DIR="$RUN_TMP/state" "${BIN[@]}" run unlock-media </dev/null 2>&1); rc=$?; assert_exit "run unlock-media 可运行（非终端确认拒绝）" 2 "$rc"
-assert_contains "run unlock-media 需交互确认" "$out" "需要交互确认"
-assert_not_contains "run unlock-media 非计划接入" "$out" "计划接入，尚未开放执行"
+out=$(VPSDAZI_SYSROOT="$RUN_TMP/sysroot" VPSDAZI_STATE_DIR="$RUN_TMP/state" "${BIN[@]}" run warp </dev/null 2>&1); rc=$?; assert_exit "run warp 待验收拒绝" 2 "$rc"
+assert_contains "run warp 待验收说明" "$out" "尚未完成安全验收"
+out=$(VPSDAZI_SYSROOT="$RUN_TMP/sysroot" VPSDAZI_STATE_DIR="$RUN_TMP/state" "${BIN[@]}" run unlock-media </dev/null 2>&1); rc=$?; assert_exit "run unlock-media 待验收拒绝" 2 "$rc"
+assert_contains "run unlock-media 待验收说明" "$out" "尚未完成安全验收"
 out=$("${BIN[@]}" run dd-reinstall 2>&1); rc=$?; assert_exit "run 高风险工具拒绝执行" 2 "$rc"
 assert_contains "run 高风险隔离说明" "$out" "高风险隔离"
 out=$("${BIN[@]}" run dns-cert 'bad_domain!' 2>&1); rc=$?; assert_exit "run 额外参数透传（域名校验）" 2 "$rc"
@@ -91,17 +89,17 @@ assert_contains "run 参数透传到工具" "$out" "域名格式不对"
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
 out=$("${BIN[@]}" status); assert_contains "debian13 status 系统" "$out" "Debian GNU/Linux 13"
 out=$("${BIN[@]}" check --plan)
-assert_contains "check --plan 建议进一步处理" "$out" "建议进一步处理"
+assert_contains "check --plan 七模块方案" "$out" "新机一条龙优化 · 本机方案"
 assert_not_contains "check --plan 无未配置旧词" "$out" "未配置"
 assert_contains "check --plan 建议时区" "$out" "Asia/Shanghai"
-assert_contains "check --plan 三栏已合适" "$out" "已符合要求"
-assert_contains "check --plan 三栏需要检查" "$out" "需要检查"
+assert_contains "check --plan 只读预览" "$out" "只读预览，未执行系统修改"
+assert_contains "check --plan UFW保留" "$out" "保留原规则"
 out=$(printf '' | "${BIN[@]}" check); assert_contains "check 管道只给方案不执行" "$out" "没有交互终端"
 
 # 5 场景：Ubuntu 旧机满盘 OOM
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/ubuntu-old"
 out=$("${BIN[@]}" check --plan)
-assert_contains "ubuntu 写入待实测" "$out" "待"
+assert_contains "ubuntu 方案保留现状" "$out" "保留"
 assert_contains "满盘建议" "$out" "90%"
 assert_contains "inode 建议" "$out" "88%"
 assert_contains "已有3xui不重装" "$out" "不重复安装"
@@ -119,41 +117,56 @@ assert_contains "已有Swap保留" "$out" "2048"
 
 # 7 工具箱与搜索
 unset VPSDAZI_FIXTURE_DIR
-out=$("${BIN[@]}" toolbox); assert_contains "工具箱我的常用" "$out" "我的常用"
-for name in 服务器状态与磁盘 "IP 信息与解锁" 线路延迟与测速 整机跑分与测评 "SSH 与安全防护" 面板与应用管理 内存与网络调优 "域名 DNS 与证书" 备份恢复与迁移 "20 候选库" "21 高风险" "22 搜索" "23 我的收藏" "24 最近使用" "按任务检查"; do
+out=$("${BIN[@]}" toolbox); assert_contains "工具箱常用精选" "$out" "常用精选"
+for name in "[11] 系统状态与磁盘" "[12] 网络检测与测速" "[13] 整机与硬件测评" "[14] SSH 与安全防护" "[15] 面板与应用安装" "[16] 内存与网络调优" "[17] 域名与 TLS 证书" "[18] 备份与数据迁移" "[10] 预留" "待验收"; do
   assert_contains "工具箱总览含 $name" "$out" "$name"
 done
 assert_not_contains "工具箱总览无三大类" "$out" "三大类"
 assert_not_contains "工具箱总览无子类" "$out" "子类"
 assert_not_contains "工具箱总览无 a/b/c" "$out" "a/b/c"
-assert_contains "工具箱计划接入标注" "$out" "计划接入"
-out=$("${BIN[@]}" toolbox 1); assert_contains "toolbox 1 状态与磁盘" "$out" "本机概览"
-assert_contains "toolbox 1 含基础包" "$out" "更新与基础包"
-out=$("${BIN[@]}" toolbox 2); assert_contains "toolbox 2 IP信息" "$out" "IP 信誉"
-assert_contains "toolbox 2 含流媒体解锁（受限可执行）" "$out" "流媒体解锁检查（unlock-media）[受限可执行"
-out=$("${BIN[@]}" toolbox 3); assert_contains "toolbox 3 线路测速" "$out" "三网回程"
-assert_contains "toolbox 3 含iperf3" "$out" "iperf3"
-case "$out" in *backtrace*|*AutoTrace*) bad "toolbox 3 不混排计划接入" ;; *) ok "toolbox 3 不混排计划接入" ;; esac
-out=$("${BIN[@]}" toolbox 6); assert_contains "toolbox 6 面板管理" "$out" "3x-ui 管理"
-case "$out" in *Docker*) bad "toolbox 6 不混排计划接入" ;; *) ok "toolbox 6 不混排计划接入" ;; esac
-out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 高风险" "$out" "DD 重装系统"
+assert_contains "工具箱待验收标注" "$out" "待验收"
+out=$("${BIN[@]}" toolbox 11); assert_contains "toolbox 11 状态与磁盘" "$out" "本机概览"
+assert_contains "toolbox 11 含基础组件" "$out" "基础组件安装"
+out=$("${BIN[@]}" toolbox 12); assert_contains "toolbox 12 网络检测" "$out" "IPQuality"
+assert_contains "toolbox 12 含待验收流媒体" "$out" "RegionRestrictionCheck"
+out=$("${BIN[@]}" toolbox 12); assert_contains "toolbox 12 含iperf3" "$out" "iperf3"
+case "$out" in *backtrace*|*AutoTrace*) bad "toolbox 12 不混排计划接入" ;; *) ok "toolbox 12 不混排计划接入" ;; esac
+out=$("${BIN[@]}" toolbox 15); assert_contains "toolbox 15 面板管理" "$out" "3x-ui"
+out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 预留" "$out" "预留"
+# 收尾五项：标题2行、60列双列、分类页常用只提示、10预留acme、NextTrace需root
+out=$(COLUMNS=60 NO_COLOR=1 "${BIN[@]}" toolbox)
+title_lines=$(printf '%s\n' "$out" | sed -n '1,3p')
+assert_contains "工具箱标题第1行" "$title_lines" "常用 VPS 工具箱"
+assert_contains "工具箱标题压2行后接常用精选" "$(printf '%s\n' "$out" | sed -n '3p')" "常用精选"
+if printf '%s\n' "$out" | grep -q '\[11\] 系统状态与磁盘.*\[12\] 网络检测与测速'; then ok "60列分类双列"; else bad "60列分类双列"; fi
+assert_contains "常用10标注acme建议未验收" "$out" "[10] 预留 — acme.sh 建议，未验收，不执行"
+assert_contains "常用8 NextTrace标注需root" "$out" "NextTrace — 查看数据经过哪些网络节点（需root）"
+out=$("${BIN[@]}" toolbox 12)
+assert_contains "分类12常用02灰色提示" "$out" "IPQuality — 常用02"
+assert_contains "分类12常用08灰色提示" "$out" "NextTrace — 常用08"
+assert_contains "分类12提示不可重复执行" "$out" "不在此重复执行"
+assert_not_contains "分类12常用不编号执行 IPQuality" "$out" "[1] IPQuality"
+assert_not_contains "分类12常用不编号执行 NextTrace" "$out" "] NextTrace"
+out=$("${BIN[@]}" toolbox 15); assert_contains "分类15常用01灰色提示" "$out" "3x-ui — 常用01"
+out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 acme未验收" "$out" "建议 acme.sh，未验收"
+out=$("${BIN[@]}" toolbox detail nexttrace); assert_contains "NextTrace详细卡需root" "$out" "权限：需要 root"
+out=$("${BIN[@]}" toolbox 21); assert_contains "toolbox 21 高风险" "$out" "DD 重装系统"
 out=$("${BIN[@]}" toolbox candidates); assert_contains "候选库含计划接入" "$out" "yabs"
-assert_not_contains "候选库无已开放 unlock-media" "$out" "unlock-media"
-assert_not_contains "候选库无已开放 warp" "$out" "（warp）"
+assert_contains "候选库含待验收 unlock-media" "$out" "unlock-media"
+assert_contains "候选库含待验收 warp" "$out" "（warp）"
 assert_contains "候选库含高风险" "$out" "dd-reinstall"
 out=$("${BIN[@]}" toolbox tcpquality)
-for needle in "干什么" "何时用" "影响" "执行状态" "开始提示" "完整审核可执行" "vpsdazi run tcpquality"; do
+for needle in "干什么" "何时用" "影响" "执行状态" "开始提示" "已审核但不开放执行"; do
   assert_contains "短版卡含$needle" "$out" "$needle"
 done
 assert_not_contains "短版卡无子类编号" "$out" "子类"
 out=$("${BIN[@]}" toolbox detail tcpquality)
-for needle in "做什么" "有什么好处" "坏处和代价" "适合" "不适合" "影响" "结果不能说明什么" "完整审核可执行" "vpsdazi run tcpquality"; do
+for needle in "做什么" "有什么好处" "坏处和代价" "适合" "不适合" "影响" "结果不能说明什么" "已审核但决定不开放执行"; do
   assert_contains "详细卡含$needle" "$out" "$needle"
 done
 assert_not_contains "说明卡无B级误导" "$out" "B 已审核"
-out=$("${BIN[@]}" toolbox warp); assert_contains "warp 卡受限可执行" "$out" "受限可执行（单独确认）"
-assert_not_contains "warp 卡非计划接入" "$out" "计划接入，尚未开放执行"
-out=$("${BIN[@]}" toolbox unlock-media); assert_contains "unlock-media 卡受限可执行" "$out" "受限可执行（单独确认）"
+out=$("${BIN[@]}" toolbox warp); assert_contains "warp 卡待验收关闭" "$out" "已审核但不开放执行"
+out=$("${BIN[@]}" toolbox unlock-media); assert_contains "unlock-media 卡待验收关闭" "$out" "已审核但不开放执行"
 out=$("${BIN[@]}" toolbox search 三网); assert_contains "搜索三网" "$out" "tcpquality"
 out=$("${BIN[@]}" toolbox search 硬盘满); assert_contains "搜索硬盘满" "$out" "ncdu"
 out=$("${BIN[@]}" toolbox search 不存在的词xyz); assert_contains "搜索无结果给提示" "$out" "换个说法"
@@ -163,7 +176,7 @@ TMP=$(mktemp -d)
 export VPSDAZI_STATE_DIR="$TMP/state"
 out=$("${BIN[@]}" toolbox fav tcpquality); assert_contains "收藏成功" "$out" "已收藏"
 out=$("${BIN[@]}" toolbox fav tcpquality); assert_contains "重复收藏提示" "$out" "已经收藏"
-out=$("${BIN[@]}" toolbox); assert_contains "收藏计数显示" "$out" "23 我的收藏（1 个）"
+out=$("${BIN[@]}" toolbox); out=$("${BIN[@]}" toolbox fav); assert_contains "收藏计数显示" "$out" "tcpquality"
 out=$("${BIN[@]}" toolbox fav); assert_contains "收藏列表显示" "$out" "tcpquality"
 out=$("${BIN[@]}" history); assert_contains "无记录诚实说明" "$out" "尚无变更记录"
 "${BIN[@]}" toolbox fav nosuch >/dev/null 2>&1; assert_exit "收藏未知工具退出码2" 2 $?
@@ -174,12 +187,12 @@ export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
 out=$(printf '1\n0\n' | "${BIN[@]}"); assert_contains "菜单1一条龙方案" "$out" "方案"
 assert_contains "菜单1管道不执行" "$out" "没有交互终端"
 out=$(printf '2\n0\n0\n' | "${BIN[@]}")
-for name in "[1] 3x-ui" "[2] IPQuality" "[3] TcpQuality" "[4] NodeQuality" "[5] tcpfit" "[6] WARP" "[7] 流媒体解锁" "[8] NextTrace" "[9] Speedtest" "[10] 预留" "[11] 系统状态与磁盘" "[12] 网络检测与测速" "[13] 整机与硬件测评" "[14] SSH与安全防护" "[15] 面板与应用" "[16] 内存与网络调优" "[17] 域名与SSL证书" "[18] 备份与迁移" "[0] 返回"; do
+for name in "[1] 3x-ui" "[2] IPQuality" "[3] TcpQuality" "[4] NodeQuality" "[5] tcpfit" "[6] Cloudflare WARP" "[7] RegionRestrictionCheck" "[8] NextTrace" "[9] Speedtest" "[10] 预留" "[11] 系统状态与磁盘" "[12] 网络检测与测速" "[13] 整机与硬件测评" "[14] SSH 与安全防护" "[15] 面板与应用" "[16] 内存与网络调优" "[17] 域名与 TLS 证书" "[18] 备份与数据迁移" "[0] 返回"; do
   assert_contains "菜单2工具箱含 $name" "$out" "$name"
 done
 assert_not_contains "菜单2无三大类" "$out" "三大类"
 assert_not_contains "菜单2无子类" "$out" "子类"
-out=$(printf '2\n12\n0\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单2分类12网络检测" "$out" "三网回程（TcpQuality）"
+out=$(printf '2\n12\n0\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单2分类12网络检测" "$out" "IPQuality"
 out=$(printf '3\n0\n' | "${BIN[@]}"); assert_contains "菜单3非入口给提示" "$out" "输入 1 一条龙、2 工具箱、0 退出"
 out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 一条龙、2 工具箱、0 退出"
 out=$(printf 'h\n0\n' | "${BIN[@]}"); assert_contains "菜单h非入口给提示" "$out" "输入 1 一条龙、2 工具箱、0 退出"
@@ -257,17 +270,26 @@ unset VPSDAZI_FIXTURE_DIR
 for cmd in "vpsdazi status" "vpsdazi check" "vpsdazi toolbox" "vpsdazi run" "vpsdazi history" "vpsdazi diagnose" "vpsdazi update"; do
   if grep -q "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
-if grep -q "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)" README.md; then ok "README 一行命令置顶"; else bad "README 一行命令"; fi
+if grep -q "bash install.sh --local" README.md && ! grep -q "raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh" README.md; then ok "README 本地发行包安装且无浮动main一行命令"; else bad "README 本地安装说明"; fi
 if grep -q "支持版本" README.md; then ok "README 支持版本"; else bad "README 支持版本"; fi
 if grep -q -- "--rollback" README.md; then ok "README 回滚说明"; else bad "README 回滚说明"; fi
 if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
 if grep -q "只读预览" README.md; then bad "README 无只读预览旧表述"; else ok "README 无只读预览旧表述"; fi
-for name in "1 新机一条龙优化" "2 常用 VPS 工具箱" "日常打开敲" "vpsdazi update" "常用：1 3x-ui" "9 Speedtest"; do
+for name in "[1] 新机一条龙优化" "[2] 常用 VPS 工具箱" "vpsdazi update --check" "3x-ui" "Speedtest CLI"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
 for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明"; do
   if grep -qF "$absent" README.md; then bad "README无旧入口 $absent"; else ok "README无旧入口 $absent"; fi
 done
+# README 收尾：截图提前（安装之前）、分类编号表、候选警告只首屏一处（一个引用块）
+shot_line=$(grep -n 'docs/assets/home.png' README.md | head -n1 | cut -d: -f1)
+install_line=$(grep -n '^## 安装与启动' README.md | head -n1 | cut -d: -f1)
+if [ -n "$shot_line" ] && [ -n "$install_line" ] && [ "$shot_line" -lt "$install_line" ]; then ok "README截图在安装之前"; else bad "README截图提前（截图$shot_line 安装$install_line）"; fi
+for row in '| 11 | 系统状态与磁盘 |' '| 12 | 网络检测与测速 |' '| 18 | 备份与数据迁移 |' '| 10 | 预留 | 建议 acme.sh，未验收，不执行 |' 'NextTrace | 路由追踪，需 root'; do
+  if grep -qF "$row" README.md; then ok "README分类编号表含 $row"; else bad "README分类编号表含 $row"; fi
+done
+warn_blocks=$(grep -c '^> ' README.md || true)
+if [ "$warn_blocks" -eq 1 ]; then ok "README警告只首屏一处"; else bad "README警告只首屏一处（引用块 $warn_blocks 处）"; fi
 if grep -q "MIT License" LICENSE; then ok "LICENSE MIT"; else bad "LICENSE MIT"; fi
 for wf in ci integration upstream-check release; do
   if [ -f ".github/workflows/$wf.yml" ]; then ok "工作流 $wf 存在"; else bad "工作流 $wf 存在"; fi
@@ -334,7 +356,7 @@ if [ -f catalog/locks.tsv ] && grep -q 'locks.tsv' core/toolbox.sh; then ok "loc
 if grep -q 'DPkg::Lock::Timeout=60' core/exec.sh; then ok "apt锁等待60秒"; else bad "apt锁"; fi
 if grep -q 'Fail2ban jail 端口已同步' core/exec.sh; then ok "改端口同步fail2ban"; else bad "fail2ban同步"; fi
 if grep -q 'gai.conf' core/diagnostics.sh && grep -q 'D_GAI_IPV4_PREF' core/detect.sh; then ok "双栈IPv6线索"; else bad "gai线索"; fi
-if grep -q '选数字直接运行：查IP、测三网、跑分、3x-ui、WARP' core/ui.sh; then ok "首页工具箱直达文案"; else bad "场景直达"; fi
+if grep -q '查 IP、测线路、跑分、安装应用' core/ui.sh bin/vpsdazi; then ok "首页工具箱直达文案"; else bad "场景直达"; fi
 if grep -q 'tool_interpret' core/toolbox.sh; then ok "工具判读模板"; else bad "判读模板"; fi
 if grep -q 'curl -fsI' .github/workflows/upstream-check.yml; then ok "upstream锁定URL可达"; else bad "upstream URL"; fi
 if grep -q 'ssh-keygen -t ed25519' core/exec.sh; then ok "公钥电脑端命令"; else bad "公钥命令"; fi
