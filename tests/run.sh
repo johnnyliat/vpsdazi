@@ -73,10 +73,13 @@ assert_not_contains "--help 无只读预览" "$out" "只读预览"
 "${BIN[@]}" diagnose nosuch >/dev/null 2>&1; assert_exit "未知症状退出码2" 2 $?
 "${BIN[@]}" toolbox nosuchtool >/dev/null 2>&1; assert_exit "未知工具退出码2" 2 $?
 "${BIN[@]}" run >/dev/null 2>&1; assert_exit "run 缺参数退出码2" 2 $?
-out=$("${BIN[@]}" run warp </dev/null 2>&1); rc=$?; assert_exit "run warp 可运行（非终端确认拒绝）" 2 "$rc"
+# SYSROOT 隔离模式下能力检查不因 CI 非 root 先拦 warp，才能测到非 tty 拒绝本身；
+# STATE_DIR 同样隔离，避免依赖运行用户的 HOME 可写。
+RUN_TMP=$(mktemp -d)
+out=$(VPSDAZI_SYSROOT="$RUN_TMP/sysroot" VPSDAZI_STATE_DIR="$RUN_TMP/state" "${BIN[@]}" run warp </dev/null 2>&1); rc=$?; assert_exit "run warp 可运行（非终端确认拒绝）" 2 "$rc"
 assert_contains "run warp 需交互确认" "$out" "需要交互确认"
 assert_not_contains "run warp 非计划接入" "$out" "计划接入，尚未开放执行"
-out=$("${BIN[@]}" run unlock-media </dev/null 2>&1); rc=$?; assert_exit "run unlock-media 可运行（非终端确认拒绝）" 2 "$rc"
+out=$(VPSDAZI_SYSROOT="$RUN_TMP/sysroot" VPSDAZI_STATE_DIR="$RUN_TMP/state" "${BIN[@]}" run unlock-media </dev/null 2>&1); rc=$?; assert_exit "run unlock-media 可运行（非终端确认拒绝）" 2 "$rc"
 assert_contains "run unlock-media 需交互确认" "$out" "需要交互确认"
 assert_not_contains "run unlock-media 非计划接入" "$out" "计划接入，尚未开放执行"
 out=$("${BIN[@]}" run dd-reinstall 2>&1); rc=$?; assert_exit "run 高风险工具拒绝执行" 2 "$rc"
