@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-# VPS 搭子 vpsdazi 2.2.1 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
+#!/bin/bash
+# VPS 搭子 vpsdazi 2.2.2 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -23,26 +23,26 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="2.2.1"
+VPSDAZI_RELEASE_VERSION="2.2.2"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="c7db88a904225df9c8b11ebc3df497f47f54f51c"
+VPSDAZI_PIN_COMMIT="1a88650e109abf6cbba1565fd06d402da4439fdb"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md 6d942f980ea5abb42011658fb57ee40b5bfbf39e4def430af8cd4d6b6a36d25c
-bin/vpsdazi b6498c8bf3ef0438dc0bf327a119d35512162b93fa6e27234e5a836b8578d2dd
-catalog/locks.tsv 63ca3d3183fcd08a18e0796a6dc20bd80109af107303bc848fd626d668ce9292
-catalog/tools.tsv cf7d7b078a94c3fb19684983c5ef8fd374ce271bdb7081abf0070ba2bb624bef
-core/detect.sh d62e4f1a982c30b72e676d3934c87033d59acd530345d9465334543c4f557f58
+README.md 9da9c7dacce3002dc3e27c2f782684ee9e13d85637ee7783db122d2d1881a882
+bin/vpsdazi 9095a06a245edd0bbdca65b36fea80b4f0950e9ddf0e893bc3d83a97984d5797
+catalog/locks.tsv 9da74a80718883c1b2c6f3b9727fac645055e1764a66587a45a8654a40659c5f
+catalog/tools.tsv 0a26e0db05ccf6a315bdba13e0549849471d15b092f4ff02ac472639013b78d2
+core/detect.sh b43f13d40f336bb354a3650901b2b93a291fef7efbe35fc9536388ea84cbfaaf
 core/diagnostics.sh f10984a8d0be72f8527ccc447fd4cf4de6179f5887ca766711828251ff554034
-core/exec.sh 438daa40aeedba9b103bb35c30c8ca90170417769149bd7c7c5b99aaa2d83612
-core/rules.sh 62ee2841e19fe15fd75a603ae0bee4fce9399b4c8d98fed771a83f08785d7c3e
-core/state.sh d2984b5fcf015ae4d66bc341a2db0e34460ae3b8e223ff42c823e507c65f9571
-core/toolbox.sh 117258f797c0b43999fa237c45edd34e4bb7de945b048b246ec827ccc8297b49
-core/ui.sh 2b770a708acae596cbec9c45e355c95059a026c8af8091edcbba131093ab891b
+core/exec.sh 211ebeb7bd8c06e065d9bd28510843a156479e94193f3aa1ee2acd61b5d8f52b
+core/rules.sh 5ae835c517d09b8b860eb89951425c0b6eaaf008e724f2c3496b7feff352e024
+core/state.sh a8afcc2e470dfe1cd6c7165d57cb1c5a58a905dd5e0f03558702cef68fbc8cd1
+core/toolbox.sh 9d1770a4c7aa83093a63a019afd6a3aa30b0098bf149e49977844c0986a54d6c
+core/ui.sh 1237d8a5e6a1271afb969c36dd4146df8b913adbe54ca9c7d04975b2878604e8
 docs/beginner-guide.md c4c127386e016ac4f4f4e8260642a8e4036a2d2432238b6aa3dd7e98bd7db951
 docs/history/audit-v201.md 3dc2319fa760c1ceb20db3582a2d011b15859df3045033c10a6f62c68e5229ff
 docs/history/handoff.md 38987ea58873f4a5c14682b7832c01b249853b792e189df40b8d24a29979566a
