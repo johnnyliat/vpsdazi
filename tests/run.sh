@@ -355,7 +355,7 @@ out=$(COLUMNS=30 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
 assert_contains "Logo 窄屏纯文本" "$out" "VPSDAZI"
 case "$out" in *$'\033'*) bad "Logo 无色无转义" ;; *) ok "Logo 无色无转义" ;; esac
 for w in 80 60 52 51 40; do
-  over=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo' | python3 -c 'import sys,unicodedata; w=int(sys.argv[1]); print(sum(1 for l in sys.stdin.read().splitlines() if "搭子" not in l and "工具箱" not in l and "─" not in l and sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in l)>w))' "$w")
+  over=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo' | perl -CS -e '$w=$ARGV[0]; $skip=$ARGV[1]//0; $n=0; while(<STDIN>){chomp; next if $skip && (/搭子/||/工具箱/||/─/); $d=0; for $c (split //){ $d += ($c =~ /[\x{1100}-\x{115F}\x{2E80}-\x{A4CF}\x{AC00}-\x{D7A3}\x{F900}-\x{FAFF}\x{FE30}-\x{FE6F}\x{FF00}-\x{FF60}\x{20000}-\x{3FFFD}]/) ? 2 : 1 } $n++ if $d>$w } print $n' "$w" 1)
   if [ "$over" = "0" ]; then ok "Logo ${w}列不溢出"; else bad "Logo ${w}列不溢出（$over 行超宽）"; fi
 done
 out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
@@ -371,7 +371,7 @@ unset VPSDAZI_STATE_DIR
 for w in 80 60 40; do
   out=$(printf '0\n' | COLUMNS=$w NO_COLOR=1 VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" VPSDAZI_STATE_DIR="$(mktemp -d)" "${BIN[@]}")
   home_lines=$(printf '%s\n' "$out" | sed -n '1,/\[0\] 退出/p' | wc -l)
-  over=$(printf '%s\n' "$out" | sed -n '1,/\[0\] 退出/p' | python3 -c 'import sys,unicodedata; w=int(sys.argv[1]); print(sum(1 for l in sys.stdin.read().splitlines() if sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in l)>w))' "$w")
+  over=$(printf '%s\n' "$out" | sed -n '1,/\[0\] 退出/p' | perl -CS -e '$w=$ARGV[0]; $skip=$ARGV[1]//0; $n=0; while(<STDIN>){chomp; next if $skip && (/搭子/||/工具箱/||/─/); $d=0; for $c (split //){ $d += ($c =~ /[\x{1100}-\x{115F}\x{2E80}-\x{A4CF}\x{AC00}-\x{D7A3}\x{F900}-\x{FAFF}\x{FE30}-\x{FE6F}\x{FF00}-\x{FF60}\x{20000}-\x{3FFFD}]/) ? 2 : 1 } $n++ if $d>$w } print $n' "$w")
   if [ "$over" = "0" ]; then ok "首页 ${w}列无超宽"; else bad "首页 ${w}列无超宽（$over 行）"; fi
   if [ "$w" = "80" ]; then
     if [ "$home_lines" -ge 14 ] && [ "$home_lines" -le 20 ]; then ok "首页一屏行数 $home_lines"; else bad "首页一屏行数 $home_lines"; fi
