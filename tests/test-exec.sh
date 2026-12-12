@@ -1327,6 +1327,7 @@ out=$(printf 'y\n1\n' | step_ufw 2>&1); rc=$?
 assert_eq "2" "$rc" "UFW partial 置信度不启用"
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_has_systemd_run() { return 1; }
   printf '2222\ny\n' | step_ssh_port 2>&1
 ); rc=$?
@@ -1351,6 +1352,7 @@ assert_eq "unconfirmed" "$_EXEC_LAST_FAIL_CLASS" "通用执行器失败默认恢
 # 一条龙普通项取消后不逐个问可选：输入 n 后回车默认不继续
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() { set_d_defaults; D_PKG_MISSING=curl; }
   PATH="$IDBIN:$PATH"; export PATH
   printf 'n\n\n' | run_oneclick 2>&1
