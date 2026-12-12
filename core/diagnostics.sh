@@ -28,7 +28,7 @@ diagnose() {
       diag_print "负载 ${D_LOAD:-unknown}，内存可用 ${D_MEM_AVAIL_MB:-unknown} MB，OOM 记录 ${D_OOM_COUNT:-unknown}，磁盘已用 ${D_DISK_USED_PCT:-unknown}%，失败服务 ${D_FAILED_SERVICES:-unknown} 个" \
         "负载高可能是在排队等 CPU，也可能在等磁盘；可用内存低加 OOM 记录，内存不够的可能性才比较大。单看空闲内存或单次负载，不能确定根因" \
         "有 OOM 记录或磁盘超过 85%，建议管；都没有的话先观察一阵，不要一上来乱改参数" \
-        "工具箱第三类看资源占用找大进程；确认瓶颈在哪，再决定加内存兜底还是限制某个服务"
+        "工具箱 11「服务器状态与磁盘」看资源占用找大进程（htop/概览）；确认瓶颈在哪，再决定加内存兜底还是限制某个服务"
       ;;
     disk|硬盘满|磁盘满)
       echo "== 硬盘空间不足 =="
@@ -36,7 +36,7 @@ diagnose() {
       diag_print "磁盘已用 ${D_DISK_USED_PCT:-unknown}%，可用约 ${D_DISK_FREE_GB:-unknown} GB，inode 已用 ${D_INODE_USED_PCT:-unknown}%，journal 日志约 ${D_JOURNAL_MB:-unknown} MB（上限 ${D_JOURNAL_LIMIT:-unknown}）" \
         "磁盘满是空间不够；inode 满是小文件太多，空间还有也写不了。日志只是常见嫌疑之一，数据库、容器、备份也可能占大头，仅凭总占用定不了是谁" \
         "超过 85% 建议管；先查清谁占的，只看不删，确认不是业务数据再处理" \
-        "工具箱第三类用 ncdu 查大目录；分清是日志还是业务数据，再决定清理还是扩容"
+        "工具箱 11「服务器状态与磁盘」用 ncdu 查大目录；分清是日志还是业务数据，再决定清理还是扩容"
       ;;
     panel|面板打不开|3x-ui)
       echo "== 3x-ui 面板打不开 =="
@@ -61,7 +61,7 @@ diagnose() {
       diag_print "本机拥塞控制 ${D_BBR:-unknown}（内核支持 BBR：${D_BBR_AVAILABLE:-unknown}），DNS ${D_DNS:-unknown}；本机检查不做外网测速，没有线路实测数据" \
         "本机参数正常不等于线路好；晚上慢常见于高峰拥塞，也可能是回程绕路或目标站本身慢。没有多时段实测，定不了根因" \
         "持续多时段都慢，才值得考虑换线路或调优；先测再改，单次测试不能代表全天" \
-        "工具箱里先用 tcpquality 仅查线路模式看三网回程，再决定要不要测速或用 tcpfit"
+        "工具箱 13「线路延迟与测速」先用 tcpquality 仅查线路模式看三网回程（或跑 26 网络排查向导），再决定要不要测速或用 tcpfit"
       ;;
     ssh|SSH登不上|登录)
       echo "== SSH 无法登录 =="
@@ -95,7 +95,7 @@ diagnose() {
       diag_print "失败服务 ${D_FAILED_SERVICES:-unknown} 个，待重启标记 ${D_REBOOT_REQUIRED:-unknown}，内存可用 ${D_MEM_AVAIL_MB:-unknown} MB，磁盘已用 ${D_DISK_USED_PCT:-unknown}%" \
         "服务没设自启、配置有错、资源不够、依赖的服务没就绪，都会导致没起来；失败个数只是线索，具体是哪个、为什么，要看该服务日志" \
         "有失败服务先看是哪个、影响什么业务，不要一键全重启，也不要盲目重装" \
-        "工具箱第三类看失败服务，先读该服务日志再决定是改配置、补依赖还是手动启动"
+        "工具箱 11「服务器状态与磁盘」看失败服务，先读该服务日志再决定是改配置、补依赖还是手动启动"
       ;;
     oom|OOM|被杀)
       echo "== 经常 OOM =="
@@ -103,7 +103,7 @@ diagnose() {
       diag_print "内存 ${D_MEM_MB:-unknown} MB，可用 ${D_MEM_AVAIL_MB:-unknown} MB，Swap ${D_SWAP_MB:-unknown} MB（类型 ${D_SWAP_DETAIL:-unknown}），ZRAM ${D_ZRAM:-unknown}，OOM 记录 ${D_OOM_COUNT:-unknown}" \
         "OOM 是内存不够时系统杀进程保命；可能是某个程序本身吃内存，也可能是总量确实不够。加 Swap/ZRAM 只是兜底，不能解决程序本身的问题" \
         "有 OOM 记录建议管；先找大进程，再决定加兜底还是限制资源" \
-        "工具箱第三类看资源占用，第一类（单项入口）看 Swap/ZRAM 说明；一条龙也会按证据评估内存兜底"
+        "工具箱 11「服务器状态与磁盘」看资源占用，17「内存与网络调优」看 Swap/ZRAM 说明；一条龙也会按证据评估内存兜底"
       ;;
     *)
       echo "不认识的症状：$symptom"

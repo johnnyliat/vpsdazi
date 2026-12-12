@@ -2,7 +2,8 @@
 # exec.sh / state.sh 独立测试：全部在临时目录 + PATH 假命令下运行，
 # 绝不修改本机真实系统。用法：bash tests/test-exec.sh（退出码 0=全过）
 # D_* 变量由被测的 exec.sh 消费、函数重定义是测试桩，属 shellcheck 误报
-# shellcheck disable=SC2034,SC2317
+# 子 shell 里改 PATH 是故意的（只影响该用例），SC2030/SC2031 属误报
+# shellcheck disable=SC2034,SC2317,SC2030,SC2031
 set -u
 
 TEST_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -37,7 +38,20 @@ export FAKE_STATE FAKE_LOG
 export VPSDAZI_TEST_MODE=1
 export VPSDAZI_SYSROOT="$WORK/sysroot"
 export VPSDAZI_STATE_DIR="$WORK/state"
-PATH="$FAKEBIN:$PATH"
+# PATH 必须受控：只放假命令目录 + 核心工具白名单，绝不继承宿主机 PATH。
+# CI runner 装有真 ufw（/usr/sbin/ufw）：用例删掉假 ufw 模拟「未安装」时，
+# command -v ufw 会探到宿主机真 ufw，step_ufw 便跳过 apt 安装直接失败（CI #5 实测）。
+# 被探测的服务命令（ufw/docker/sudo/fail2ban-client/systemd-run 等）只能由
+# 假命令提供，删掉假命令即真不存在；白名单只放无状态核心小工具。
+REALBIN="$WORK/realbin"
+mkdir -p "$REALBIN"
+for _cmd in awk basename cat chmod cmp cp cut date df dirname find flock grep \
+            head id ln ls mkdir mktemp mv nproc paste readlink rm script sed \
+            sha256sum sleep sort stat tail touch tr truncate uname wc; do
+  _src=$(command -v "$_cmd" 2>/dev/null) && ln -s "$_src" "$REALBIN/$_cmd"
+done
+unset _cmd _src
+PATH="$FAKEBIN:$REALBIN"
 export PATH
 
 # 假 id：uid 由文件控制，模拟 root / 普通用户
@@ -60,6 +74,18 @@ echo "apt-get $*" >> "$FAKE_LOG"
 [ -f "$FAKE_STATE/fail-apt-get" ] && exit 1
 case "$1" in
   update) [ -f "$FAKE_STATE/fail-apt-update" ] && exit 1 ;;
+  -s)
+    [ -f "$FAKE_STATE/fail-apt-simulate" ] && exit 1
+    if [ -f "$FAKE_STATE/upgrade-list" ]; then
+      while IFS= read -r pkg; do
+        [ -n "$pkg" ] && echo "Inst $pkg [1.0] (1.1 Debian:13/stable [amd64])"
+      done < "$FAKE_STATE/upgrade-list"
+    fi
+    echo "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
+    ;;
+  upgrade)
+    [ -f "$FAKE_STATE/fail-apt-upgrade" ] && exit 1
+    ;;
   install)
     shift
     for a in "$@"; do
@@ -87,8 +113,35 @@ EOF
 make_fake systemctl <<'EOF'
 #!/bin/sh
 echo "systemctl $*" >> "$FAKE_LOG"
+case "$1" in
+  is-active)
+    case "$2" in
+      *.timer)
+        if [ -f "$FAKE_STATE/timer-$2" ]; then echo active; exit 0; fi
+        echo inactive; exit 3 ;;
+      *zram*)
+        if [ -f "$FAKE_STATE/zram-inactive" ]; then echo inactive; exit 3; fi
+        echo active; exit 0 ;;
+    esac
+    ;;
+  cat)
+    case "$2" in
+      *zram*) [ -f "$FAKE_STATE/zram-service-missing" ] && exit 1 ;;
+    esac
+    echo "[Service]"
+    exit 0
+    ;;
+  stop)
+    case "$2" in
+      *.timer) rm -f "$FAKE_STATE/timer-$2"; exit 0 ;;
+    esac
+    ;;
+esac
 [ -f "$FAKE_STATE/fail-systemctl" ] && exit 1
 [ -f "$FAKE_STATE/fail-systemctl-$1" ] && exit 1
+if [ -f "$FAKE_STATE/fail-systemctl-$1-once" ]; then
+  rm -f "$FAKE_STATE/fail-systemctl-$1-once"; exit 1
+fi
 case "$*" in
   *zram*)
     mkdir -p "$VPSDAZI_SYSROOT/proc"
@@ -190,6 +243,22 @@ esac
 exit 0
 EOF
 
+make_fake ss <<'EOF'
+#!/bin/sh
+echo "ss $*" >> "$FAKE_LOG"
+[ -f "$FAKE_STATE/fail-ss" ] && exit 1
+echo "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process"
+portconf="$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
+if [ -f "$portconf" ] && [ ! -f "$FAKE_STATE/ss-missing-new-port" ]; then
+  grep '^Port ' "$portconf" | while read -r _ port; do
+    echo "tcp LISTEN 0 128 0.0.0.0:$port 0.0.0.0:*"
+  done
+else
+  echo "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"
+fi
+exit 0
+EOF
+
 make_fake fail2ban-client <<'EOF'
 #!/bin/sh
 echo "fail2ban-client $*" >> "$FAKE_LOG"
@@ -240,12 +309,41 @@ f="$VPSDAZI_SYSROOT/proc/swaps"
 exit 0
 EOF
 
+make_fake sudo <<'EOF'
+#!/bin/sh
+echo "sudo $*" >> "$FAKE_LOG"
+exit 0
+EOF
+
 make_fake systemd-run <<'EOF'
 #!/bin/sh
 echo "systemd-run $*" >> "$FAKE_LOG"
 [ -f "$FAKE_STATE/fail-systemd-run" ] && exit 1
+for a in "$@"; do
+  case "$a" in
+    --unit=*)
+      unit="${a#--unit=}"
+      [ -f "$FAKE_STATE/fail-timer-verify" ] || touch "$FAKE_STATE/timer-$unit.timer"
+      ;;
+  esac
+done
 exit 0
 EOF
+
+# 宿主机状态快照：测前后关键文件必须不变（隔离真保证的事后核对）
+host_snapshot() {
+  local f
+  for f in /etc/os-release /etc/passwd /etc/ssh/sshd_config \
+           /etc/systemd/journald.conf.d/99-vpsdazi.conf \
+           /etc/ssh/sshd_config.d/00-vpsdazi.conf /swapfile; do
+    if [ -f "$f" ]; then
+      printf '%s %s\n' "$f" "$(sha256sum "$f" | awk '{print $1}')"
+    else
+      printf '%s absent\n' "$f"
+    fi
+  done
+}
+HOST_SNAPSHOT_BEFORE=$(host_snapshot)
 
 # ---------- 载入被测代码 ----------
 # shellcheck source=/dev/null
@@ -270,8 +368,12 @@ set_d_defaults() {
   D_HAS_DOCKER=no; D_HAS_NGINX=no; D_LISTENERS=22; D_PROTECT_MODE=no
   D_JOURNAL_MB=100; D_JOURNAL_LIMIT="unset"; D_LOAD="0.1 0.1 0.1"
   D_PKG_MISSING=none; D_FAIL2BAN=absent; D_DOCKER_PUBLISHED=none
+  D_UNKNOWN_LISTENERS=none; D_FW_RULES=0; D_FW_DEFAULT_IN=deny
+  D_IPV6_GLOBAL=no; D_IPV6_ROUTE=no; D_SWAP_DETAIL=none
   D_CLOUD_INIT=no; D_CLOUD_INIT_RUNNING=no; D_APT_BUSY=no
-  D_CONFIG_SOURCE=unknown
+  D_CONFIG_SOURCE=unknown; D_NAT_STATE=none; D_ROOT_FS=ext4
+  D_FSTAB_SWAP=no; D_PROTECT_REASONS=none; D_LISTENER_DETAIL="tcp 0.0.0.0:22 sshd"
+  D_SSH_SESSION_PORT=unknown; D_SSH_SOCKET=no; D_IPV6_GLOBAL=no; D_IPV6_ROUTE=no
 }
 
 reset_case() {
@@ -287,6 +389,11 @@ reset_case() {
   for f in "$TEMPLATES"/*; do cp "$f" "$FAKEBIN/$(basename "$f")"; chmod +x "$FAKEBIN/$(basename "$f")"; done
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_is_tty() { return 0; }
+  _EXEC_APT_UPDATED=""
+  _EXEC_BATCH_CONFIRMED=""
+  _EXEC_STEP_FAIL_CLASS=""
+  _EXEC_STEP_STATE=""
+  _EXEC_STEP_DETAIL=""
   set_d_defaults
   unset SSH_CONNECTION
 }
@@ -401,6 +508,8 @@ echo 1000 > "$FAKE_STATE/uid"
 out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
 assert_eq "1" "$rc" "preflight 非 root 拒绝"
 assert_contains "$out" "sudo" "preflight 非 root 提示 sudo 重跑"
+assert_contains "$out" "/usr/local" "preflight 非 root 推荐系统级安装到 /usr/local"
+assert_contains "$out" "install.sh | sudo bash" "preflight 非 root 给系统级安装一行命令"
 echo 0 > "$FAKE_STATE/uid"
 D_OS_ID=ubuntu; D_OS_VERSION=24.04
 out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
@@ -650,10 +759,8 @@ D_SSH_PORTS_CONFIDENCE=unknown
 out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
 assert_eq "2" "$rc" "UFW SSH 置信度 unknown 拒绝"
 reset_case
-D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
 out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
-assert_eq "0" "$rc" "UFW 启用成功"
-assert_contains "$out" "Docker" "UFW 有 Docker 时额外警告"
+assert_eq "0" "$rc" "UFW 无 Docker 发布/未知监听时启用成功"
 assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "UFW 状态已启用"
 allow_line=$(grep -n "ufw allow 22/tcp" "$FAKE_LOG" | head -n 1 | cut -d: -f1)
 enable_line=$(grep -n "ufw --force enable" "$FAKE_LOG" | head -n 1 | cut -d: -f1)
@@ -690,7 +797,9 @@ export SSH_CONNECTION="203.0.113.7 51000 198.51.100.2 22"
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 assert_eq "0" "$rc" "Fail2ban 成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 22" "Fail2ban jail 带真实 SSH 端口"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "203.0.113.7" "Fail2ban ignoreip 含当前会话 IP"
+if grep -q "203.0.113.7" "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"; then not_ok "Fail2ban 动态 IP 不写永久白名单"; else ok "Fail2ban 动态 IP 不写永久白名单"; fi
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "ignoreip = 127.0.0.1/8 ::1" "Fail2ban 白名单只含回环"
+assert_contains "$out" "不写进永久白名单" "Fail2ban 说明动态 IP 不白名单"
 assert_file_contains "$FAKE_LOG" "systemctl enable --now fail2ban" "Fail2ban 已启用服务"
 reset_case
 touch "$FAKE_STATE/fail-fail2ban-status"
@@ -718,11 +827,6 @@ out=$(
     set_d_defaults
     D_PKG_MISSING=curl
   }
-  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
-  plan_generate() {
-    echo "suggest|基础工具|缺 curl"
-    echo "ok|时区|已合适"
-  }
   PATH="$IDBIN:$PATH"
   export PATH
   # 普通项回车 / 公钥回车跳过 / 关密码 n / 改端口回车不改 / UFW y / Fail2ban y
@@ -730,7 +834,14 @@ out=$(
 ); rc=$?
 assert_eq "0" "$rc" "一条龙全流程成功"
 assert_contains "$out" "测试模式" "一条龙打印测试模式横幅"
-assert_contains "$out" "[建议] 基础工具" "一条龙打印方案"
+assert_contains "$out" "第 1 步 检查" "一条龙打印五步摘要-检查"
+assert_contains "$out" "第 5 步 验收" "一条龙打印五步摘要-验收"
+assert_contains "$out" "【将执行】" "一条龙打印将执行清单"
+assert_contains "$out" "【保持现状】" "一条龙打印保持清单"
+assert_contains "$out" "【暂不处理" "一条龙打印暂不处理清单"
+assert_contains "$out" "内存兜底" "一条龙计划含内存兜底（保持现状）"
+assert_contains "$out" "APT 动作 3/3" "一条龙含已有包升级动作"
+assert_contains "$out" "没有可升级" "一条龙升级预览为无可升级时不确认不升级"
 assert_contains "$out" "交接单" "一条龙输出交接单"
 assert_contains "$out" "备份都在" "交接单说明备份位置"
 assert_exists "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "一条龙执行了 journal"
@@ -747,7 +858,446 @@ _exec_is_tty() { [ -t 0 ]; }
 out=$(run_oneclick </dev/null 2>&1); rc=$?
 assert_eq "1" "$rc" "一条龙非 tty 拒绝执行"
 assert_absent "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "一条龙非 tty 不写系统文件"
+# shellcheck disable=SC2329 # 测试桩恢复：覆盖 core 的 _exec_is_tty 供后续用例间接调用，静态分析看不到调用点
 _exec_is_tty() { return 0; }
+
+
+# ---------- v1.1：APT 三动作 / 计划驱动 / 失败三分类 / UFW 拦截 / sudo 提示 ----------
+
+# APT 升级：预览数量清单、确认后升级、不 dist-upgrade、待重启提示
+reset_case
+printf 'openssl\ncurl\n' > "$FAKE_STATE/upgrade-list"
+out=$(printf 'y\n' | step_apt_upgrade 2>&1); rc=$?
+assert_eq "0" "$rc" "APT 升级确认后成功"
+assert_contains "$out" "2 个已有软件包可以升级" "APT 升级预览数量"
+assert_contains "$out" "openssl" "APT 升级预览清单摘要"
+assert_file_contains "$FAKE_LOG" "apt-get -s upgrade" "APT 升级先模拟预览"
+assert_file_contains "$FAKE_LOG" "apt-get upgrade -y" "APT 升级用 apt-get upgrade"
+if grep -q "dist-upgrade\|full-upgrade" "$FAKE_LOG"; then not_ok "APT 升级不用 dist-upgrade"; else ok "APT 升级不用 dist-upgrade"; fi
+assert_contains "$out" "没有检测到「待重启」" "APT 升级后提示待重启状态（无）"
+reset_case
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+mkdir -p "$VPSDAZI_SYSROOT/var/run"
+touch "$VPSDAZI_SYSROOT/var/run/reboot-required"
+out=$(printf 'y\n' | step_apt_upgrade 2>&1); rc=$?
+assert_contains "$out" "待重启" "APT 升级后提示待重启（有标记）"
+assert_contains "$out" "不会自动重启" "APT 升级不自动重启"
+reset_case
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+out=$(printf '\n' | step_apt_upgrade 2>&1); rc=$?
+assert_eq "2" "$rc" "APT 升级回车取消"
+if grep -q "apt-get upgrade -y" "$FAKE_LOG"; then not_ok "APT 升级取消不执行"; else ok "APT 升级取消不执行"; fi
+reset_case
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+D_PROTECT_MODE=yes
+out=$(printf '\n' | step_apt_upgrade 2>&1); rc=$?
+assert_eq "2" "$rc" "APT 保护模式升级单独确认回车取消"
+assert_contains "$out" "保护模式" "APT 保护模式升级说明影响服务"
+assert_contains "$out" "影响业务" "APT 保护模式升级说明业务影响"
+reset_case
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+touch "$FAKE_STATE/fail-apt-upgrade"
+out=$(step_apt_upgrade <<<"y" 2>&1); rc=$?
+# 上面在子 shell 里跑，分类变量拿不回来；同条件直跑一次验分类
+_EXEC_APT_UPDATED="yes"
+step_apt_upgrade <<<"y" >/dev/null 2>&1
+assert_eq "1" "$rc" "APT 升级失败该步失败"
+assert_contains "$out" "部分修改保留" "APT 升级失败文案为部分保留"
+assert_contains "$_EXEC_STEP_FAIL_CLASS" "partial" "APT 升级失败分类 partial"
+case "$out" in *"已回滚"*) not_ok "APT 升级失败不称回滚" ;; *) ok "APT 升级失败不称回滚" ;; esac
+reset_case
+D_PKG_MISSING="curl"
+touch "$FAKE_STATE/fail-apt-install-curl"
+out=$(step_apt_base 2>&1); rc=$?
+assert_eq "1" "$rc" "APT 补包失败该步失败"
+assert_contains "$out" "部分修改保留" "APT 补包失败文案为部分保留"
+assert_contains "$out" "动作 1/3" "APT 补包先做索引更新动作"
+assert_contains "$out" "动作 2/3" "APT 补包是独立动作 2"
+
+# plan_actions 状态映射
+reset_case
+D_PKG_MISSING="curl"; D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "apply|apt-base" "计划：缺包补装为 apply"
+assert_contains "$plan_out" "apply|apt-upgrade" "计划：新机已有包升级随整体确认为 apply（Docker 在场不影响 APT 判断）"
+assert_contains "$plan_out" "blocked|ufw" "计划：Docker 已发布时 UFW 为 blocked"
+assert_contains "$plan_out" "keep|swap" "计划：内存大无 OOM 时 Swap 为 keep"
+reset_case
+D_PKG_MISSING="unknown"; D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "unknown|apt-base" "计划：缺包无法确认为 unknown"
+assert_contains "$plan_out" "blocked|ufw" "计划：SSH 入口未确认时 UFW 为 blocked"
+assert_contains "$plan_out" "blocked|ssh-port" "计划：SSH 入口未确认时改端口为 blocked"
+reset_case
+D_UNKNOWN_LISTENERS="9000"
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "blocked|ufw" "计划：未知监听时 UFW 为 blocked"
+reset_case
+D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="unknown"
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "blocked|ufw" "计划：Docker 在场（发布不明）UFW 只预览 blocked"
+reset_case
+D_NAT_STATE=unknown
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "unknown|ufw" "计划：NAT 不明时 UFW 为 unknown 只预览"
+reset_case
+D_FW="ufw-active"; D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "apply|ufw" "计划：UFW 已启用只补放行为 apply（不接管）"
+
+# UFW 拦截执行层（不只计划层）
+reset_case
+D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
+out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
+assert_eq "2" "$rc" "UFW Docker 已发布时拦截不执行"
+assert_contains "$out" "暂不处理（已拦截）" "UFW 拦截说明原因"
+assert_contains "$out" "先逐个确认" "UFW 拦截给确认业务端口指引"
+if grep -q "ufw --force enable" "$FAKE_LOG"; then not_ok "UFW 拦截时不启用"; else ok "UFW 拦截时不启用"; fi
+assert_eq "0" "$(cat "$FAKE_STATE/ufw-active")" "UFW 拦截后仍未启用"
+reset_case
+D_UNKNOWN_LISTENERS="9000"
+out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
+assert_eq "2" "$rc" "UFW 未知监听时拦截不执行"
+if grep -q "ufw --force enable" "$FAKE_LOG"; then not_ok "UFW 未知监听拦截时不启用"; else ok "UFW 未知监听拦截时不启用"; fi
+reset_case
+echo 1 > "$FAKE_STATE/ufw-active"
+D_FW="ufw-active"; D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
+out=$(printf '\n' | step_ufw 2>&1); rc=$?
+assert_eq "0" "$rc" "UFW 已启用有 Docker 发布仍只补 SSH 放行"
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW" "UFW 已启用补放行成功"
+reset_case
+touch "$FAKE_STATE/fail-ufw-enable"
+out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
+assert_contains "$out" "部分修改保留" "UFW 启用失败关闭验证后为部分保留（规则保留）"
+step_ufw <<<"y" >/dev/null 2>&1
+assert_contains "$_EXEC_STEP_FAIL_CLASS" "partial" "UFW 启用失败分类 partial"
+
+# 失败三分类文案与结果记录
+reset_case
+_EXEC_RESULTS=(); _EXEC_ANY_FAIL=0
+out=$(_exec_run_step "基础工具" step_apt_base apt-base 2>&1)
+# 上面 D_PKG_MISSING=none 成功；再测失败分类记录
+D_PKG_MISSING="curl"; touch "$FAKE_STATE/fail-apt-install-curl"; _EXEC_APT_UPDATED=""
+_EXEC_RESULTS=(); _EXEC_ANY_FAIL=0
+_exec_run_step "基础工具" step_apt_base apt-base >/dev/null 2>&1
+assert_contains "${_EXEC_RESULTS[0]}" "部分修改保留" "结果记录：APT 失败写部分保留"
+case "${_EXEC_RESULTS[0]}" in *"已回滚"*) not_ok "结果记录不假称回滚" ;; *) ok "结果记录不假称回滚" ;; esac
+reset_case
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d"
+echo "old" > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf"
+touch "$FAKE_STATE/fail-systemctl-restart-once"
+_EXEC_RESULTS=(); _EXEC_ANY_FAIL=0
+_exec_run_step "系统日志上限" step_journal journal >/dev/null 2>&1
+assert_contains "${_EXEC_RESULTS[0]}" "已恢复并验证" "结果记录：配置类失败还原验证后写已恢复并验证"
+
+# 计划展示与实际执行一致：stub 计划表，只跑 apply/optional
+reset_case
+seed_pubkey
+out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  plan_actions() {
+    echo "apply|journal|系统日志上限|测试 apply"
+    echo "keep|bbr|BBR|测试 keep"
+    echo "blocked|ufw|UFW 防火墙|测试 blocked"
+    echo "unknown|swap|内存兜底|测试 unknown"
+    echo "optional|apt-upgrade|已有软件包升级|测试 optional"
+  }
+  PATH="$IDBIN:$PATH"; export PATH
+  printf '\n\n' | run_oneclick 2>&1
+); rc=$?
+assert_contains "$out" "【将执行】" "计划一致性：展示将执行"
+assert_exists "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "计划一致性：apply 项真的执行"
+assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "计划一致性：keep 项不执行"
+assert_eq "0" "$(cat "$FAKE_STATE/ufw-active")" "计划一致性：blocked 项不执行"
+assert_contains "$out" "已拦截，暂不处理（测试 blocked）" "计划一致性：blocked 说明原因"
+assert_contains "$out" "测试 unknown" "计划一致性：unknown 说明原因"
+assert_contains "$out" "保持现状" "计划一致性：keep 记录保持现状"
+
+# sudo 完整路径提示（家目录安装）
+reset_case
+mkdir -p "$WORK/fakehome/.local/lib/vpsdazi/current/bin"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/fakehome/.local/lib/vpsdazi/current/bin/vpsdazi"
+chmod +x "$WORK/fakehome/.local/lib/vpsdazi/current/bin/vpsdazi"
+out=$(HOME="$WORK/fakehome" VPSDAZI_HOME="$WORK/fakehome/.local/lib/vpsdazi/current" _exec_sudo_hint 2>&1)
+assert_contains "$out" "sudo $WORK/fakehome/.local/lib/vpsdazi/current/bin/vpsdazi check" "sudo 提示给完整路径可复制命令"
+assert_contains "$out" "普通用户自己就能改" "sudo 提示警告家目录代码风险"
+assert_contains "$out" "install.sh | sudo bash" "sudo 提示推荐系统级安装一行命令"
+case "$out" in *"sudo vpsdazi check"*) not_ok "sudo 提示不只给裸 sudo vpsdazi" ;; *) ok "sudo 提示不只给裸 sudo vpsdazi" ;; esac
+
+# ---------- v1.1 第二轮：写入守卫 / 七态 / SSH 事务 / baseline ----------
+
+reset_case
+out=$(_exec_write_file "/etc/vpsdazi-test-guard-probe" "test" 644 "x" 2>&1); rc=$?
+assert_eq "1" "$rc" "写入守卫拦截 SYSROOT 外路径"
+assert_contains "$out" "测试模式拦截" "写入守卫说明拦截"
+if [ -e /etc/vpsdazi-test-guard-probe ]; then
+  rm -f /etc/vpsdazi-test-guard-probe
+  not_ok "写入守卫后宿主机无探针文件"
+else
+  ok "写入守卫后宿主机无探针文件"
+fi
+out=$(_exec_restore_file "/etc/passwd" "none" "test" 2>&1); rc=$?
+assert_eq "1" "$rc" "写入守卫拦截 SYSROOT 外还原/删除"
+assert_exists "/etc/passwd" "宿主机 /etc/passwd 未被删"
+
+assert_contains "$(_exec_state_label success_verified)" "已完成并验证" "七态 success_verified 文案"
+assert_contains "$(_exec_state_label already_ok)" "已符合" "七态 already_ok 文案"
+assert_contains "$(_exec_state_label blocked)" "已拦截" "七态 blocked 文案"
+assert_contains "$(_exec_state_label failed_partial)" "部分修改保留" "七态 failed_partial 文案"
+assert_contains "$(_exec_state_label unknown)" "未确认" "七态 unknown 文案"
+reset_case
+_EXEC_RESULTS=(); _EXEC_RESULT_STATES=(); _EXEC_RESULT_KEYS=(); _EXEC_RESULT_PLANNED=(); _EXEC_RESULT_DETAILS=()
+_exec_record_result "示例" "blocked" "ufw" "blocked" "Docker 已发布"
+assert_eq "blocked" "${_EXEC_RESULT_STATES[0]}" "七态记录保存状态"
+assert_contains "${_EXEC_RESULTS[0]}" "已拦截" "七态记录文案由状态生成"
+
+reset_case
+seed_pubkey
+out=$(printf 'y\nverified\nverified\n' | step_ssh_password_off 2>&1); rc=$?
+assert_eq "0" "$rc" "关密码+协助取消安全网成功"
+assert_contains "$out" "安全网已启动并验证存在" "SSH timer 注册后验证存在"
+assert_contains "$out" "自动恢复已取消并验证" "SSH 验证后程序协助取消恢复"
+assert_file_contains "$FAKE_LOG" "systemctl stop vpsdazi-ssh-restore-" "协助取消真的停 timer"
+assert_file_contains "$FAKE_LOG" "timed-restore-fired" "超时恢复命令含执行后核验写 history"
+reset_case
+seed_pubkey
+touch "$FAKE_STATE/fail-timer-verify"
+out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
+assert_contains "$out" "验证不存在" "SSH timer 验证失败明说无安全网"
+assert_contains "$out" "手动恢复命令" "SSH timer 验证失败给手动恢复"
+reset_case
+D_FW=ufw-active; D_SSH_SOCKET=yes
+out=$(printf '2222\ny\n\n' | step_ssh_port 2>&1); rc=$?
+assert_eq "0" "$rc" "改端口保留安全网成功"
+assert_file_contains "$FAKE_LOG" "ufw delete allow 2222/tcp" "超时恢复范围含防火墙撤销"
+assert_file_contains "$FAKE_LOG" "try-restart ssh.socket" "超时恢复范围含 socket 激活状态"
+
+reset_case
+out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  plan_actions() {
+    echo "apply|ssh-password-off|关闭 SSH 密码登录|测试"
+    echo "apply|fail2ban|Fail2ban|测试"
+  }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  step_ssh_password_off() { _EXEC_STEP_FAIL_CLASS="unconfirmed"; echo "模拟恢复未确认"; return 1; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  step_fail2ban() { echo "FAIL2BAN-SHOULD-NOT-RUN"; return 0; }
+  PATH="$IDBIN:$PATH"; export PATH
+  run_oneclick </dev/null 2>&1
+); rc=$?
+assert_eq "1" "$rc" "危险步未确认一条龙返回失败"
+case "$out" in *"FAIL2BAN-SHOULD-NOT-RUN"*) not_ok "恢复未确认暂停后续危险项" ;; *) ok "恢复未确认暂停后续危险项" ;; esac
+assert_contains "$out" "不能确认初始化全部完成" "无法判断不标全部完成"
+assert_contains "$out" "下一步推荐" "交接单有下一步推荐"
+assert_contains "$out" "未确认" "结果含 unknown 七态文案"
+
+reset_case
+out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  plan_actions() { echo "keep|bbr|BBR|测试"; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  baseline_save() { return 1; }
+  PATH="$IDBIN:$PATH"; export PATH
+  run_oneclick </dev/null 2>&1
+); rc=$?
+assert_contains "$out" "基线保存失败" "baseline 失败明说"
+case "$out" in *"基线已保存"*) not_ok "baseline 失败不报已保存" ;; *) ok "baseline 失败不报已保存" ;; esac
+assert_contains "$out" "结论：初始化全部完成" "全 keep 时可标全部完成"
+
+assert_eq "complete" "$(_exec_result_disposition bbr blocked blocked)" "没开 BBR（不适用）不判失败"
+assert_eq "complete" "$(_exec_result_disposition swap blocked blocked)" "没装 ZRAM（容器不适用）不判失败"
+assert_eq "complete" "$(_exec_result_disposition ssh-port skipped optional)" "没改 SSH 端口（可选）不判失败"
+assert_eq "complete" "$(_exec_result_disposition swap already_ok keep)" "内存够没 Swap（已合适）算完成"
+assert_eq "needs_user" "$(_exec_result_disposition ufw blocked blocked)" "UFW 被拦截是需要你处理"
+assert_eq "cannot_judge" "$(_exec_result_disposition timezone unknown unknown)" "证据不足是无法判断"
+assert_eq "needs_user" "$(_exec_result_disposition journal failed_partial apply)" "失败部分保留是需要你处理"
+reset_case
+D_TIMEZONE=Etc/UTC
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "不是安全必需" "时区偏好不伪装安全必需"
+
+
+# ---------- v1.1 第五份：一条龙专项 ----------
+# 1) UFW 保护模式更严：Docker 在场/未知业务/自定义规则/NAT/额外监听
+#    计划+执行双拦截，只预览展示将保留端口，不一句确认启用默认拒绝
+for _case in docker protect custom nat extra rules; do
+  reset_case
+  case "$_case" in
+    docker) D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED=none ;;
+    protect) D_PROTECT_MODE=yes; D_PROTECT_REASONS=non-system-service ;;
+    custom) D_FW=nftables; D_FW_RULES=5 ;;
+    nat) D_NAT_STATE=present ;;
+    extra) D_LISTENERS="22,8080" ;;
+    rules) D_FW_RULES=3 ;;
+  esac
+  plan_out=$(plan_actions)
+  assert_contains "$plan_out" "blocked|ufw" "UFW 保护计划拦截：$_case"
+  assert_contains "$plan_out" "预览将保留：SSH 22" "UFW 计划预览展示将保留端口：$_case"
+  out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
+  assert_eq "2" "$rc" "UFW 保护执行拦截：$_case"
+  assert_contains "$out" "只预览不自动接管" "UFW 执行只预览：$_case"
+  assert_contains "$out" "将保留 SSH 端口 22" "UFW 执行预览保留端口：$_case"
+  if grep -q "ufw --force enable" "$FAKE_LOG"; then not_ok "UFW 保护不启用默认拒绝：$_case"; else ok "UFW 保护不启用默认拒绝：$_case"; fi
+done
+reset_case
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "apply|ufw" "UFW 干净新机仍可启用"
+assert_contains "$plan_out" "预览将保留" "UFW 干净新机计划也展示保留端口"
+
+# 2) SSH 六项成功标准：全过才 success_verified，缺一 unknown
+reset_case
+seed_pubkey
+step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\nverified\nverified'; rc=$?
+assert_eq "0" "$rc" "SSH 六项全过执行成功"
+assert_eq "success_verified" "$_EXEC_STEP_STATE" "SSH 六项全过标 success_verified"
+assert_contains "$(cat "$WORK/ssh-out")" "实际监听已验证" "SSH 实际监听验证"
+assert_contains "$(cat "$WORK/ssh-out")" "六项验证全过" "SSH 六项全过文案"
+reset_case
+seed_pubkey
+step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\nverified'; rc=$?
+assert_eq "0" "$rc" "SSH 保留安全网改动生效"
+assert_eq "unknown" "$_EXEC_STEP_STATE" "SSH 缺第二连接/取消不标 success_verified"
+assert_contains "$_EXEC_STEP_DETAIL" "第二条独立连接验证" "SSH 缺项写清第二连接"
+reset_case
+seed_pubkey
+touch "$FAKE_STATE/fail-ss"
+step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\nverified\nverified'; rc=$?
+assert_eq "unknown" "$_EXEC_STEP_STATE" "SSH 实际监听读不到标 unknown"
+assert_contains "$_EXEC_STEP_DETAIL" "实际监听" "SSH 缺项写清实际监听"
+reset_case
+touch "$FAKE_STATE/ss-missing-new-port"
+out=$(printf '2222\ny\n' | step_ssh_port 2>&1); rc=$?
+assert_eq "1" "$rc" "SSH 新端口实际没监听回滚失败"
+assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "SSH 监听缺失回滚删配置"
+reset_case
+step_ssh_pubkey >"$WORK/ssh-out" 2>&1 <<< "$VALID_KEY
+verified"; rc=$?
+assert_eq "success_verified" "$_EXEC_STEP_STATE" "公钥第二终端验证后标 success_verified"
+reset_case
+step_ssh_pubkey >"$WORK/ssh-out" 2>&1 <<< "$VALID_KEY"; rc=$?
+assert_eq "unknown" "$_EXEC_STEP_STATE" "公钥未第二终端验证标 unknown"
+
+# 3) BBR 默认直接开（拍板覆盖）：apply 不单独提示，不承诺跨境，
+#    内核不支持/容器不适用不判失败
+reset_case
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "apply|bbr" "BBR 默认直接开为 apply"
+assert_contains "$plan_out" "不承诺改善跨境" "BBR 不承诺跨境改善"
+assert_contains "$plan_out" "不用单独确认" "BBR 不单独提示"
+reset_case
+D_BBR_AVAILABLE=no
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "blocked|bbr" "BBR 内核不支持 blocked"
+assert_eq "complete" "$(_exec_result_disposition bbr blocked blocked)" "BBR 不支持不判失败"
+reset_case
+D_VIRT=lxc
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "blocked|bbr" "BBR 容器 blocked 不适用"
+
+# APT 升级拍板：新机整体确认直接全升级，已有业务单独确认
+reset_case
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+_EXEC_BATCH_CONFIRMED="yes"; _EXEC_APT_UPDATED="yes"
+out=$(step_apt_upgrade </dev/null 2>&1); rc=$?
+assert_eq "0" "$rc" "APT 新机整体确认后直接全升级不单独问"
+assert_contains "$out" "直接全部升级" "APT 新机全升级说明"
+reset_case
+D_PROTECT_MODE=yes
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "optional|apt-upgrade" "APT 已有业务升级单独确认 optional"
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+_EXEC_BATCH_CONFIRMED="yes"; _EXEC_APT_UPDATED="yes"
+out=$(printf '\n' | step_apt_upgrade 2>&1); rc=$?
+assert_eq "2" "$rc" "APT 已有业务整体确认后仍单独确认可取消"
+
+# 4) Swap 文件系统/磁盘/fstab/ZRAM 服务验证
+reset_case
+D_MEM_MB=8192; D_OOM_COUNT=1; D_ROOT_FS=btrfs
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "blocked|swap" "Swap btrfs 计划拦截 swapfile"
+out=$(step_swap 2>&1); rc=$?
+assert_eq "2" "$rc" "Swap btrfs 不自动建 swapfile"
+assert_contains "$out" "btrfs" "Swap btrfs 说明限制"
+assert_absent "$VPSDAZI_SYSROOT/swapfile" "Swap btrfs 没建文件"
+reset_case
+D_MEM_MB=8192; D_OOM_COUNT=1; D_ROOT_FS=unknown
+out=$(step_swap 2>&1); rc=$?
+assert_eq "2" "$rc" "Swap 文件系统不明不建 swapfile"
+reset_case
+D_MEM_MB=8192; D_OOM_COUNT=1; D_DISK_FREE_GB=unknown
+out=$(step_swap 2>&1); rc=$?
+assert_eq "2" "$rc" "Swap 磁盘余量不明不建 swapfile"
+reset_case
+D_MEM_MB=1024
+touch "$FAKE_STATE/zram-service-missing"
+mkdir -p "$VPSDAZI_SYSROOT/etc"
+printf '/dev/sda1 / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
+out=$(step_swap 2>&1); rc=$?
+assert_eq "0" "$rc" "ZRAM 服务不存在退回 swapfile 成功"
+assert_contains "$out" "ZRAM 服务不存在" "ZRAM 验服务存在"
+assert_contains "$out" "fstab 持久化已验证" "Swap fstab 持久化验证"
+assert_contains "$out" "重启后请跑 swapon --show" "Swap 重启验证说明"
+assert_contains "$out" "磁盘余量检查" "Swap 磁盘余量检查说明"
+
+# 5) Fail2ban 与认证联动
+reset_case
+D_SSH_PASSWORD=unknown
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "unknown|fail2ban" "Fail2ban 认证不明计划 unknown 先查"
+out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
+assert_eq "2" "$rc" "Fail2ban 认证不明执行不装"
+assert_absent "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "Fail2ban 认证不明不写 jail"
+reset_case
+D_SSH_PASSWORD=no
+plan_out=$(plan_actions)
+assert_contains "$plan_out" "optional|fail2ban" "Fail2ban 密码已关可选"
+reset_case
+D_FAIL2BAN=active
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+printf 'custom-existing-jail\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+step_fail2ban >"$WORK/f2b-out" 2>&1 <<< "y"; rc=$?
+assert_eq "0" "$rc" "Fail2ban 已有运行保持成功"
+assert_eq "already_ok" "$_EXEC_STEP_STATE" "Fail2ban 已有标 already_ok"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "custom-existing-jail" "Fail2ban 已有不覆盖配置"
+
+# 6) 验收交接表十项逐项状态
+reset_case
+printf 'openssl\ncurl\n' > "$FAKE_STATE/upgrade-list"
+history_append "test" "do" "handover" || true
+out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  detect_collect() { set_d_defaults; D_REBOOT_REQUIRED=yes; D_FAILED_SERVICES=1; }
+  _EXEC_RESULTS=(); _EXEC_RESULT_STATES=(); _EXEC_RESULT_KEYS=(); _EXEC_RESULT_PLANNED=(); _EXEC_RESULT_DETAILS=()
+  _exec_oneclick_finish 2>&1
+)
+for _n in "1. APT 待升级/待重启" "2. 时间同步" "3. 日志有效配置" "4. 内存" "5. 网络冲突" "6. SSH" "7. 防火墙" "8. 失败服务" "9. 磁盘" "10. 记录可读"; do
+  assert_contains "$out" "$_n" "交接表含 $_n"
+done
+assert_contains "$out" "待升级 2 个" "交接表 APT 待升级数"
+assert_contains "$out" "[需你处理]" "交接表有需你处理状态"
+assert_contains "$out" "[已确认]" "交接表有已确认状态"
+
+# 7) 不加清单 grep 自查：核心三文件无这些默认行为
+for _pat in 'tcpfit' 'warp-cli' 'xanmod' 'liquorix' 'ufw allow 80' 'ufw allow 443' \
+            'journalctl --vacuum' 'apt-get clean' 'apt-get autoclean' \
+            'install -y docker' 'portainer' '1panel' 'sysbench' 'stress-ng' \
+            'RANDOM' 'shuf'; do
+  if grep -qi "$_pat" "$REPO_DIR/core/exec.sh" "$REPO_DIR/core/rules.sh" "$REPO_DIR/core/detect.sh"; then
+    not_ok "不加清单自查无默认行为：$_pat"
+  else
+    ok "不加清单自查无默认行为：$_pat"
+  fi
+done
+assert_eq "2" "$(grep -c '^net\.' "$REPO_DIR/core/exec.sh")" "sysctl 只写 BBR 两项，不套参数表"
+
+assert_eq "$HOST_SNAPSHOT_BEFORE" "$(host_snapshot)" "测前后宿主机关键文件不变"
 
 # ---------- 汇总 ----------
 echo ""

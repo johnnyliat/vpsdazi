@@ -3,7 +3,7 @@
 # 术语首次出现用白话解释；拿不准的写「无法确认」，不猜。
 # 本文件只负责展示：真正执行由 bin 调用 exec/toolbox，执行前另行确认。
 
-CATALOG_FILE="${VPSDAZI_HOME:-.}/catalog/tools.tsv"
+CATALOG_FILE="${CATALOG_FILE:-${VPSDAZI_HOME:-.}/catalog/tools.tsv}"
 
 ui_version() {
   echo "${VPSDAZI_VERSION:-1.0.0}"
@@ -42,41 +42,134 @@ ui_zh_ssh_confidence() {
 UI_AWK_STATUS='function status_zh(s,t){ if(s=="enabled") return (t=="internal" ? "内置可执行" : "可执行"); if(s=="reviewed") return "已审核固定版本可执行"; if(s=="disabled") return "高风险隔离，不提供执行"; return "计划接入，尚未开放执行" }
 function status_short(s,t){ if(s=="enabled") return (t=="internal" ? "内置可执行" : "可执行"); if(s=="reviewed") return "已审核可执行"; if(s=="disabled") return "高风险隔离"; return "计划接入" }'
 
+# 首页状态分类计数：把 plan_generate 的 suggest/ok/later 再分清性质，
+# 不把建议和偏好装成故障。输出：可完善 需确认 已符合 问题 建议 偏好 无法确认
+# - 问题：已有证据的实际异常（磁盘/inode 高、服务失败、OOM、时间未同步）
+# - 偏好：时区、BBR 这类方便/性能项，不做不算没配好、更不是故障
+# - 建议：其余 suggest（补工具、日志限额、内存兜底、认证/防火墙加固等）
+# - 无法确认：later 里明说证据不足的项；later 其余是暂不处理/可选，
+#   一并计入「需确认」，不等于故障。
+ui_home_plan_counts() {
+  printf '%s\n' "$1" | awk -F'|' '
+    $1=="suggest" {
+      suggest++
+      if ($2=="时区" || $2=="网络拥塞控制") pref++
+      else if ($2=="磁盘空间" || $2=="inode" || $2=="失败服务" || $3 ~ /OOM 记录|时间未同步/) problem++
+      else advice++
+    }
+    $1=="ok" { ok++ }
+    $1=="later" { later++; if ($3 ~ /无法确认/) unknown++ }
+    END { printf "%d %d %d %d %d %d %d", suggest, later, ok, problem, advice, pref, unknown }'
+}
+
+# 智能一行推荐：依据状态目录记录（history/managed）、基线（baseline.txt）、
+# 最近一次一条龙结束记录和保护模式判断；判断不了明说无法确认，不猜。
+# $1=可完善项数（plan 拿不到时传空）。只读，不建目录、不写记录。
+ui_home_recommendation() {
+  local n_suggest="${1:-}" dir="" has_baseline=0 has_records=0 finish=""
+  local needs="" cannot=""
+  if command -v state_dir >/dev/null 2>&1; then
+    dir=$(state_dir 2>/dev/null) || dir=""
+  fi
+  if [ -z "$dir" ]; then
+    echo "推荐下一步：无法确认搭子的历史记录（状态目录不可用），先选 1 看体检和方案预览，确认后再决定。"
+    return 0
+  fi
+  [ -s "$dir/baseline.txt" ] && has_baseline=1
+  if [ -s "$dir/history.log" ] || [ -s "$dir/managed.tsv" ]; then
+    has_records=1
+  fi
+  if [ -s "$dir/history.log" ]; then
+    finish=$(grep '|oneclick|finish|' "$dir/history.log" 2>/dev/null | tail -n1) || finish=""
+  fi
+  if [ -n "$finish" ]; then
+    needs=$(printf '%s' "$finish" | sed -n 's/.*需要你处理 \([0-9][0-9]*\) 项.*/\1/p')
+    cannot=$(printf '%s' "$finish" | sed -n 's/.*无法判断 \([0-9][0-9]*\) 项.*/\1/p')
+  fi
+  # 上次没全部完成：有改动记录却没有结束记录，或结束记录里还有待处理/无法判断
+  if [ "$has_records" -eq 1 ] && { [ -z "$finish" ] || [ "${needs:-0}" -gt 0 ] 2>/dev/null || [ "${cannot:-0}" -gt 0 ] 2>/dev/null; }; then
+    if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
+      echo "推荐下一步：上次初始化还没全部完成，且检测到已有业务（保护模式）——先选 1 看方案预览核对现状，再继续，已合适的项不重复做。"
+    else
+      echo "推荐下一步：上次初始化还没全部完成，选 1 继续（已合适的项不重复做，危险项仍逐个确认）。"
+    fi
+    return 0
+  fi
+  # 已完成：有基线且结束记录无待处理；只有基线也按已完成说清依据
+  if [ "$has_baseline" -eq 1 ]; then
+    if [ -n "$n_suggest" ] && [ "$n_suggest" -gt 0 ] 2>/dev/null; then
+      echo "推荐下一步：初始化已完成（有基线记录），现在有 ${n_suggest} 项可完善——选 1 查和基线比有什么变化，或选 2 用工具箱。"
+    else
+      echo "推荐下一步：初始化已完成（有基线记录）——选 1 查和基线比有什么变化，或选 2 用工具箱（查 IP / 测三网 / 跑分 / 3x-ui / 备份）。"
+    fi
+    return 0
+  fi
+  # 已有业务且没跑完过：先检查，不当新机直接配
+  if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
+    echo "推荐下一步：检测到已有业务，先选 1 只看体检和方案预览、核对已有业务再决定（保护模式下危险项不自动接管）；机器有症状选 3 排查。"
+    return 0
+  fi
+  if [ "$has_records" -eq 0 ]; then
+    echo "推荐下一步：没找到搭子的初始化记录，第一次用选 1 新机初始化（一条龙）——先体检看方案，你确认后才执行（这不代表机器没被别人配置过）。"
+    return 0
+  fi
+  echo "推荐下一步：无法确认初始化完成到哪一步（记录不完整），先选 1 看体检和方案预览，确认后再决定。"
+}
+
 ui_home() {
   detect_collect
-  local mem_gb="未知" plan counts n_suggest n_ok n_later summary=""
+  local mem_gb="未知" plan="" counts="" n_suggest="" n_later=0 n_ok=0
+  local n_problem=0 n_advice=0 n_pref=0 n_unknown=0
   if [ "${D_MEM_MB:-unknown}" != "unknown" ]; then
     mem_gb=$(awk -v m="$D_MEM_MB" 'BEGIN{printf "%.1f GB", m/1024}')
   fi
   if command -v plan_generate >/dev/null 2>&1; then
     plan=$(plan_generate 2>/dev/null)
     if [ -n "$plan" ]; then
-      counts=$(printf '%s\n' "$plan" | awk -F'|' '{c[$1]++} END{printf "%d %d %d", c["suggest"], c["ok"], c["later"]}')
-      read -r n_suggest n_ok n_later <<<"$counts"
-      summary=" ｜ 初始化：建议进一步处理 ${n_suggest} 项 · 已符合要求 ${n_ok} 项 · 需要检查 ${n_later} 项"
+      counts=$(ui_home_plan_counts "$plan")
+      read -r n_suggest n_later n_ok n_problem n_advice n_pref n_unknown <<<"$counts"
     fi
   fi
+  # 顺序：名称版本 → 机器简况 → 状态一行 → 重要提醒 → 推荐 → 四入口 → 帮助退出
+  # 不用颜色传信息（NO_COLOR / 窄终端下同样可读，靠文字本身区分）。
   echo "VPS 搭子 · vpsdazi $(ui_version)"
-  echo "给 Debian / Ubuntu 用户的新机配置与日常维护向导"
-  echo "本机：${D_OS_PRETTY:-未知系统} ｜ ${D_CPU:-未知} 核 CPU ｜ ${mem_gb} 内存 ｜ 系统盘已用 ${D_DISK_USED_PCT:-未知}%${summary}"
-  if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-    echo "注意：检测到已有业务，进入保护模式，先看清再动，不当空机器处理。"
+  echo "本机：${D_OS_PRETTY:-未知系统} ｜ ${D_CPU:-未知} 核 CPU ｜ ${mem_gb} 内存 ｜ 系统盘已用 ${D_DISK_USED_PCT:-未知}%"
+  if [ -n "$n_suggest" ]; then
+    echo "状态：${n_suggest} 项可完善（问题 ${n_problem} · 建议 ${n_advice} · 偏好 ${n_pref}）· ${n_later} 项需确认（其中无法确认 ${n_unknown} 项，其余暂不处理/可选，不等于故障）· ${n_ok} 项已符合"
+  else
+    echo "状态：无法确认（方案生成不可用，先选 1 体检看清，不猜机器好坏）"
   fi
+  if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
+    echo "重要提醒：检测到已有业务，进入保护模式，不当空机器处理。"
+    echo "  保护模式下：普通项仍须你整体确认才做；已有软件包升级先预览、单独危险确认；"
+    echo "  SSH/防火墙等危险项逐个确认、默认不做；Docker 已发布端口、未知监听或 SSH"
+    echo "  入口未确认时，防火墙不自动接管（只预览说明，先逐个确认业务端口）。"
+  fi
+  if [ "${D_CLOUD_INIT_RUNNING:-no}" = "yes" ]; then
+    echo "重要提醒：cloud-init 还在运行，等它完成再执行写入，避免互相覆盖。"
+  fi
+  if [ "${D_APT_BUSY:-no}" = "yes" ]; then
+    echo "重要提醒：软件包管理器正被占用，等占用结束再装包，不要强行删锁文件。"
+  fi
+  if [ "${D_REBOOT_REQUIRED:-no}" = "yes" ]; then
+    echo "重要提醒：系统提示待重启（多为内核/基础库更新后）；搭子不自动重启，选业务低峰自己重启。"
+  fi
+  ui_home_recommendation "$n_suggest"
   echo ""
-  echo "  1 新机一条龙 — 体检后按本机方案配置，危险操作单独确认"
-  echo "  2 精选工具箱 — 按用途找工具，先看说明卡再决定用不用"
-  echo "  3 按症状排查 — 机器慢、硬盘满、面板打不开时按顺序查"
-  echo "  4 变更与恢复 — 看改过什么、备份在哪、怎么恢复"
+  echo "  1 新机初始化（一条龙）— 体检、看本机方案，确认后配基础与安全，最后验收交接"
+  echo "  2 常用VPS工具箱 — 查 IP、测三网、跑分、管 3x-ui、做备份，先看说明卡再用"
+  echo "  3 VPS故障排查 — 机器慢、硬盘满、面板打不开、SSH 登不上，按症状只读排查"
+  echo "  4 操作记录与恢复 — 看改过什么、备份在哪，选备份恢复、导出脱敏报告"
   echo "  h 详细说明    0 退出"
   echo ""
-  echo "输入数字选择。进入菜单不会修改系统；真正执行前会先给方案并请你确认。"
+  echo "输入数字选择。进入菜单不会修改系统；真正执行前会先给方案并请你确认。日常打开敲 vpsdazi，更新敲 vpsdazi update。"
 }
 
 # 输入 h 时由 bin 调用的详细说明
 ui_home_detail() {
   echo "== 详细说明（vpsdazi $(ui_version) 正式版）=="
   echo ""
-  echo "  1 新机一条龙"
+  echo "  1 新机初始化（一条龙）"
   echo "    做什么：先体检这台机器，给出本机方案，你确认后按顺序执行："
   echo "            更新基础包、时区与时间同步、日志限额、Swap/ZRAM 内存兜底、"
   echo "            BBR、SSH 公钥与加固、UFW 防火墙、Fail2ban，最后验收并给交接单。"
@@ -86,19 +179,20 @@ ui_home_detail() {
   echo "    适合：刚买 VPS 的新手，或想把旧机器状态理清的人。"
   echo "    说明：Debian 12/13 可正式执行；Ubuntu 先体检、看方案、用工具箱，"
   echo "            一条龙写入待真机实测后再开放；其他系统只读体检。"
-  echo "  2 精选工具箱"
+  echo "  2 常用VPS工具箱"
   echo "    做什么：按用途找工具，每个工具一张说明卡：好处、坏处和代价、适合谁、"
   echo "            会不会改系统/联网/上传/耗流量、结果不能说明什么。"
-  echo "    好处：不用到处复制来路不明的脚本；可执行的工具锁定审核版本并校验。"
+  echo "    好处：不用到处复制来路不明的脚本；可执行的工具锁定审核版本并校验（NodeQuality 例外：入口脚本锁定，但二次下载动态依赖未完整审核，运行前单独确认）。"
+  echo "    任务向导：工具箱 25 新机验收、26 网络排查、27 3x-ui 安装后检查，逐步确认、可跳过。"
   echo "    代价：标「计划接入」的现在只能看说明，不能通过搭子执行，收录不等于已审核。"
-  echo "    适合：想查 IP、测三网线路、管 3x-ui、做备份的人。"
-  echo "  3 按症状排查"
+  echo "    适合：想查 IP、测三网线路、跑分、管 3x-ui、做备份的人。"
+  echo "  3 VPS故障排查"
   echo "    做什么：机器慢、硬盘满、面板打不开、SSH 登不上等，按顺序查线索。"
   echo "    好处：先分清线索和可能原因，再决定动不动，不乱改参数。"
   echo "    代价：只读检查，不改系统；线索不等于根因，证据不足会明说无法确认。"
   echo "    适合：不知道问题出在哪的人。"
-  echo "  4 变更与恢复"
-  echo "    做什么：看搭子改过什么、备份放在哪、怎么恢复，含程序本身的回滚办法。"
+  echo "  4 操作记录与恢复"
+  echo "    做什么：中文数字菜单看上次初始化结果、历史记录、备份列表、配置变化，数字选备份恢复（先预览、危险确认、先备份现状、恢复后验证），还能导出脱敏报告。"
   echo "    好处：改错有退路，备份位置和恢复步骤都写在明处。"
   echo "    代价：只读展示；真正恢复前还会再确认，不会直接覆盖在线配置。"
   echo "    适合：改过配置想确认或退回的人。"
@@ -179,7 +273,7 @@ ui_plan_preview() {
 # 体检 + 方案预览（保留函数名；本身不执行，bin 负责问是否执行）
 ui_check() {
   detect_collect
-  echo "== 新机一条龙 · 体检和本机方案（预览，不执行）=="
+  echo "== 新机初始化（一条龙）· 体检和本机方案（预览，不执行）=="
   echo "先看清这台机器和方案，再决定要不要执行；预览不会改系统、不会装软件。"
   echo ""
   ui_status
@@ -187,127 +281,469 @@ ui_check() {
   ui_plan_preview
 }
 
-# 工具说明卡：字段必须齐全，缺字段测试会失败。
-# 新 schema 共 18 列：$15 type、$16 execution_status、$17 risk、$18 reviewed。
+# ---------- 工具箱：九大用途分类（01-09）+ 高风险（10） ----------
+# catalog 第 2 列 category 只存分类编号 01-10，不再有两段式旧格式。
+# 界面只显示中文分类名，不显示分类编号；菜单编号（常用 1-5、分类 11-19、
+# 候选 20、高风险 21、搜索 22、收藏 23、最近 24、任务向导 25-27）由 bin 负责。
+
+# 分类编号归一化：1 -> 01，01 -> 01，10 -> 10；非法返回空
+ui_category_norm() {
+  case "${1:-}" in
+    1|01) echo "01" ;; 2|02) echo "02" ;; 3|03) echo "03" ;;
+    4|04) echo "04" ;; 5|05) echo "05" ;; 6|06) echo "06" ;;
+    7|07) echo "07" ;; 8|08) echo "08" ;; 9|09) echo "09" ;;
+    10) echo "10" ;;
+    *) echo "" ;;
+  esac
+}
+
+ui_category_name() {
+  local meta
+  meta=$(awk -F'\t' -v c="$(ui_category_norm "${1:-}")" '$1=="#category" && $2==c{print $3; exit}' "$CATALOG_FILE" 2>/dev/null)
+  if [ -n "$meta" ]; then echo "$meta"; return 0; fi
+  case "$(ui_category_norm "${1:-}")" in
+    01) echo "服务器状态与磁盘" ;;
+    02) echo "IP 信息与解锁" ;;
+    03) echo "线路延迟与测速" ;;
+    04) echo "整机跑分与测评" ;;
+    05) echo "SSH 与安全防护" ;;
+    06) echo "面板与应用管理" ;;
+    07) echo "内存与网络调优" ;;
+    08) echo "域名 DNS 与证书" ;;
+    09) echo "备份恢复与迁移" ;;
+    10) echo "高风险专区" ;;
+    *) echo "未分类" ;;
+  esac
+}
+
+# 类别展示顺序 display_order 来自 catalog 的 #category 元数据行，
+# 不依赖 TSV 工具行序，也不靠 UI case 硬编码；无元数据时按编号顺序。
+ui_category_order() {
+  local meta
+  meta=$(awk -F'\t' -v c="$(ui_category_norm "${1:-}")" '$1=="#category" && $2==c{print $4; exit}' "$CATALOG_FILE" 2>/dev/null)
+  case "$meta" in ''|*[!0-9]*) ui_category_norm "${1:-}" | sed 's/^0//' ;; *) echo "$meta" ;; esac
+}
+
+# 按 display_order 输出分类编号（01-09，$1=all 时含 10 高风险）
+ui_categories_sorted() {
+  local cats="01 02 03 04 05 06 07 08 09" c
+  [ "${1:-}" = "all" ] && cats="$cats 10"
+  for c in $cats; do
+    printf '%s\t%s\n' "$(ui_category_order "$c")" "$c"
+  done | sort -n -k1,1 -k2,2 | cut -f2
+}
+
+# 工具在本类的人工审核 priority（第 19 列，越小越靠前）；无数据输出 999
+ui_tool_priority() {
+  local v
+  v=$(awk -F'\t' -v id="$1" '!/^#/ && $1==id{print $19; exit}' "$CATALOG_FILE")
+  case "$v" in ''|*[!0-9]*) echo 999 ;; *) echo "$v" ;; esac
+}
+
+# 是否本类首选（可执行工具中 priority 最小；同类重叠只推一个首选）
+ui_tool_is_top() {
+  local id="$1" cat pri min
+  cat=$(awk -F'\t' -v id="$id" '!/^#/ && $1==id{print $2; exit}' "$CATALOG_FILE")
+  pri=$(ui_tool_priority "$id")
+  min=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && ($16=="enabled" || $16=="reviewed"){p=($19==""?999:$19); if(min=="" || p<min) min=p} END{print (min==""?999:min)}' "$CATALOG_FILE")
+  [ "$pri" -eq "$min" ]
+}
+
+# 每类一句话说明：什么时候来这里找
+ui_category_intro() {
+  case "$(ui_category_norm "${1:-}")" in
+    01) echo "机器卡、硬盘满、服务没起来、端口占没占，先来这里看本机状态。" ;;
+    02) echo "新买 VPS 先查出口 IP 信誉和流媒体地区判断。" ;;
+    03) echo "晚上慢、怀疑绕路或丢包，看三网回程、延迟和带宽。" ;;
+    04) echo "新机验收和横向比性能，跑分耗时耗流量，结果只作参考。" ;;
+    05) echo "公钥登录、防火墙暴露、限制反复试密码，保护管理入口。" ;;
+    06) echo "3x-ui 面板和容器、反代、监控等应用的安装与管理。" ;;
+    07) echo "内存不够加兜底，BBR 和进阶 TCP 调优，有明确瓶颈再动。" ;;
+    08) echo "域名有没有指向本机、证书到没到期、IP 变了自动更新解析。" ;;
+    09) echo "改错能退回、重要数据异地留一份、搬文件搬站。" ;;
+    10) echo "重装系统、换内核这类可能清空机器或开不了机的操作，单独隔离，只看说明不执行。" ;;
+    *) echo "" ;;
+  esac
+}
+
+# 旧函数名保留为别名，避免其他调用方断裂；语义已是九分类
+ui_group_name() { ui_category_name "$1"; }
+ui_group_intro() { ui_category_intro "$1"; }
+
+# 查工具的执行状态 / 中文名；找不到输出空
+ui_tool_status() {
+  awk -F'\t' -v id="$1" '!/^#/ && $1==id{print $16; exit}' "$CATALOG_FILE"
+}
+ui_tool_name() {
+  awk -F'\t' -v id="$1" '!/^#/ && $1==id{print $3; exit}' "$CATALOG_FILE"
+}
+
+# 工具说明卡（短版，默认）：名称、一句话用途、适合场景、主要风险成本、
+# 执行状态、开始提示。详细字段见 ui_tool_card_detail。
+# 18 列：$15 type、$16 execution_status、$17 risk、$18 reviewed。
 ui_tool_card() {
-  local id="$1" line
-  line=$(awk -F'\t' -v id="$id" '$1==id{print; exit}' "$CATALOG_FILE")
+  local id="$1" line cat top_label=""
+  line=$(awk -F'\t' -v id="$id" '!/^#/ && $1==id{print; exit}' "$CATALOG_FILE")
   if [ -z "$line" ]; then echo "没找到工具：$id"; return 2; fi
-  echo "$line" | awk -F'\t' -v id="$id" "$UI_AWK_STATUS"'{
-    print "== " $3 " =="
-    split($2,a,":"); gname=(a[1]=="1"?"第一类 开机调优（单项入口）":a[1]=="2"?"第二类 网络搭建（只收 3x-ui 线）":"第三类 VPS 更好用")
+  cat=$(printf '%s' "$line" | cut -f2)
+  if ui_tool_is_top "$id"; then top_label="（本类首选推荐）"; fi
+  printf '%s\n' "$line" | awk -F'\t' -v id="$id" -v catname="$(ui_category_name "$cat")" -v top="$top_label" "$UI_AWK_STATUS"'{
+    print "== " $3 "（" id "）" top " =="
+    print "分类：" catname
+    print "干什么：" $7
+    print "何时用：" $12
+    print "影响：" $11 "；成本：" $6 "（风险：" ($17==""?"未标注":$17) "）"
+    if (id=="nodequality") {
+      print "执行状态：可执行（入口脚本锁定，但二次下载动态依赖未完整审核）"
+    } else {
+      print "执行状态：" status_zh($16,$15)
+    }
+    if ($16=="enabled" || $16=="reviewed") {
+      print "开始提示：选 1 开始（执行前还会说明影响并请你确认）；命令行 vpsdazi run " id
+    } else if ($16=="disabled") {
+      print "开始提示：高风险隔离，不提供执行入口；这张卡只帮你判断，不要照着乱跑。"
+    } else {
+      print "开始提示：计划接入，尚未开放执行，现在只能看说明。收录不等于已审核，不要把说明当成安全保证。"
+    }
+  }'
+}
+
+# 工具说明卡（详细版）：全部字段
+ui_tool_card_detail() {
+  local id="$1" line cat
+  line=$(awk -F'\t' -v id="$id" '!/^#/ && $1==id{print; exit}' "$CATALOG_FILE")
+  if [ -z "$line" ]; then echo "没找到工具：$id"; return 2; fi
+  cat=$(printf '%s' "$line" | cut -f2)
+  printf '%s\n' "$line" | awk -F'\t' -v id="$id" -v catname="$(ui_category_name "$cat")" "$UI_AWK_STATUS"'{
     type_zh=($15=="internal"?"内置":$15=="external"?"第三方":"未标注")
     risk=($17==""?"未标注":$17)
     reviewed=($18==""||$18=="unknown"||$18=="none"?"未审核":$18)
-    print "分类：" gname " · 子类 " a[2] "　来源类型：" type_zh
-    print "执行状态：" status_zh($16,$15) "（风险：" risk "；审核日期：" reviewed "）"
+    print "== " $3 "（" id "）· 详细说明 =="
+    print "分类：" catname "　来源类型：" type_zh
+    if (id=="nodequality") {
+      print "执行状态：可执行（入口脚本锁定，但二次下载动态依赖未完整审核；风险：" risk "；入口审核日期：" reviewed "）"
+    } else {
+      print "执行状态：" status_zh($16,$15) "（风险：" risk "；审核日期：" reviewed "）"
+    }
     print "做什么：" $7
     print "有什么好处：" $10
     print "坏处和代价：" $11 "；成本：" $6
     print "适合：" $12
     print "不适合：" $13
     print "影响：" $14
-    print "结果不能说明什么：" $8
-    print "来源：" $4
+    print "局限（结果不能说明什么）：" $8
+    print "上游：" $4
+    print "推荐排序：本类 priority " ($19==""?"资料不足":$19) "；依据：" ($20==""?"资料不足":$20)
+    print "stars 查询日：" ($21==""?"资料不足":$21) "（无可靠查询日不编造 stars 数）"
+    print "社区口碑查询日：" ($22==""?"资料不足":$22) "（无可靠数据标资料不足，不编造评分引用）"
     if ($16=="enabled" || $16=="reviewed") {
-      print "运行：vpsdazi run " id "（执行前还会说明影响并请你确认；第三方脚本锁定审核版本并校验）"
+      if (id=="nodequality") {
+        print "运行：vpsdazi run " id "（运行前单独危险确认；入口脚本锁定并校验，但二次下载动态依赖未完整审核）"
+      } else if ($15=="external") {
+        print "运行：vpsdazi run " id "（执行前还会说明影响并请你确认；第三方脚本锁定审核版本并校验）"
+      } else {
+        print "运行：vpsdazi run " id "（执行前做能力检查并说明影响，确认后才执行）"
+      }
     } else if ($16=="disabled") {
-      print "这个工具高风险隔离，搭子不提供执行入口；说明卡只用来帮你判断，不要照着乱跑。"
+      print "这个工具高风险隔离，不提供执行入口；说明卡只用来帮你判断，不要照着乱跑。"
     } else {
       print "这个工具计划接入，尚未开放执行：现在只能看说明卡。收录不等于已审核，不要把说明当成安全保证。"
     }
   }'
-}
-
-# 三大类名称：第一类是单项入口（与首页一条龙分开说清），第二类只收 3x-ui 线
-ui_group_name() {
-  case "$1" in
-    1) echo "第一类 开机调优（单项入口）" ;;
-    2) echo "第二类 网络搭建（只收 3x-ui 这一条线）" ;;
-    3) echo "第三类 VPS 更好用" ;;
-  esac
-}
-ui_group_intro() {
-  case "$1" in
-    1) echo "做什么：更新、时区、日志、SSH、防火墙、内存和 BBR 的单项工具，一次只处理一件事。好处：只想调一项时不用跑整套。代价：可执行的单项运行后会改对应配置，执行前会确认。适合：已配好大半、只补一项的人。和首页 1 的区别：首页 1 是一条龙，按顺序把整套做完；这里是单项入口，不会自动连着做下一项。" ;;
-    2) echo "做什么：以 3x-ui 为主，含安装、状态、安全、备份、恢复、更新，和直接配套的域名证书、IP 信誉、三网回程验收。好处：搭建和验收一条线看清。代价：面板是管理入口必须保护，检测要联网。适合：用 3x-ui 的人。其他网络工具不在这一类，去第三类找。" ;;
-    3) echo "做什么：状态、测评测速、Docker、备份、监控和高风险专区。好处：日常把 VPS 用好。代价：测评测速耗流量，高风险项可能丢数据。适合：日常维护和排查的人。" ;;
-  esac
-}
-ui_toolbox_group() {
-  local g="$1"
-  echo "== $(ui_group_name "$g") =="
-  ui_group_intro "$g"
-  echo ""
-  awk -F'\t' -v g="$g" "$UI_AWK_STATUS"'!/^#/{ split($2,a,":"); if(a[1]!=g) next
-    if (a[2]!=prev) { print "-- 子类 " a[2] " --"; prev=a[2] }
-    print "  " $1 "　" $3 "　[" status_short($16,$15) "] " $7 }' "$CATALOG_FILE"
-}
-
-# 我的常用五工具：执行状态以目录实际记录为准，不写死宣传
-ui_favorite_five() {
-  local id label info name status
-  for id in xui ipquality tcpquality nodequality tcpfit; do
-    case "$id" in
-      xui) label="3x-ui 管理" ;;
-      ipquality) label="IP 信誉" ;;
-      tcpquality) label="三网回程" ;;
-      nodequality) label="综合测评" ;;
-      tcpfit) label="进阶调优" ;;
-      *) label="$id" ;;
+  # 权限/二次下载/上传/流量：优先用 toolbox 能力检查表，拿不到明说无法确认
+  if declare -F tool_cap_table >/dev/null 2>&1; then
+    local cap root_req traffic
+    cap=$(tool_cap_table "$id")
+    root_req=$(printf '%s' "$cap" | cut -d'|' -f1)
+    traffic=$(printf '%s' "$cap" | cut -d'|' -f5)
+    case "$root_req" in
+      yes) echo "权限：需要 root" ;;
+      install) echo "权限：运行不需要 root，缺包安装时需要 root" ;;
+      center) echo "权限：只读状态不需要 root，安装/服务管理需要 root" ;;
+      no) echo "权限：不需要 root" ;;
+      *) echo "权限：无法确认" ;;
     esac
-    info=$(awk -F'\t' -v id="$id" "$UI_AWK_STATUS"'$1==id{print $3 "\t" status_zh($16,$15); exit}' "$CATALOG_FILE")
-    if [ -n "$info" ]; then
-      name=$(printf '%s' "$info" | cut -f1)
-      status=$(printf '%s' "$info" | cut -f2)
-      echo "  $id　$name — $status"
+    echo "流量风险：$traffic"
+  else
+    echo "权限：无法确认"
+    echo "流量风险：无法确认"
+  fi
+  case "$id" in
+    nodequality) echo "二次下载：有，动态依赖未完整审核（入口脚本锁定，但二次下载动态依赖未完整审核）"
+                 echo "上传：测试结果会上传生成在线报告" ;;
+    tcpquality) echo "二次下载：有，core/rootfs 已钉到同一锁定 commit"
+                echo "上传：默认不上传报告（--no-rank-upload）" ;;
+    ipquality) echo "二次下载：无（入口脚本锁定校验）"
+               echo "上传：本机 IP 发给外部数据源查询；隐私模式不生成在线报告链接" ;;
+    xui) echo "二次下载：安装器下载发布包并校验"
+         echo "上传：不上传报告；面板数据只存本机" ;;
+    tcpfit) echo "二次下载：自装时会回拉锁定版本并校验版本一致"
+            echo "上传：已关闭匿名计数请求" ;;
+    *) echo "二次下载：内置工具无第三方二次下载（缺包时从发行版仓库安装）"
+       echo "上传：不上传报告（联网查询类工具以影响栏为准）" ;;
+  esac
+}
+
+# 某分类下菜单可选的工具 ID（每行一个，顺序与展示一致）：
+# 01-09 只给可执行（enabled/reviewed），计划接入不混排；
+# 10 只给高风险隔离（disabled），只能看卡。
+ui_category_tool_ids() {
+  local cat
+  cat=$(ui_category_norm "$1")
+  [ -n "$cat" ] || return 2
+  if [ "$cat" = "10" ]; then
+    awk -F'\t' -v c="$cat" '!/^#/ && $2==c && $16=="disabled"{printf "%d\t%s\n", ($19==""?999:$19), $1}' "$CATALOG_FILE" \
+      | sort -n -k1,1 -k2,2 | cut -f2
+  else
+    awk -F'\t' -v c="$cat" '!/^#/ && $2==c && ($16=="enabled" || $16=="reviewed"){printf "%d\t%s\n", ($19==""?999:$19), $1}' "$CATALOG_FILE" \
+      | sort -n -k1,1 -k2,2 | cut -f2
+  fi
+}
+
+# 候选库工具 ID：reference=计划接入，disabled=高风险隔离，all=两者（计划接入在前）
+ui_candidate_ids() {
+  # 按类别 display_order、再按类内 priority 排序，不依赖 TSV 行序
+  local mode="${1:-all}" order_map="" c
+  for c in $(ui_categories_sorted all); do
+    order_map="${order_map}${c}=$(ui_category_order "$c"),"
+  done
+  awk -F'\t' -v mode="$mode" -v om="$order_map" '
+    BEGIN { n=split(om, parts, ","); for (i=1;i<=n;i++) { split(parts[i], kv, "="); ord[kv[1]]=kv[2] } }
+    !/^#/ {
+      if (mode=="reference" && $16!="reference") next
+      if (mode=="disabled" && $16!="disabled") next
+      if (mode=="all" && $16!="reference" && $16!="disabled") next
+      grp=($16=="disabled" ? 2 : 1)
+      printf "%d\t%d\t%d\t%s\n", grp, (ord[$2]==""?99:ord[$2]), ($19==""?999:$19), $1
+    }' "$CATALOG_FILE" | sort -n -k1,1 -k2,2 -k3,3 -k4,4 | cut -f4
+}
+
+# 按 ID 列表编号展示：中文名在前，英文 ID 附后，带执行状态。
+# $1..$n = 工具 ID；编号从 1 开始，与 bin 的数字选择一一对应。
+ui_tool_id_rows() {
+  local n="${UI_ROWS_OFFSET:-0}" id name status
+  for id in "$@"; do
+    n=$((n + 1))
+    name=$(ui_tool_name "$id")
+    status=$(awk -F'\t' -v id="$id" "$UI_AWK_STATUS"'!/^#/ && $1==id{print status_short($16,$15); exit}' "$CATALOG_FILE")
+    if [ -n "$name" ]; then
+      if ui_tool_is_top "$id"; then
+        printf '  %d %s（%s）[%s]（首选推荐）\n' "$n" "$name" "$id" "${status:-无法确认}"
+      else
+        printf '  %d %s（%s）[%s]\n' "$n" "$name" "$id" "${status:-无法确认}"
+      fi
     else
-      echo "  $id　$label — 目录里没找到，无法确认"
+      printf '  %d %s [目录里没找到，无法确认]\n' "$n" "$id"
     fi
   done
 }
 
+# 分类页：只列可执行工具（高风险类列隔离工具），数字选择由 bin 处理
+ui_toolbox_group() {
+  local cat ids n_ref
+  cat=$(ui_category_norm "$1")
+  if [ -z "$cat" ]; then echo "没这个分类：$1（用 1-9 或 10 高风险）"; return 2; fi
+  echo "== $(ui_category_name "$cat") =="
+  ui_category_intro "$cat"
+  echo ""
+  ids=$(ui_category_tool_ids "$cat")
+  if [ -n "$ids" ]; then
+    local first rest
+    first=$(printf '%s\n' "$ids" | head -n1)
+    rest=$(printf '%s\n' "$ids" | tail -n +2)
+    echo "首选推荐（同类只推一个，先适用安全再排名）："
+    # shellcheck disable=SC2086  # ID 无空格，按词拆分安全
+    ui_tool_id_rows $first
+    if [ -n "$rest" ]; then
+      echo "更多选择："
+      # shellcheck disable=SC2086
+      UI_ROWS_OFFSET=1 ui_tool_id_rows $rest
+    fi
+  else
+    echo "  （这一类暂时没有可直接执行的工具）"
+  fi
+  if [ "$cat" = "10" ]; then
+    echo ""
+    echo "以上都是高风险隔离工具：只能看说明卡，搭子不提供执行入口。"
+  else
+    n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && $16=="reference"{n++} END{print n+0}' "$CATALOG_FILE")
+    if [ "$n_ref" -gt 0 ]; then
+      echo ""
+      echo "这一类另有 ${n_ref} 个计划接入工具（尚未开放执行），在候选库里看说明：菜单选 20，或 vpsdazi toolbox candidates。"
+    fi
+  fi
+}
+
+# 候选库：计划接入（未开放）与高风险隔离（不执行）单独列，不与可执行工具混排。
+# $1 = reference / disabled / all（默认 all）
+ui_toolbox_candidates() {
+  local mode="${1:-all}" ids
+  case "$mode" in
+    reference)
+      echo "== 候选库（计划接入，尚未开放执行）=="
+      echo "这些工具已收录说明但还没审核锁定，只能看说明卡，不能通过搭子执行。收录不等于已审核。"
+      ;;
+    disabled)
+      echo "== 高风险专区（隔离，不提供执行）=="
+      echo "这些操作可能清空机器或开不了机，搭子不提供执行入口，只能看说明卡帮你判断。"
+      ;;
+    *)
+      echo "== 候选库与高风险专区 =="
+      echo "计划接入的尚未开放执行，高风险的隔离不执行；都只能看说明卡。收录不等于已审核。"
+      ;;
+  esac
+  echo ""
+  ids=$(ui_candidate_ids "$mode")
+  if [ -n "$ids" ]; then
+    # shellcheck disable=SC2086  # ID 无空格，按词拆分安全
+    ui_tool_id_rows $ids
+  else
+    echo "  （暂无）"
+  fi
+}
+
+# 我的常用五工具：固定顺序 1 3x-ui / 2 IPQuality / 3 TcpQuality / 4 NodeQuality / 5 tcpfit，
+# 不被 stars 或 priority 调位；编号与工具箱菜单一致，状态以目录实际记录为准
+ui_favorite_five() {
+  local n=0 id info name status
+  for id in xui ipquality tcpquality nodequality tcpfit; do
+    n=$((n + 1))
+    info=$(awk -F'\t' -v id="$id" "$UI_AWK_STATUS"'!/^#/ && $1==id{print $3 "\t" status_zh($16,$15); exit}' "$CATALOG_FILE")
+    if [ -n "$info" ]; then
+      name=$(printf '%s' "$info" | cut -f1)
+      status=$(printf '%s' "$info" | cut -f2)
+      if [ "$id" = "nodequality" ]; then
+        echo "  $n $name（$id）— 可执行（入口脚本锁定，但二次下载动态依赖未完整审核）"
+      else
+        echo "  $n $name（$id）— $status"
+      fi
+    else
+      echo "  $n $id — 目录里没找到，无法确认"
+    fi
+  done
+}
+
+# 收藏 / 最近使用的工具 ID（过滤掉目录里已不存在的，去重保序）
+ui_saved_tool_ids() {
+  local raw="" id
+  case "${1:-}" in
+    fav)    if command -v state_favorites >/dev/null 2>&1; then raw=$(state_favorites); fi ;;
+    recent) if command -v state_recent >/dev/null 2>&1; then raw=$(state_recent); fi ;;
+  esac
+  [ -n "$raw" ] || return 0
+  printf '%s\n' "$raw" | while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    if awk -F'\t' -v id="$id" '!/^#/ && $1==id{f=1} END{exit !f}' "$CATALOG_FILE"; then
+      echo "$id"
+    fi
+  done | awk '!seen[$0]++'
+}
+
+# 收藏 / 最近使用编号列表（bin 数字选择与 CLI 共用）
+ui_toolbox_saved() {
+  local kind="$1" ids
+  ids=$(ui_saved_tool_ids "$kind")
+  if [ "$kind" = "fav" ]; then
+    echo "== 我的收藏 =="
+    if [ -z "$ids" ]; then
+      echo "暂无收藏。收藏办法：vpsdazi toolbox fav <工具ID>，例如 vpsdazi toolbox fav tcpquality。"
+      return 0
+    fi
+  else
+    echo "== 最近使用 =="
+    if [ -z "$ids" ]; then
+      echo "暂无记录。用过的工具会出现在这里。"
+      return 0
+    fi
+  fi
+  # shellcheck disable=SC2086  # ID 无空格，按词拆分安全
+  ui_tool_id_rows $ids
+}
+
+# 工具箱总览（CLI vpsdazi toolbox）：编号与交互菜单同一套，一屏看清
 ui_toolbox_list() {
-  echo "== 精选工具箱 =="
-  echo "三大类：1 开机调优（单项入口），2 网络搭建（只收 3x-ui 线），3 VPS 更好用。"
-  echo "收录可以多，一个问题优先推荐一个工具。可执行的工具运行前会确认；标「计划接入」的只能看说明，收录不等于已审核。"
+  local cat menu_no n_exec n_ref n_cand n_high fav recent
+  echo "== 常用VPS工具箱 =="
+  echo "按用途找工具，先看说明卡再决定用不用。可执行的运行前会确认；计划接入的只能看说明，收录不等于已审核。"
   echo ""
-  echo "-- 我的常用（五工具）--"
+  echo "-- 我的常用 --"
   ui_favorite_five
-  echo "  运行可执行工具：vpsdazi run <工具ID>，例如 vpsdazi run tcpquality"
-  local fav="" recent=""
-  if command -v state_favorites >/dev/null 2>&1; then fav=$(state_favorites); fi
-  if command -v state_recent >/dev/null 2>&1; then recent=$(state_recent); fi
-  if [ -n "$fav" ]; then echo "我的收藏：$(echo "$fav" | paste -sd' ' -)"; else echo "我的收藏：暂无，用 vpsdazi toolbox fav <工具ID> 收藏"; fi
-  if [ -n "$recent" ]; then echo "最近使用：$(echo "$recent" | paste -sd' ' -)"; else echo "最近使用：暂无记录"; fi
   echo ""
-  echo "-- 我想做什么（新手按需求找）--"
-  echo "  查 IP 质量→ipquality　查三网线路→tcpquality　给 VPS 跑分→nodequality"
-  echo "  检查机器状态→第三类　管理面板和服务→xui　检查安全与端口→vpsdazi ports"
-  echo "  搜索工具名或问题：vpsdazi toolbox search 回程（也支持 硬盘满、IP风险、面板、备份）"
-  echo "  查看全部分类与工具：下面三大类；老手直接敲 vpsdazi toolbox <工具ID> 快速直达。"
+  echo "-- 按用途找 --"
+  for cat in $(ui_categories_sorted); do
+    menu_no=$((10 + 10#$cat))
+    n_exec=$(ui_category_tool_ids "$cat" | grep -c . || true)
+    n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && $16=="reference"{n++} END{print n+0}' "$CATALOG_FILE")
+    if [ "$n_ref" -gt 0 ]; then
+      echo "  $menu_no $(ui_category_name "$cat")（可执行 ${n_exec} 个，计划接入 ${n_ref} 个）"
+    else
+      echo "  $menu_no $(ui_category_name "$cat")（可执行 ${n_exec} 个）"
+    fi
+    if [ "${COLUMNS:-80}" -ge 60 ] 2>/dev/null; then
+      echo "     $(ui_category_intro "$cat")"
+    fi
+  done
+  n_cand=$(ui_candidate_ids reference | grep -c . || true)
+  n_high=$(ui_candidate_ids disabled | grep -c . || true)
   echo ""
-  local g
-  for g in 1 2 3; do ui_toolbox_group "$g"; echo ""; done
-  echo "看某一类：vpsdazi toolbox 1（或 2、3）"
-  echo "看说明卡：vpsdazi toolbox <工具ID>，例如 vpsdazi toolbox tcpquality"
-  echo "运行工具：vpsdazi run <工具ID>（仅限标可执行的工具，执行前会确认）"
-  echo "搜索：vpsdazi toolbox search 三网"
+  echo "  20 候选库（计划接入 ${n_cand} 个，尚未开放执行，只看说明）"
+  echo "  21 高风险专区（${n_high} 个，隔离不执行，只看说明）"
+  echo "  22 搜索工具（例如搜：三网、硬盘满、IP风险、面板、备份）"
+  fav=$(ui_saved_tool_ids fav)
+  recent=$(ui_saved_tool_ids recent)
+  if [ -n "$fav" ]; then
+    echo "  23 我的收藏（$(printf '%s\n' "$fav" | grep -c .) 个）"
+  else
+    echo "  23 我的收藏（暂无，用 vpsdazi toolbox fav <工具ID> 收藏）"
+  fi
+  if [ -n "$recent" ]; then
+    echo "  24 最近使用（$(printf '%s\n' "$recent" | grep -c .) 个）"
+  else
+    echo "  24 最近使用（暂无记录）"
+  fi
+  echo ""
+  echo "-- 任务向导（逐步确认、可跳过）--"
+  echo "  25 新机验收（状态 → IP 信誉 → 三网回程 → 端口）"
+  echo "  26 网络排查（三网回程 → MTR → 端口监听）"
+  echo "  27 3x-ui 安装后检查（状态 → 端口 → 安全 → 备份提醒）"
+  echo ""
+  echo "命令行直达：vpsdazi wizard new|network|xui 跑任务向导，vpsdazi toolbox 1-9 看分类（10 高风险），"
+  echo "vpsdazi toolbox candidates 看候选库，"
+  echo "vpsdazi toolbox <工具ID> 看说明卡，vpsdazi toolbox detail <工具ID> 看详细说明，"
+  echo "vpsdazi toolbox search <词> 搜索，vpsdazi run <工具ID> 运行（执行前会确认）。"
+}
+
+# 搜索命中的工具 ID（每行一个，顺序与展示一致）
+ui_search_ids() {
+  # 先匹配度（ID/名称精确 > 名称包含 > 关键词 > 描述），再类内 priority 推荐度
+  awk -F'\t' -v q="$1" '
+    !/^#/ {
+      score=0
+      if ($1==q || $3==q) score=100
+      else if (index($3,q)) score=80
+      else if (index($1,q)) score=70
+      else if (index($9,q)) score=60
+      else if (index($7,q)) score=40
+      else if (index($12,q)) score=30
+      if (score>0) printf "%d\t%d\t%s\n", score, ($19==""?999:$19), $1
+    }' "$CATALOG_FILE" | sort -t "$(printf '\t')" -k1,1nr -k2,2n -k3,3 | cut -f3
 }
 
 ui_toolbox_search() {
-  local q="$1" hits
-  hits=$(awk -F'\t' -v q="$q" "$UI_AWK_STATUS"'!/^#/ && (index($3,q)||index($7,q)||index($9,q)||index($1,q)){print "  " $1 "　" $3 "　[" status_short($16,$15) "] " $7}' "$CATALOG_FILE")
-  if [ -z "$hits" ]; then
+  local q="$1" ids
+  ids=$(ui_search_ids "$q")
+  if [ -z "$ids" ]; then
     echo "没搜到「$q」。换个说法试试：三网、回程、硬盘满、IP风险、面板、备份。"
     return 0
   fi
-  echo "搜索「$q」的结果："
-  echo "$hits"
+  echo "搜索「$q」的结果（状态标注在每行末尾，计划接入的尚未开放执行）："
+  # shellcheck disable=SC2086  # ID 无空格，按词拆分安全
+  ui_tool_id_rows $ids
+  echo "看说明卡：vpsdazi toolbox <工具ID>；运行可执行工具：vpsdazi run <工具ID>。"
 }
 
 ui_history() {
-  echo "== 变更与恢复 =="
+  echo "== 操作记录与恢复 =="
   echo "做什么：看搭子改过什么、备份在哪、怎么恢复。好处是改错有退路；本页只读展示，不执行恢复。"
   echo ""
   local dir=""
@@ -339,6 +775,415 @@ ui_history() {
   echo "    （见恢复指南 docs/recovery-guide.md）。卸载、恢复配置、删备份是三件分开的事。"
   echo ""
   echo "备份分三层：配置恢复、应用恢复（如 3x-ui 数据库）、异地备份。本机副本不是异地容灾，机器坏了本机备份也跟着没。"
+}
+
+# ---------- 操作记录与恢复：中文数字菜单（首页 4） ----------
+# ui_history 保留 CLI 只读兼容（vpsdazi history）；菜单版不让小白研究
+# manifest.tsv：数字看结果/记录/备份/变化，数字选备份，先预览将覆盖什么，
+# 危险确认后先备份现状再恢复，恢复后逐文件验证。脱敏报告可导出到状态目录。
+
+ui_hist_sha() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  else
+    echo ""
+  fi
+}
+
+# 备份目录列表（每行一个，按名字即时间升序；只列目录不列总清单文件）
+ui_hist_backup_dirs() {
+  local base entry
+  base="$(state_dir)/backups"
+  [ -d "$base" ] || return 0
+  for entry in "$base"/*; do
+    [ -d "$entry" ] && printf '%s\n' "$entry"
+  done | sort
+}
+
+ui_hist_backup_kind() {
+  case "$(basename "$1")" in
+    xui-*) echo "xui" ;;
+    *) if [ -f "$1/manifest.tsv" ]; then echo "config"; else echo "unknown"; fi ;;
+  esac
+}
+
+ui_hist_backup_label() {
+  local name kind
+  name=$(basename "$1")
+  kind=$(ui_hist_backup_kind "$1")
+  case "$kind" in
+    xui) echo "3x-ui 备份（数据库+配置+证书，$name）" ;;
+    config) echo "配置备份（$name）" ;;
+    *) echo "未知备份（$name，搭子无法确认内容，不提供恢复）" ;;
+  esac
+}
+
+ui_hist_list_backups() {
+  echo "== 备份列表 =="
+  local dirs n=0 dir
+  dirs=$(ui_hist_backup_dirs)
+  if [ -z "$dirs" ]; then
+    echo "还没有备份。搭子改配置前会自动备份原文件，3x-ui 备份在管理中心菜单 6。"
+    echo "说明：本机备份不是异地容灾，机器坏了备份也跟着没。"
+    return 0
+  fi
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    n=$((n + 1))
+    echo "  $n $(ui_hist_backup_label "$dir")"
+  done <<EOF
+$dirs
+EOF
+  echo "共 $n 份。恢复选菜单 5，再按数字选备份；恢复前会先预览将覆盖什么。"
+  echo "说明：本机备份不是异地容灾，重要数据另拷一份到别处（注意敏感）。"
+}
+
+ui_hist_last_init() {
+  echo "== 上次初始化结果 =="
+  local dir base_file finish
+  dir=$(state_dir)
+  base_file="$dir/baseline.txt"
+  if [ -f "$base_file" ]; then
+    local saved os_pretty ssh_ports fw bbr swap_mb failed
+    saved=$(sed -n 's/^saved_at=//p' "$base_file" | head -n1)
+    os_pretty=$(sed -n 's/^D_OS_PRETTY=//p' "$base_file" | head -n1)
+    ssh_ports=$(sed -n 's/^D_SSH_PORTS=//p' "$base_file" | head -n1)
+    fw=$(sed -n 's/^D_FW=//p' "$base_file" | head -n1)
+    bbr=$(sed -n 's/^D_BBR=//p' "$base_file" | head -n1)
+    swap_mb=$(sed -n 's/^D_SWAP_MB=//p' "$base_file" | head -n1)
+    failed=$(sed -n 's/^D_FAILED_SERVICES=//p' "$base_file" | head -n1)
+    echo "基线保存时间：${saved:-无法确认}（一条龙验收后保存的状态快照）"
+    echo "当时状态：系统 ${os_pretty:-无法确认}｜SSH 端口 ${ssh_ports:-无法确认}｜防火墙 ${fw:-无法确认}｜拥塞控制 ${bbr:-无法确认}｜Swap ${swap_mb:-无法确认} MB｜失败服务 ${failed:-无法确认} 个"
+  else
+    echo "还没有初始化基线：没跑完过一条龙，或基线保存失败。先选首页 1 跑一条龙验收。"
+  fi
+  if [ -f "$dir/history.log" ]; then
+    finish=$(grep '|oneclick|finish|' "$dir/history.log" | tail -n1)
+    if [ -n "$finish" ]; then
+      echo "最近一次一条龙结束记录：$finish"
+    else
+      echo "变更记录里还没有一条龙结束记录。"
+    fi
+  else
+    echo "尚无变更记录：搭子还没有修改过这台机器。"
+  fi
+  echo "想看和现在差了什么，选菜单 4 配置变化；想退回，选菜单 5 选备份恢复。"
+}
+
+ui_hist_history() {
+  echo "== 历史记录（最近 30 条）=="
+  local f
+  f="$(state_dir)/history.log"
+  if [ ! -s "$f" ]; then
+    echo "尚无变更记录：搭子还没有修改过这台机器，所以没有可恢复的备份。"
+    return 0
+  fi
+  tail -n 30 "$f" | while IFS='|' read -r when module action detail; do
+    echo "  $when｜$module｜$action｜$detail"
+  done
+  echo "说明：这是搭子自己的真实记录；你手动改的配置不在这里，菜单 4 能看出受管文件是否被手改。"
+}
+
+ui_hist_changes() {
+  echo "== 配置变化 =="
+  local dir managed
+  dir=$(state_dir)
+  managed="$dir/managed.tsv"
+  echo "-- 搭子改过的文件（和当前内容对比）--"
+  if [ -s "$managed" ]; then
+    local when path before after module target cur state
+    while IFS="$(printf '\t')" read -r when path before after module; do
+      [ -n "${path:-}" ] || continue
+      target=$(ui_hist_target "$path")
+      if [ ! -f "$target" ]; then
+        state="当前不存在（可能被删或移走）"
+      else
+        cur=$(ui_hist_sha "$target")
+        if [ -n "$cur" ] && [ "$cur" = "$after" ]; then
+          state="与搭子写入后一致，没被手改"
+        elif [ -n "$cur" ] && [ "$cur" = "$before" ]; then
+          state="已回到修改前内容"
+        else
+          state="与搭子写入后不一致，可能被手改过，恢复前先看清"
+        fi
+      fi
+      echo "  $when｜$module｜$path｜$state"
+    done < "$managed"
+  else
+    echo "  暂无受管文件记录。"
+  fi
+  echo "-- 基线与现在对比 --"
+  if [ -f "$dir/baseline.txt" ]; then
+    detect_collect
+    local key label base_val cur_val diffs=0
+    for key in D_OS_PRETTY D_SSH_PORTS D_FW D_BBR D_SWAP_MB D_TIMEZONE D_FAILED_SERVICES D_LISTENERS; do
+      case "$key" in
+        D_OS_PRETTY) label="系统" ;; D_SSH_PORTS) label="SSH 端口" ;;
+        D_FW) label="防火墙" ;; D_BBR) label="拥塞控制" ;;
+        D_SWAP_MB) label="Swap MB" ;; D_TIMEZONE) label="时区" ;;
+        D_FAILED_SERVICES) label="失败服务数" ;; D_LISTENERS) label="监听端口" ;;
+        *) label="$key" ;;
+      esac
+      base_val=$(sed -n "s/^${key}=//p" "$dir/baseline.txt" | head -n1)
+      cur_val="${!key:-unknown}"
+      if [ "$base_val" != "$cur_val" ]; then
+        echo "  $label：基线 ${base_val:-无法确认} → 现在 $cur_val"
+        diffs=$((diffs + 1))
+      fi
+    done
+    [ "$diffs" -eq 0 ] && echo "  对比的几项和基线一致，没有变化。"
+  else
+    echo "  还没有基线，无法对比。跑完一条龙验收后会保存基线。"
+  fi
+}
+
+# 恢复目标实际路径：测试模式加 SYSROOT 前缀（已带前缀不重复加）
+ui_hist_target() {
+  local path="$1"
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+    case "${VPSDAZI_SYSROOT:-}" in
+      /*)
+        case "$path" in
+          "${VPSDAZI_SYSROOT%/}"|"${VPSDAZI_SYSROOT%/}"/*) printf '%s\n' "$path" ;;
+          *) printf '%s%s\n' "${VPSDAZI_SYSROOT%/}" "$path" ;;
+        esac
+        return 0 ;;
+    esac
+  fi
+  printf '%s\n' "$path"
+}
+
+# 预览一份配置备份将覆盖什么，并验证备份文件完整性；不完整返回 1 禁止恢复
+ui_hist_preview_config() {
+  local dir="$1" manifest="$1/manifest.tsv"
+  echo "恢复预览：将用这份备份覆盖下面文件（当前内容会先自动备份，可再退回）"
+  if [ ! -f "$manifest" ]; then
+    echo "这份备份没有清单，无法确认会覆盖什么，已禁止恢复。" >&2
+    return 1
+  fi
+  local orig dest sha when target backup_file cur ok=1
+  while IFS="$(printf '\t')" read -r orig dest sha when; do
+    [ -n "${orig:-}" ] || continue
+    case "$orig" in
+      /*) ;;
+      *) echo "  清单里有非绝对路径 $orig，无法确认，已禁止恢复。" >&2; ok=0; continue ;;
+    esac
+    case "$orig" in
+      */../*|*/..|/) echo "  清单路径不安全 $orig，已禁止恢复。" >&2; ok=0; continue ;;
+    esac
+    backup_file="$dest"
+    [ -f "$backup_file" ] || backup_file="$dir$orig"
+    target=$(ui_hist_target "$orig")
+    if [ ! -f "$backup_file" ]; then
+      echo "  $orig ← 备份文件缺失，无法恢复这一项。" >&2
+      ok=0
+      continue
+    fi
+    if [ -n "${sha:-}" ] && [ "$sha" != "none" ]; then
+      cur=$(ui_hist_sha "$backup_file")
+      if [ -z "$cur" ]; then
+        echo "  $orig ← 本机没有校验和工具，备份完整性无法确认。" >&2
+        ok=0
+        continue
+      elif [ "$cur" != "$sha" ]; then
+        echo "  $orig ← 备份校验和对不上（可能损坏或被改过），已禁止恢复。" >&2
+        ok=0
+        continue
+      fi
+    fi
+    if [ -f "$target" ]; then
+      cur=$(ui_hist_sha "$target")
+      if [ -n "$cur" ] && [ "$cur" = "$sha" ]; then
+        echo "  $orig（当前内容与备份相同，恢复等于没变）"
+      else
+        echo "  $orig（当前内容将被备份内容覆盖；备份时间 ${when:-无法确认}）"
+      fi
+    else
+      echo "  $orig（当前不存在，恢复会新建这个文件）"
+    fi
+  done < "$manifest"
+  [ "$ok" -eq 1 ]
+}
+
+ui_hist_restore_config() {
+  local dir="$1" manifest="$1/manifest.tsv"
+  ui_hist_preview_config "$dir" || return 1
+  if [ ! -t 0 ]; then
+    echo "恢复需要交互终端危险确认；当前不是交互终端，只做了预览，没有覆盖任何文件。" >&2
+    return 2
+  fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
+    echo "恢复系统配置需要管理员权限，请用完整路径运行：sudo ${VPSDAZI_HOME:-.}/bin/vpsdazi" >&2
+    echo "（推荐用 root 装到 /usr/local 后 sudo vpsdazi。）没有覆盖任何文件。" >&2
+    return 2
+  fi
+  if ! declare -F confirm_danger >/dev/null 2>&1; then
+    echo "内部错误：危险确认函数不存在，没有覆盖任何文件。" >&2
+    return 1
+  fi
+  if ! confirm_danger "确认恢复这份备份吗？会先备份当前文件，再覆盖上面列出的文件。"; then
+    echo "已取消恢复，没有覆盖任何文件。"
+    return 2
+  fi
+  # 先备份现状，备不下来就不恢复
+  local -a targets=() backups=() pres=() shas=()
+  local orig dest sha when target backup_file pre
+  while IFS="$(printf '\t')" read -r orig dest sha when; do
+    [ -n "${orig:-}" ] || continue
+    backup_file="$dest"
+    [ -f "$backup_file" ] || backup_file="$dir$orig"
+    target=$(ui_hist_target "$orig")
+    if [ -f "$target" ]; then
+      pre=$(backup_file "$target" "pre-restore") || pre=""
+      if [ -z "$pre" ] || [ "$pre" = "none" ] || [ ! -f "$pre" ]; then
+        echo "现状备份失败：$target，已停止恢复，没有覆盖任何文件。" >&2
+        return 1
+      fi
+      echo "现状已备份：$target → $pre"
+    else
+      pre="none"
+      echo "现状无此文件（恢复将新建）：$target"
+    fi
+    targets+=("$target"); backups+=("$backup_file"); pres+=("$pre"); shas+=("${sha:-}")
+  done < "$manifest"
+  # 逐文件覆盖并验证；失败尝试退回现状备份
+  local i tmp mode cur restore_ok=1
+  for i in "${!targets[@]}"; do
+    target="${targets[$i]}"; backup_file="${backups[$i]}"
+    mkdir -p "$(dirname "$target")" || { restore_ok=0; break; }
+    tmp=$(mktemp "$(dirname "$target")/.vpsdazi-restore.XXXXXX") || { restore_ok=0; break; }
+    if ! cp -a "$backup_file" "$tmp" 2>/dev/null; then
+      rm -f "$tmp"; restore_ok=0; break
+    fi
+    mode=$(stat -c '%a' "$backup_file" 2>/dev/null || stat -f '%Lp' "$backup_file" 2>/dev/null || echo "")
+    [ -n "$mode" ] && chmod "$mode" "$tmp" 2>/dev/null
+    if ! mv "$tmp" "$target"; then
+      rm -f "$tmp"; restore_ok=0; break
+    fi
+    cur=$(ui_hist_sha "$target")
+    if [ -n "${shas[$i]}" ] && [ "${shas[$i]}" != "none" ] && [ "$cur" != "${shas[$i]}" ]; then
+      echo "恢复后验证失败：$target 校验和与备份不一致。" >&2
+      restore_ok=0; break
+    fi
+    echo "已恢复并验证：$target"
+  done
+  if [ "$restore_ok" -ne 1 ]; then
+    echo "恢复未全部成功，尝试退回恢复前的现状备份……" >&2
+    for i in "${!targets[@]}"; do
+      target="${targets[$i]}"; pre="${pres[$i]}"
+      if [ "$pre" = "none" ]; then
+        rm -f "$target" 2>/dev/null || true
+      elif [ -f "$pre" ]; then
+        cp -a "$pre" "$target" 2>/dev/null || true
+      fi
+    done
+    echo "已尝试退回现状，请核对上面文件；现状备份保留在状态目录 backups 里。" >&2
+    if declare -F history_append >/dev/null 2>&1; then
+      history_append restore failed-rolled-back "$dir" || true
+    fi
+    return 1
+  fi
+  echo "恢复完成并逐文件验证通过。现状备份保留着，确认无误前不要删。"
+  echo "提醒：配置文件恢复了，相关服务可能要重启才生效；搭子不自动重启未知业务，"
+  echo "请按服务逐个确认（SSH 配置先另开终端验证能登录，再关当前会话）。"
+  if declare -F history_append >/dev/null 2>&1; then
+    history_append restore ok "$dir" || true
+  fi
+  return 0
+}
+
+ui_hist_restore_pick() {
+  echo "== 选备份恢复 =="
+  local dirs n=0 dir choice
+  dirs=$(ui_hist_backup_dirs)
+  if [ -z "$dirs" ]; then
+    echo "还没有备份可恢复。搭子改配置前会自动备份，3x-ui 备份在管理中心菜单 6。"
+    return 0
+  fi
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    n=$((n + 1))
+    echo "  $n $(ui_hist_backup_label "$dir")"
+  done <<EOF
+$dirs
+EOF
+  echo "  0 返回（不恢复）"
+  printf '输入数字选备份：'
+  if ! IFS= read -r choice; then echo ""; return 0; fi
+  case "$choice" in
+    0|"") echo "已返回，没有恢复。"; return 0 ;;
+    *[!0-9]*) echo "没看懂「$choice」，没有恢复。" >&2; return 2 ;;
+  esac
+  if [ "$choice" -lt 1 ] || [ "$choice" -gt "$n" ]; then
+    echo "编号超出范围（1-$n），没有恢复。" >&2
+    return 2
+  fi
+  dir=$(printf '%s\n' "$dirs" | sed -n "${choice}p")
+  echo "你选了：$(ui_hist_backup_label "$dir")"
+  case "$(ui_hist_backup_kind "$dir")" in
+    config) ui_hist_restore_config "$dir" ;;
+    xui)
+      if declare -F tool_xui_restore_dir >/dev/null 2>&1; then
+        echo "恢复预览：先验证这份 3x-ui 备份完整性，危险确认后先备份现状再恢复。"
+        tool_xui_restore_dir "$dir"
+      else
+        echo "内部错误：3x-ui 恢复函数不存在，没有恢复。" >&2
+        return 1
+      fi ;;
+    *) echo "这份备份内容无法确认，搭子不提供恢复。没有覆盖任何文件。" >&2; return 2 ;;
+  esac
+}
+
+ui_hist_export_report() {
+  echo "== 导出脱敏报告 =="
+  local dir file
+  if declare -F state_ensure_dir >/dev/null 2>&1; then
+    dir=$(state_ensure_dir) || dir=$(state_dir)
+  else
+    dir=$(state_dir)
+    mkdir -p "$dir" || { echo "建状态目录失败，无法导出。" >&2; return 1; }
+  fi
+  file="$dir/report-$(date +%Y%m%d-%H%M%S).txt"
+  if ! ui_report > "$file"; then
+    echo "导出失败，没有生成报告文件。" >&2
+    return 1
+  fi
+  chmod 600 "$file" 2>/dev/null || true
+  cat "$file"
+  echo ""
+  echo "已导出脱敏报告：$file（只含允许字段，不含密码、私钥、令牌、订阅链接）。"
+  echo "求助时把这个文件内容和你的问题一起发；不要另外贴敏感信息。"
+}
+
+ui_history_menu() {
+  local choice rc
+  while true; do
+    echo "== 操作记录与恢复 =="
+    echo "  1 看上次初始化结果"
+    echo "  2 历史记录"
+    echo "  3 备份列表"
+    echo "  4 配置变化（改过什么、和基线差在哪）"
+    echo "  5 选备份恢复（先预览将覆盖什么，危险确认+先备份现状）"
+    echo "  6 导出脱敏报告（求助用，不含密码私钥）"
+    echo "  0 返回"
+    printf '请选择 [0-6]：'
+    if ! IFS= read -r choice; then echo ""; return 0; fi
+    rc=0
+    case "$choice" in
+      0|"") return 0 ;;
+      1) ui_hist_last_init || rc=$? ;;
+      2) ui_hist_history || rc=$? ;;
+      3) ui_hist_list_backups || rc=$? ;;
+      4) ui_hist_changes || rc=$? ;;
+      5) ui_hist_restore_pick || rc=$? ;;
+      6) ui_hist_export_report || rc=$? ;;
+      *) echo "没看懂「$choice」，输入 1-6 选择，0 返回。" ;;
+    esac
+    : "$rc" # 子项失败已在上面说明，菜单继续，不退出
+    echo ""
+  done
 }
 
 # 服务与端口视图（只读）：本机监听 ≠ 防火墙允许 ≠ 公网真实可达

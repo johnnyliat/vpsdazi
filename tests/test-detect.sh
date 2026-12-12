@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # detect.sh 独立测试：假命令注入 PATH + SYSROOT 临时目录，不真改系统、不联网。
+# PATH 必须受控：只放假命令目录 + 核心工具白名单（软链接），绝不把宿主机的
+# /usr/bin:/bin 整个放进来——CI runner 装有 docker 时，command -v docker 会探到
+# 宿主机真 docker，把「干净新机」误判成 has-docker 保护模式（CI #5 实测）。
+# detect 在真机上探 docker/nginx/x-ui 是正确行为，错的是测试隔离。
 # 运行：bash tests/test-detect.sh；打印通过/失败数，失败退出码非 0。
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -21,7 +25,16 @@ assert_not_contains() {
 
 TMP=""; FAKEBIN=""; SYSROOT=""
 cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }
-trap cleanup EXIT
+# 核心工具白名单：在收紧 PATH 之前从宿主机解析真实路径做软链接。
+# 只放 detect 与测试框架用到的无状态小工具；docker/ufw/nginx/x-ui/sshd/ss
+# 等被探测的服务命令一律不在名单里，只能由场景假命令提供，删掉假命令即真不存在。
+REALBIN=$(mktemp -d)
+for _cmd in awk basename cat chmod cut df dirname grep head ln mkdir mktemp \
+            paste readlink rm sed sort tail tr uname wc; do
+  _src=$(command -v "$_cmd" 2>/dev/null) && ln -s "$_src" "$REALBIN/$_cmd"
+done
+unset _cmd _src
+trap 'cleanup; rm -rf "$REALBIN"' EXIT
 
 # state.sh 的接口桩：FAKE_STATE_RECORDS=1 时表示有搭子记录（被 detect.sh 间接调用）
 # shellcheck disable=SC2317
@@ -50,10 +63,11 @@ echo kvm
 EOF
   cat > "$FAKEBIN/df" <<'EOF'
 #!/bin/sh
-case "$*" in
-  *-Pk*) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 41943040 8388608 33554432 20%% /\n' ;;
-  *-i*) printf 'Filesystem Inodes IUsed IFree IUse%% Mounted on\n/dev/vda1 1000000 50000 950000 5%% /\n' ;;
-  *-h*) printf 'Filesystem Size Used Avail Use%% Mounted on\n/dev/vda1 40G 8G 32G 20%% /\n' ;;
+case "$1" in
+  -Pk) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 41943040 8388608 33554432 20%% /\n' ;;
+  -i) printf 'Filesystem Inodes IUsed IFree IUse%% Mounted on\n/dev/vda1 1000000 50000 950000 5%% /\n' ;;
+  -PT) printf 'Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 %s 41943040 8388608 33554432 20%% /\n' "${FAKE_ROOT_FS:-ext4}" ;;
+  -h) printf 'Filesystem Size Used Avail Use%% Mounted on\n/dev/vda1 40G 8G 32G 20%% /\n' ;;
   *) printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/vda1 41943040 8388608 33554432 20%% /\n' ;;
 esac
 EOF
@@ -194,7 +208,7 @@ new_scenario() {
   printf '[Journal]\n#SystemMaxUse=\n' > "$SYSROOT/etc/systemd/journald.conf"
   : > "$SYSROOT/var/lib/dpkg/lock-frontend"
   write_fakes
-  export PATH="$FAKEBIN:/usr/bin:/bin"
+  export PATH="$FAKEBIN:$REALBIN"
   export VPSDAZI_TEST_MODE=1 VPSDAZI_SYSROOT="$SYSROOT" VPSDAZI_STATE_DIR="$TMP/state"
   unset VPSDAZI_FIXTURE_DIR SSH_CONNECTION
   # 默认场景：一台干净新机（UFW 未启用、SSH 22、IPv6 通、无业务）
@@ -219,6 +233,7 @@ new_scenario() {
   export FAKE_CLOUD_INIT_OUT='status: done\n' FAKE_CLOUD_INIT_RC=0
   export FAKE_PKG_INSTALLED='curl wget vim htop mtr-tiny ca-certificates gnupg tmux'
   export FAKE_FUSER_RC=1 FAKE_DOCKER_PS='' FAKE_DOCKER_RC=0 FAKE_STATE_RECORDS=0
+  export FAKE_ROOT_FS=ext4
 }
 
 SS_HEADER='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
@@ -249,10 +264,31 @@ assert_eq "磁盘可用 GB" "32" "$D_DISK_FREE_GB"
 assert_eq "journal 未设限额" "unset" "$D_JOURNAL_LIMIT"
 assert_eq "时间同步服务" "systemd-timesyncd" "$D_TIMESYNC_SERVICE"
 assert_eq "swap 形态 none" "none" "$D_SWAP_DETAIL"
-if [ ! -x /usr/bin/docker ]; then
-  assert_eq "docker 不在发布端口 unknown" "unknown" "$D_DOCKER_PUBLISHED"
-fi
+assert_eq "docker 不在发布端口 unknown" "unknown" "$D_DOCKER_PUBLISHED"
+assert_eq "宿主机 docker 不污染检测" "no" "$D_HAS_DOCKER"
 assert_eq "支持等级" "supported" "$(detect_support_level)"
+assert_eq "干净新机 NAT none" "none" "$D_NAT_STATE"
+assert_eq "根文件系统 ext4" "ext4" "$D_ROOT_FS"
+assert_eq "无 fstab 时 Swap 持久化 unknown" "unknown" "$D_FSTAB_SWAP"
+
+new_scenario
+printf '/dev/sda1 / ext4 defaults 0 1\n/swapfile none swap sw 0 0\n' > "$SYSROOT/etc/fstab"
+export FAKE_ROOT_FS=btrfs
+detect_collect
+assert_eq "fstab 有 Swap 行写 yes" "yes" "$D_FSTAB_SWAP"
+assert_eq "根文件系统 btrfs" "btrfs" "$D_ROOT_FS"
+new_scenario
+printf '/dev/sda1 / ext4 defaults 0 1\n' > "$SYSROOT/etc/fstab"
+detect_collect
+assert_eq "fstab 无 Swap 行写 no" "no" "$D_FSTAB_SWAP"
+new_scenario
+export FAKE_IPTABLES_OUT='-P INPUT ACCEPT\n-A POSTROUTING -o eth0 -j MASQUERADE\n'
+detect_collect
+assert_eq "iptables NAT 规则写 present" "present" "$D_NAT_STATE"
+new_scenario
+export FAKE_NFT_RC=1
+detect_collect
+assert_eq "NAT 来源读不到写 unknown" "unknown" "$D_NAT_STATE"
 
 # ---------- 2 UFW active / 异常输出 ----------
 new_scenario
@@ -489,6 +525,7 @@ assert_eq "fixture 新机缺包" "curl,wget,htop,mtr-tiny,tmux" "$D_PKG_MISSING"
 assert_eq "fixture 新机其余字段" "yes/yes/none/no/absent/yes/32/unset/systemd-timesyncd/none" \
   "$D_IS_ROOT/$D_HAS_SUDO/$D_DOCKER_PUBLISHED/$D_APT_BUSY/$D_FAIL2BAN/$D_BBR_AVAILABLE/$D_DISK_FREE_GB/$D_JOURNAL_LIMIT/$D_TIMESYNC_SERVICE/$D_SWAP_DETAIL"
 assert_contains "fixture 新机监听详情" "$D_LISTENER_DETAIL" "tcp [::]:22 sshd"
+assert_eq "fixture 新机 NAT 推导 none" "none" "$D_NAT_STATE"
 
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/ubuntu-old"; detect_collect
 assert_eq "fixture 旧机防火墙" "iptables/12/deny" "$D_FW/$D_FW_RULES/$D_FW_DEFAULT_IN"
@@ -507,6 +544,7 @@ assert_eq "fixture 未知业务未知监听" "8080" "$D_UNKNOWN_LISTENERS"
 assert_eq "fixture 未知业务保护" "yes" "$D_PROTECT_MODE"
 assert_eq "fixture 未知业务配置来源" "unknown" "$D_CONFIG_SOURCE"
 assert_eq "fixture 未知业务 swap" "file" "$D_SWAP_DETAIL"
+assert_eq "fixture 未知业务 NAT 推导 unknown" "unknown" "$D_NAT_STATE"
 
 # ---------- 9 fixture 缺键默认值 / 旧键兼容 ----------
 new_scenario

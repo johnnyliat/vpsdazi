@@ -22,6 +22,10 @@
 #   docker-published/non-system-service。
 # - D_CONFIG_SOURCE 只在有搭子状态记录时写 vpsdazi，其余 unknown；
 #   cloud-init 存在只写 D_CLOUD_INIT，不再当配置来源。
+# - D_NAT_STATE 为 none/present/unknown：真读 nft 规则集与
+#   iptables -t nat 才下结论，读不到写 unknown（UFW 接管前据此拦截）。
+# - D_ROOT_FS 为根文件系统类型（如 ext4/btrfs）或 unknown；
+#   D_FSTAB_SWAP 为 yes/no/unknown，表示 fstab 是否已有 Swap 持久化行。
 
 # 读取 fixture 文件第一行；不存在则返回失败
 fixture_get() {
@@ -98,6 +102,7 @@ detect_collect() {
   D_CLOUD_INIT="no"; D_CLOUD_INIT_RUNNING="unknown"
   D_APT_BUSY="unknown"; D_PKG_MISSING="unknown"; D_FAIL2BAN="unknown"
   D_JOURNAL_MB="unknown"; D_JOURNAL_LIMIT="unknown"; D_LOAD="unknown"
+  D_NAT_STATE="unknown"; D_ROOT_FS="unknown"; D_FSTAB_SWAP="unknown"
   # 内部状态（非对外字段）：ss 原始输出、非系统服务证据、fixture 显式保护原因
   _detect_ss_tcp=""; _detect_ss_ok="no"
   _detect_non_system_service="no"; _detect_protect_explicit="no"
@@ -178,6 +183,11 @@ detect_from_fixture() {
   detect_fixture_assign D_JOURNAL_MB journal_mb || true
   detect_fixture_assign D_JOURNAL_LIMIT journal_limit || true
   detect_fixture_assign D_LOAD load || true
+  detect_fixture_assign D_ROOT_FS root_fs || true
+  detect_fixture_assign D_FSTAB_SWAP fstab_swap || true
+  if ! detect_fixture_assign D_NAT_STATE nat_state; then
+    D_NAT_STATE="derive"
+  fi
   if v=$(fixture_get non_system_service); then _detect_non_system_service="$v"; fi
   if detect_fixture_assign D_PROTECT_REASONS protect_reasons; then
     _detect_protect_explicit="yes"
@@ -217,6 +227,26 @@ detect_fixture_derive() {
   if [ "$D_CLOUD_INIT" = "no" ] && [ "$D_CLOUD_INIT_RUNNING" = "unknown" ]; then
     D_CLOUD_INIT_RUNNING="no"
   fi
+  # 旧 fixture 没写 nat_state：有 Docker/现有防火墙规则时按不明处理，
+  # 干净新机（无 Docker、无规则）按无 NAT 处理，不误拦新机启用 UFW
+  if [ "$D_NAT_STATE" = "derive" ]; then
+    case "$D_FW" in
+      nftables|iptables|ufw-unknown|unknown) D_NAT_STATE="unknown" ;;
+      *)
+        if [ "$D_HAS_DOCKER" = "yes" ]; then
+          D_NAT_STATE="unknown"
+        else
+          case "$D_FW_RULES" in
+            ''|*[!0-9]*) D_NAT_STATE="unknown" ;;
+            0) D_NAT_STATE="none" ;;
+            *) D_NAT_STATE="unknown" ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
+  case "$D_NAT_STATE" in none|present|unknown) ;; *) D_NAT_STATE="unknown" ;; esac
+  case "$D_FSTAB_SWAP" in yes|no|unknown) ;; *) D_FSTAB_SWAP="unknown" ;; esac
 }
 
 detect_protect_mode() {
@@ -262,6 +292,7 @@ detect_from_system() {
   detect_ssh
   detect_unknown_listeners
   detect_firewall
+  detect_nat
   detect_ipv6
   detect_docker_published
   detect_misc
@@ -301,6 +332,20 @@ detect_basic() {
   # 可用空间 GB：df -Pk 的 Available 是 KB，向下取整到 GiB
   v=$(ro df -Pk "$p" | awk 'NR==2 && $4 ~ /^[0-9]+$/{print int($4/1048576)}')
   case "$v" in ''|*[!0-9]*) ;; *) D_DISK_FREE_GB="$v" ;; esac
+  # 根文件系统类型：Swap 文件兼容性判断要用（btrfs 有额外限制）
+  v=$(ro df -PT "$p" | awk 'NR==2{print $2}')
+  case "$v" in ''|*[!a-zA-Z0-9_.-]*) ;; *) D_ROOT_FS="$v" ;; esac
+  # fstab 里是否已有 Swap 持久化行（重启后自动启用靠它；grep 不能套 ro，ro 恒返回 0）
+  p=$(detect_sys_path /etc/fstab)
+  if [ -r "$p" ]; then
+    if grep -Eq '^[^#[:space:]][^[:space:]]*[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)' "$p"; then
+      D_FSTAB_SWAP="yes"
+    else
+      D_FSTAB_SWAP="no"
+    fi
+  else
+    D_FSTAB_SWAP="unknown"
+  fi
   p=$(detect_sys_path /proc/loadavg)
   v=$(ro cut -d' ' -f1-3 "$p"); [ -n "$v" ] && D_LOAD="$v"
 
@@ -646,6 +691,46 @@ detect_firewall() {
     fi
   else
     D_FW="none-detected"; D_FW_RULES="0"; D_FW_DEFAULT_IN="unknown"
+  fi
+}
+
+# NAT 状态：真读 nft 规则集与 iptables nat 表。任一读到 NAT 规则写
+# present；至少一个来源读成功且没有读失败、且无 NAT 规则写 none；
+# 工具在但读不到（多半没权限）写 unknown，不猜。两个工具都不在且
+# 没有 Docker 时写 none（无 NAT 工具与规则证据的干净机器）；
+# 有 Docker 又无工具可查时写 unknown。
+detect_nat() {
+  local out rc readable=0 failed=0 present="no"
+  if command -v nft >/dev/null 2>&1; then
+    out=$(nft list ruleset 2>/dev/null); rc=$?
+    if [ "$rc" -eq 0 ]; then
+      readable=$((readable + 1))
+      if printf '%s\n' "$out" | grep -Eqi 'type[[:space:]]+nat|masquerade|\bdnat\b|\bsnat\b'; then
+        present="yes"
+      fi
+    else
+      failed=$((failed + 1))
+    fi
+  fi
+  if command -v iptables >/dev/null 2>&1; then
+    out=$(iptables -t nat -S 2>/dev/null); rc=$?
+    if [ "$rc" -eq 0 ]; then
+      readable=$((readable + 1))
+      if printf '%s\n' "$out" | grep -Eq '^-A[[:space:]].*-j[[:space:]](MASQUERADE|DNAT|SNAT|REDIRECT)([[:space:]]|$)'; then
+        present="yes"
+      fi
+    else
+      failed=$((failed + 1))
+    fi
+  fi
+  if [ "$present" = "yes" ]; then
+    D_NAT_STATE="present"
+  elif [ "$readable" -gt 0 ] && [ "$failed" -eq 0 ]; then
+    D_NAT_STATE="none"
+  elif [ "$readable" -eq 0 ] && [ "$failed" -eq 0 ] && [ "$D_HAS_DOCKER" != "yes" ]; then
+    D_NAT_STATE="none"
+  else
+    D_NAT_STATE="unknown"
   fi
 }
 

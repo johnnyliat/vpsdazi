@@ -26,7 +26,7 @@ tool_catalog_line() {
   awk -F'\t' -v id="$id" '!/^#/ && $1==id {print; exit}' "$file"
 }
 
-# 打印说明卡（简版，字段位置按 18 列新 schema）
+# 打印说明卡（简版，字段位置按 22 列 schema：19 priority 20 sort_basis 21 stars_checked_at 22 community_checked_at）
 # 1 id 2 category 3 name 4 upstream 5 grade 6 cost 7 desc 8 cannot
 # 9 keywords 10 benefit 11 downside 12 suitable 13 not_suitable 14 effects
 # 15 type 16 execution_status 17 risk 18 reviewed
@@ -43,6 +43,9 @@ tool_print_card() {
     print "结果不能说明什么：" $8
     print "来源：" $4
     print "类型：" $15 "　执行状态：" $16 "　风险：" $17 "　审核日期：" $18
+    print "推荐排序：本类 priority " ($19==""?"资料不足":$19) "；依据：" ($20==""?"资料不足":$20)
+    print "stars 查询日：" ($21==""?"资料不足":$21) "　社区口碑查询日：" ($22==""?"资料不足":$22)
+    if ($1=="nodequality") print "审核范围：入口脚本锁定，但二次下载动态依赖未完整审核（不称完整审核）"
   }'
 }
 
@@ -84,7 +87,13 @@ tool_write_gate() {
     return 1
   fi
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
-    echo "修改系统需要管理员权限。请用 sudo 重新运行：sudo vpsdazi" >&2
+    echo "修改系统需要管理员权限。" >&2
+    # tool_xui_sudo_hint 在本文件后面定义，运行时已全部加载；完整路径+系统级安装推荐
+    if declare -F tool_xui_sudo_hint >/dev/null 2>&1; then
+      tool_xui_sudo_hint
+    else
+      echo "请用完整路径运行：sudo $HOME/.local/bin/vpsdazi（推荐用 root 装到 /usr/local 后 sudo vpsdazi）" >&2
+    fi
     return 1
   fi
   if declare -F detect_support_level >/dev/null 2>&1; then
@@ -105,6 +114,206 @@ tool_write_gate() {
         return 1
         ;;
     esac
+  fi
+  return 0
+}
+
+
+# ---------- 运行前能力检查（表驱动） ----------
+# 每行：root需求|支持架构|最低可用内存MB|最低可用磁盘GB|流量风险|冲突类型|恢复路径
+# root: no=不需要 yes=需要 install=仅安装/装包时需要 center=管理中心只读不需要、安装时需要
+# 架构 any=不限；流量 none/low/high/very-high；冲突 none/business/apt/running/business+running
+# 检查分三档：硬伤（架构不支持/权限不够/资源低于下限/同类在跑/apt 被占用）直接禁止；
+# 风险项（资源偏紧或无法确认/已有业务/高流量）单独危险确认；只读工具只提示不拦。
+tool_cap_table() {
+  case "$1" in
+    overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local)
+      echo "no|any|0|0|none|none|只读检查，不改系统，无需恢复" ;;
+    htop|ncdu|vnstat)
+      echo "install|any|64|0|none|none|只读查看；缺包安装后可用 apt 卸载该包" ;;
+    mtr)
+      echo "install|any|64|0|low|none|只读探测，Ctrl-C 随时停；缺包安装后可用 apt 卸载" ;;
+    iperf3)
+      echo "install|any|128|0|high|running|测速只耗流量不改配置，Ctrl-C 停；对端服务端记得关" ;;
+    rsync)
+      echo "no|any|128|0|high|running|先 -n 预览再真跑；同步删除不可逆，目标端重要数据先备份" ;;
+    apt-base)
+      echo "yes|any|256|1|low|apt|装包前有状态记录；失败看 apt 输出，配置备份在状态目录" ;;
+    timezone-sync|journal-limit)
+      echo "yes|any|64|0|none|business|改前备份原配置到状态目录，失败回滚该步" ;;
+    swap-zram)
+      echo "yes|any|0|1|none|business|改前记录现状；Swap/ZRAM 可按变更记录撤销，不动业务数据" ;;
+    bbr)
+      echo "yes|any|64|0|none|business|改前备份 sysctl 配置，失败回滚；影响全机连接，业务高峰别改" ;;
+    ssh-key)
+      echo "yes|any|64|0|none|business|保留现有会话验证新登录；改 SSH 有限时自动恢复安全网" ;;
+    fail2ban)
+      echo "yes|any|128|0|none|business|改前备份配置；误封可用 fail2ban-client 解封或停服务恢复" ;;
+    xui)
+      echo "center|x86_64,aarch64|256|1|low|running|已装不覆盖；升级/恢复前用管理中心菜单 6 备份并校验" ;;
+    ipquality)
+      echo "no|x86_64,aarch64|128|0|low|none|只查询不改系统；本机 IP 会发给外部数据源，隐私模式不生成报告链接" ;;
+    tcpquality)
+      echo "yes|x86_64,aarch64|256|1|low|running|临时 rootfs 用完清理，不改系统配置；测速模式耗流量单独确认" ;;
+    nodequality)
+      echo "yes|x86_64,aarch64|512|2|very-high|running|临时系统挂载测试，退出清理；报告上传后不可撤回，入口脚本锁定但二次下载动态依赖未完整审核" ;;
+    tcpfit)
+      echo "yes|x86_64,aarch64|256|0|high|business+running|改网络参数前脚本留记录，可用其菜单 rollback 回滚；业务高峰别调" ;;
+    *) echo "no|any|0|0|none|none|无法确认" ;;
+  esac
+}
+
+tool_cap_uid() { id -u 2>/dev/null || echo 1000; }
+
+# 同类进程是否在跑（只看进程名，不读命令行敏感参数）；测试可重定义本函数
+tool_cap_running() {
+  local pat=""
+  case "$1" in
+    nodequality) pat="NodeQuality|BenchOS" ;;
+    tcpquality) pat="runTcpQuality|TcpQuality" ;;
+    tcpfit) pat="tcpfit" ;;
+    iperf3) pat="iperf3" ;;
+    rsync) pat="rsync" ;;
+    *) return 1 ;;
+  esac
+  command -v pgrep >/dev/null 2>&1 || return 1
+  pgrep -f "$pat" >/dev/null 2>&1
+}
+
+tool_cap_num() { # 是非负整数输出本身，否则输出空
+  case "${1:-}" in ''|*[!0-9]*) echo "" ;; *) echo "$1" ;; esac
+}
+
+# tool_capability_check <id> [args...]：0=可继续 2=禁止/取消
+tool_capability_check() {
+  local id="$1"; shift
+  if [ -z "${D_ARCH:-}" ] && declare -F detect_collect >/dev/null 2>&1; then
+    detect_collect || true
+  fi
+  local row root_req archs min_mem min_disk traffic conflict recovery
+  row=$(tool_cap_table "$id")
+  IFS='|' read -r root_req archs min_mem min_disk traffic conflict recovery <<EOF
+$row
+EOF
+  # tcpquality 测速模式流量升档
+  if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then traffic="high"; fi
+  local arch="${D_ARCH:-unknown}"
+  case "$arch" in amd64) arch="x86_64" ;; arm64) arch="aarch64" ;; esac
+  local uid mem_avail disk_free disk_pct blockers="" warnings=""
+  uid=$(tool_cap_uid)
+  mem_avail=$(tool_cap_num "${D_MEM_AVAIL_MB:-}")
+  disk_free=$(tool_cap_num "${D_DISK_FREE_GB:-}")
+  disk_pct=$(tool_cap_num "${D_DISK_USED_PCT:-}")
+  local test_sysroot=0
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+    case "${VPSDAZI_SYSROOT:-}" in /*) test_sysroot=1 ;; esac
+  fi
+  # 架构
+  if [ "$archs" != "any" ]; then
+    if [ "$arch" = "unknown" ] || [ -z "$arch" ]; then
+      warnings="${warnings}架构无法确认（支持 $archs）；"
+    else
+      case ",$archs," in
+        *",$arch,"*) ;;
+        *) blockers="${blockers}架构 $arch 不在支持范围（$archs），跑了大概率失败或下错包；" ;;
+      esac
+    fi
+  fi
+  # 权限
+  case "$root_req" in
+    yes)
+      if [ "$uid" != "0" ] && [ "$test_sysroot" -eq 0 ]; then
+        blockers="${blockers}需要 root（当前 uid=$uid），普通用户跑会中途失败；"
+      fi ;;
+    install)
+      if ! command -v "$id" >/dev/null 2>&1 && [ "$uid" != "0" ] && [ "$test_sysroot" -eq 0 ]; then
+        blockers="${blockers}本机缺 $id，装包需要 root（当前 uid=$uid）；先装好包或用 root 运行；"
+      fi ;;
+    center) ;; # 只读状态不需要 root；安装路径在管理中心内另行把关
+  esac
+  # 资源
+  if [ "$min_mem" -gt 0 ]; then
+    if [ -z "$mem_avail" ]; then
+      warnings="${warnings}可用内存无法确认（建议至少 ${min_mem}MB）；"
+    elif [ "$mem_avail" -lt "$min_mem" ]; then
+      blockers="${blockers}可用内存 ${mem_avail}MB 低于下限 ${min_mem}MB，可能被 OOM 杀掉或拖垮业务；"
+    elif [ "$mem_avail" -lt $((min_mem * 2)) ]; then
+      warnings="${warnings}可用内存 ${mem_avail}MB 偏紧（下限 ${min_mem}MB）；"
+    fi
+  fi
+  if [ "$min_disk" -gt 0 ]; then
+    if [ -z "$disk_free" ]; then
+      warnings="${warnings}可用磁盘无法确认（建议至少 ${min_disk}GB）；"
+    elif [ "$disk_free" -lt "$min_disk" ]; then
+      blockers="${blockers}可用磁盘 ${disk_free}GB 低于下限 ${min_disk}GB，下载/解包可能写满系统盘；"
+    fi
+  fi
+  if [ -n "$disk_pct" ] && [ "$root_req" != "no" ]; then
+    if [ "$disk_pct" -ge 97 ]; then
+      blockers="${blockers}系统盘已用 ${disk_pct}%，先清理或扩容再动；"
+    elif [ "$disk_pct" -ge 90 ]; then
+      warnings="${warnings}系统盘已用 ${disk_pct}%，空间偏紧；"
+    fi
+  fi
+  # 流量风险
+  case "$traffic" in
+    very-high) warnings="${warnings}流量风险很高：整机测评下载临时系统并跑多项测试，限量流量机器慎跑；" ;;
+    high) warnings="${warnings}流量风险高：测速/同步/带宽测试会明显耗流量，限量机器先想清楚；" ;;
+  esac
+  # 冲突：已有业务 / apt 占用 / 同类在跑
+  case "$conflict" in
+    *business*)
+      if [ "${D_PROTECT_MODE:-}" = "yes" ] || [ "${D_HAS_3XUI:-}" = "yes" ] \
+         || [ "${D_HAS_DOCKER:-}" = "yes" ] || [ "${D_HAS_NGINX:-}" = "yes" ]; then
+        warnings="${warnings}检测到已有业务（保护模式/3x-ui/Docker/Nginx），改动可能影响在线服务，避开高峰并先备份；"
+      fi ;;
+  esac
+  case "$conflict" in
+    *apt*)
+      if [ "${D_APT_BUSY:-}" = "yes" ]; then
+        blockers="${blockers}apt/dpkg 正被占用，等它结束再跑，强行并发会锁死包管理；"
+      fi ;;
+  esac
+  case "$conflict" in
+    *running*)
+      if tool_cap_running "$id"; then
+        blockers="${blockers}已有同类进程在跑（$id），并发跑会互相干扰结果或抢资源，等它结束；"
+      fi ;;
+  esac
+  if [ "$id" = "nodequality" ]; then
+    warnings="${warnings}审核范围降级：入口脚本锁定，但二次下载动态依赖未完整审核，不称完整审核；"
+  fi
+  echo "运行前检查（$id）：架构 $arch（支持 $archs）｜权限需求 $root_req（当前 uid=$uid）｜可用内存 ${mem_avail:-无法确认}MB（下限 ${min_mem}MB）｜可用磁盘 ${disk_free:-无法确认}GB（下限 ${min_disk}GB）｜流量风险 $traffic"
+  echo "恢复路径：$recovery"
+  if [ -n "$blockers" ]; then
+    echo "不适合现在运行 $id，已禁止：$blockers" >&2
+    if [ "$root_req" = "yes" ] && [ "$uid" != "0" ] && declare -F tool_xui_sudo_hint >/dev/null 2>&1; then
+      tool_xui_sudo_hint
+    fi
+    tool_history run "$id capability-blocked"
+    return 2
+  fi
+  if [ -n "$warnings" ]; then
+    echo "运行前风险提示（$id）：$warnings"
+    # 只读/管理中心只提示不拦；下游已有危险确认的（xui 安装、tcpfit、tcpquality 测速）不重复确认
+    case "$id" in
+      overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|xui|tcpfit)
+        return 0 ;;
+    esac
+    if [ "$id" = "tcpquality" ] && [ "${1:-}" = "speedtest" ]; then return 0; fi
+    if [ "$test_sysroot" -eq 1 ]; then
+      echo "（隔离测试模式：风险已提示，确认由执行层逐项把关。）"
+      return 0
+    fi
+    if ! tool_is_tty; then
+      echo "$id 有上述风险，需要交互终端单独危险确认；当前不是交互终端，已拒绝执行。" >&2
+      return 2
+    fi
+    tool_require_fn confirm_danger "运行前风险确认 $id" || return 2
+    if ! confirm_danger "看清上面风险后，仍要运行 $id 吗？这是单独危险确认。"; then
+      echo "已取消，没有运行 $id。"
+      return 2
+    fi
   fi
   return 0
 }
@@ -365,7 +574,7 @@ tool_run_pkg_tool() {
 #   用其支持的 TCPQUALITY_RAW_BASE 把二次下载也钉到同一 commit；
 #   --no-rank-upload 不上传报告（core 脚本帮助确认）。默认 rootfs 模式需 root。
 # - nodequality：README 官方 NodeQuality.sh（run.NodeQuality.com 同源入口）；
-#   它会二次下载 BenchOS 与 Hardware/IP/Net 测试脚本（未逐一锁定，如实说明），
+#   入口脚本锁定，但二次下载动态依赖未完整审核（BenchOS 与 Hardware/IP/Net），
 #   结果上传 api.nodequality.com 生成在线报告，交互询问测哪几项，需 root 挂载。
 # - tcpfit：README 官方 tcpfit.sh 无参进菜单；会自装到 /usr/local/bin/tcpfit
 #   （按版本号回拉 v0.5.9 并校验版本一致），改网络参数，可 rollback；
@@ -403,7 +612,7 @@ tool_lock_field() {
     nodequality:sha256) echo "4e1b25894cadf908ef61fb0d9ce874a75524c6dafc2ea26f0477107288e0c018" ;;
     nodequality:args) echo "" ;;
     nodequality:env) echo "" ;;
-    nodequality:impact) echo "联网下载 BenchOS 临时系统并挂载运行综合测试（需 root），耗时耗流量；它还会二次下载 Hardware/IP/Net 测试脚本（那部分未逐一锁定，以其上游当时版本为准）；测试结果会上传到 api.nodequality.com 生成在线报告" ;;
+    nodequality:impact) echo "入口脚本锁定，但二次下载动态依赖未完整审核：联网下载 BenchOS 临时系统并挂载运行综合测试（需 root），耗时耗流量；二次下载的 Hardware/IP/Net 测试脚本以其上游当时版本为准；测试结果会上传到 api.nodequality.com 生成在线报告" ;;
 
     tcpfit:repo) echo "Kylin010/tcpfit" ;;
     tcpfit:commit) echo "38fbf5af30daf87735f2ffbc5e0905033ee2b86e" ;;
@@ -437,44 +646,624 @@ tool_sysroot_path() {
   printf '%s\n' "$1"
 }
 
-# xui 已安装：只查状态 + 备份数据库 + 安全提醒，绝不重装
-tool_xui_installed_check() {
-  echo "== 3x-ui 已安装：状态检查（不重装、不改配置）=="
+# ---------- 3x-ui 管理中心 ----------
+# li 以 3x-ui 为主：已装默认进状态管理，绝不覆盖安装；未装才突出安装。
+# 只读项（状态/端口/安全/更新检查）不改系统；服务启停、备份、恢复、
+# 安装都要确认并说明影响。确认不了的一律明说「无法确认」，不猜。
+
+tool_xui_installed() {
+  local dir db
+  dir=$(tool_sysroot_path /usr/local/x-ui)
+  db=$(tool_sysroot_path /etc/x-ui/x-ui.db)
+  [ -d "$dir" ] && return 0
+  [ -f "$db" ] && return 0
+  command -v x-ui >/dev/null 2>&1 && return 0
+  return 1
+}
+
+tool_xui_state_base() {
+  if declare -F state_dir >/dev/null 2>&1; then
+    state_dir
+  elif [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+    printf '%s\n' "$VPSDAZI_STATE_DIR"
+  elif [ "$(id -u 2>/dev/null || echo 1000)" = "0" ]; then
+    printf '%s\n' "/var/lib/vpsdazi"
+  else
+    printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/vpsdazi"
+  fi
+}
+
+tool_xui_sudo_hint() {
+  # 普通用户装在 ~/.local 时 sudo 的 PATH 通常不含 ~/.local/bin，
+  # 直接 sudo vpsdazi 会找不到命令；给完整路径，并推荐系统级安装。
+  local self=""
+  if [ -n "${VPSDAZI_HOME:-}" ] && [ -f "$VPSDAZI_HOME/bin/vpsdazi" ]; then
+    self="$VPSDAZI_HOME/bin/vpsdazi"
+  elif command -v vpsdazi >/dev/null 2>&1; then
+    self=$(command -v vpsdazi)
+  else
+    self="$HOME/.local/bin/vpsdazi"
+  fi
+  echo "需要管理员权限。请用完整路径运行：sudo $self" >&2
+  echo "（普通用户装在 ~/.local 时，sudo 的 PATH 通常不含 ~/.local/bin，直接敲 sudo vpsdazi 可能找不到命令。）" >&2
+  echo "推荐：用 root 重新运行一行安装，装到 /usr/local，之后 sudo vpsdazi 就能直接用。" >&2
+}
+
+tool_xui_version() {
+  # 只认本机二进制 -v 的输出；拿不到就说无法确认，不拿锁定版本冒充。
+  local bin out
+  bin=$(tool_sysroot_path /usr/local/x-ui/x-ui)
+  if [ -x "$bin" ]; then
+    if command -v timeout >/dev/null 2>&1; then
+      out=$(timeout 3 "$bin" -v 2>/dev/null | head -n 1) || out=""
+    else
+      out=$("$bin" -v 2>/dev/null | head -n 1) || out=""
+    fi
+    case "$out" in
+      *[0-9]*.[0-9]*) printf '%s\n' "$out"; return 0 ;;
+    esac
+  fi
+  printf '%s\n' "无法确认"
+}
+
+tool_xui_service_state() {
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+    printf '%s\n' "无法确认（测试模式不查真实服务）"
+    return 0
+  fi
   if command -v systemctl >/dev/null 2>&1; then
-    echo "服务状态：$(systemctl is-active x-ui 2>/dev/null || echo '无法确认（服务名可能不同或无权限）')"
+    local st
+    st=$(systemctl is-active x-ui 2>/dev/null) || st=""
+    if [ -n "$st" ]; then
+      printf '%s\n' "$st"
+    else
+      printf '%s\n' "无法确认（服务名可能不同或无权限）"
+    fi
   else
-    echo "服务状态：没有 systemctl，无法确认。"
+    printf '%s\n' "无法确认（没有 systemctl）"
   fi
-  if command -v ss >/dev/null 2>&1; then
-    echo "相关监听（x-ui 面板 / xray 业务进程）："
-    ss -tlnp 2>/dev/null | grep -E 'x-ui|xray' || echo "  没看到 x-ui/xray 监听进程（可能没在运行，或无权限看进程名），无法确认面板端口。"
+}
+
+# 监听明细：复用 detect 的 D_LISTENER_DETAIL（proto 地址:端口 进程），
+# 没有就现场 ss。输出可能为空，调用方按无法确认处理。
+tool_xui_listener_lines() {
+  tool_detect_refresh
+  if [ -n "${D_LISTENER_DETAIL:-}" ] && [ "$D_LISTENER_DETAIL" != "unknown" ] \
+     && [ "$D_LISTENER_DETAIL" != "none" ]; then
+    printf '%s\n' "$D_LISTENER_DETAIL"
+    return 0
+  fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v ss >/dev/null 2>&1; then
+    ss -tlnp 2>/dev/null | tail -n +2 || true
+  fi
+}
+
+tool_xui_status() {
+  echo "== 3x-ui 运行状态（只读，不改配置）=="
+  if tool_xui_installed; then
+    echo "安装状态：已安装（$(tool_sysroot_path /usr/local/x-ui)）"
   else
-    echo "没有 ss，无法确认监听端口。"
+    echo "安装状态：未检测到（$(tool_sysroot_path /usr/local/x-ui) 不存在、无 x-ui 命令、无数据库）"
   fi
-  local db dest_dir dest
+  echo "版本：$(tool_xui_version)（搭子锁定审核的安装版本是 v3.12.0，不等于本机版本）"
+  echo "面板服务 x-ui：$(tool_xui_service_state)"
+  local lines panel xray
+  lines=$(tool_xui_listener_lines)
+  panel=$(printf '%s\n' "$lines" | grep -E 'x-ui' | grep -v 'xray' || true)
+  xray=$(printf '%s\n' "$lines" | grep -E 'xray' || true)
+  echo "面板进程监听："
+  if [ -n "$panel" ]; then printf '%s\n' "$panel" | sed 's/^/  /';
+  else echo "  没看到（面板可能没在运行，或无权限看进程名），无法确认面板端口。"; fi
+  echo "Xray 业务进程监听："
+  if [ -n "$xray" ]; then printf '%s\n' "$xray" | sed 's/^/  /';
+  else echo "  没看到（可能没有启用的入站，或无权限看进程名），无法确认业务端口。"; fi
+  local db
   db=$(tool_sysroot_path /etc/x-ui/x-ui.db)
   if [ -f "$db" ]; then
-    if declare -F state_dir >/dev/null 2>&1; then
-      dest_dir="$(state_dir)/backups/xui-$(date +%Y%m%d%H%M%S)"
-    elif [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
-      dest_dir="$VPSDAZI_STATE_DIR/backups/xui-$(date +%Y%m%d%H%M%S)"
-    else
-      dest_dir="${XDG_STATE_HOME:-$HOME/.local/state}/vpsdazi/backups/xui-$(date +%Y%m%d%H%M%S)"
+    echo "数据库：$db 存在（大小 $(wc -c < "$db" 2>/dev/null || echo 无法确认) 字节）"
+  else
+    echo "数据库：没找到 $db，无法确认（可能装在别的位置）。"
+  fi
+  echo "最近日志摘要（x-ui 服务，最多 20 行）："
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+    echo "  测试模式不读真实日志，无法确认。"
+  elif command -v journalctl >/dev/null 2>&1; then
+    journalctl -u x-ui -n 20 --no-pager 2>/dev/null | tail -n 20 \
+      || echo "  读不到日志（无权限或服务名不同），无法确认。"
+  else
+    echo "  没有 journalctl，无法确认。"
+  fi
+  echo "说明：本机状态不能证明公网能连上，云安全组和域名解析另算。"
+}
+
+tool_xui_ports() {
+  echo "== 3x-ui 端口检查（只读，面板端口与业务端口分开看）=="
+  local lines panel xray
+  lines=$(tool_xui_listener_lines)
+  panel=$(printf '%s\n' "$lines" | grep -E 'x-ui' | grep -v 'xray' || true)
+  xray=$(printf '%s\n' "$lines" | grep -E 'xray' || true)
+  echo "面板端口（x-ui 进程监听，管理入口，要保护好）："
+  if [ -n "$panel" ]; then printf '%s\n' "$panel" | sed 's/^/  /';
+  else echo "  无法确认：没看到 x-ui 进程监听（没运行或无权限看进程名）。"; fi
+  echo "业务端口（Xray 进程监听，节点入站）："
+  if [ -n "$xray" ]; then printf '%s\n' "$xray" | sed 's/^/  /';
+  else echo "  无法确认：没看到 Xray 进程监听（可能没有启用的入站，或无权限）。"; fi
+  echo "防火墙：${D_FW:-unknown}（规则 ${D_FW_RULES:-unknown} 条，入站默认 ${D_FW_DEFAULT_IN:-unknown}）"
+  echo "说明：0.0.0.0 / [::] 是对外监听，127.0.0.1 仅本机；本机在监听不等于公网放行，"
+  echo "云安全组要单独核对，这里无法确认。面板端口和业务端口不要混为一谈。"
+}
+
+tool_xui_security() {
+  echo "== 3x-ui 安全检查（只读）=="
+  echo "本机版本：$(tool_xui_version)；搭子锁定审核版本：v3.12.0。"
+  echo "  版本是否最新这里不下结论，用菜单 8 更新检查联网核对；太旧的版本先备份再升级。"
+  local lines panel
+  lines=$(tool_xui_listener_lines)
+  panel=$(printf '%s\n' "$lines" | grep -E 'x-ui' | grep -v 'xray' || true)
+  if [ -z "$panel" ]; then
+    echo "面板入口暴露：无法确认（没看到面板监听，可能没运行或无权限看进程名）。"
+  elif printf '%s\n' "$panel" | grep -qE '0\.0\.0\.0:|\[::\]:|\*:|:::'; then
+    echo "面板入口暴露：面板在对外监听（0.0.0.0/[::]）。这不等于一定公网可达，"
+    echo "  还要看防火墙和云安全组；但只要放行，公网就能摸到登录页，必须强密码+2FA，"
+    echo "  更好是只绑本机/走隧道，或面板走 HTTPS 并改随机路径。"
+  else
+    echo "面板入口暴露：面板监听看起来仅限本机或指定地址："
+    printf '%s\n' "$panel" | sed 's/^/  /'
+    echo "  云安全组是否放行这里无法确认。"
+  fi
+  echo "2FA 是否开启：无法确认（搭子不读面板数据库里的账号设置）。请登录面板到设置里核对，没开就开。"
+  echo "面板密码强度：无法确认（搭子不读密码）。请确认不是默认/弱口令，访问路径不是默认路径。"
+  local db perm
+  db=$(tool_sysroot_path /etc/x-ui/x-ui.db)
+  if [ -f "$db" ]; then
+    perm=$(stat -c '%a' "$db" 2>/dev/null || stat -f '%Lp' "$db" 2>/dev/null || echo "无法确认")
+    echo "数据库文件权限：$perm（$db，含账号与节点配置，不应让其他用户可读）"
+  else
+    echo "数据库文件：没找到 $db，无法确认权限。"
+  fi
+  echo "提醒：升级、改端口、动防火墙前，先用菜单 6 备份；备份文件含敏感信息，不要外发。"
+}
+
+tool_xui_service_manage() {
+  echo "== 3x-ui 服务管理（systemctl x-ui）=="
+  echo "当前状态：$(tool_xui_service_state)"
+  echo "  1 启动面板服务（面板和业务节点一起恢复）"
+  echo "  2 停止面板服务（面板打不开，已连接的业务节点也会中断）"
+  echo "  3 重启面板服务（面板和业务节点短暂中断，连接会断开重连）"
+  echo "  0 返回"
+  local choice action=""
+  printf '请选择 [0-3]：'
+  IFS= read -r choice || return 2
+  case "$choice" in
+    1) action="start" ;;
+    2) action="stop" ;;
+    3) action="restart" ;;
+    0|"") echo "已返回，没有操作服务。"; return 0 ;;
+    *) echo "没看懂「$choice」，没有操作服务。" >&2; return 2 ;;
+  esac
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+    echo "测试模式：本会执行 systemctl $action x-ui，未真正执行。"
+    return 0
+  fi
+  if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
+    tool_xui_sudo_hint
+    return 2
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    echo "没有 systemctl，无法管理服务，未执行。" >&2
+    return 1
+  fi
+  if [ "$action" = "start" ]; then
+    tool_require_fn confirm_yes "启动 x-ui" || return 1
+    confirm_yes "确认启动 x-ui 服务吗？" || { echo "已取消。"; return 2; }
+  else
+    tool_require_fn confirm_danger "systemctl $action x-ui" || return 1
+    if ! confirm_danger "确认对 x-ui 执行 $action 吗？面板和业务节点会中断。"; then
+      echo "已取消，没有操作服务。"
+      return 2
     fi
-    dest="$dest_dir/x-ui.db"
-    if mkdir -p "$dest_dir" && cp "$db" "$dest" && chmod 600 "$dest"; then
-      echo "数据库已备份：$dest（权限 600；含面板账号等敏感信息，不要外发）"
+  fi
+  if ! systemctl "$action" x-ui; then
+    echo "systemctl $action x-ui 执行失败，服务状态：$(tool_xui_service_state)。请看 journalctl -u x-ui。" >&2
+    tool_history run "xui service $action failed"
+    return 1
+  fi
+  echo "已执行 systemctl $action x-ui，当前状态：$(tool_xui_service_state)"
+  tool_history run "xui service $action exit=0"
+  return 0
+}
+
+# 备份内部实现：$1=ask 时先确认。成功后 TOOL_XUI_LAST_BACKUP 为备份目录。
+TOOL_XUI_LAST_BACKUP=""
+tool_xui_backup_internal() {
+  local ask="${1:-}"
+  local db cfg etc_dir dest_dir stamp
+  db=$(tool_sysroot_path /etc/x-ui/x-ui.db)
+  cfg=$(tool_sysroot_path /usr/local/x-ui/bin/config.json)
+  etc_dir=$(tool_sysroot_path /etc/x-ui)
+  if [ ! -f "$db" ]; then
+    echo "没找到数据库 $db，无法备份（可能没装或装在别的位置）。没有生成备份。" >&2
+    return 1
+  fi
+  if [ ! -r "$db" ]; then
+    echo "数据库 $db 读不了（权限不足）。" >&2
+    tool_xui_sudo_hint
+    return 1
+  fi
+  echo "将备份：数据库 $db"
+  [ -f "$cfg" ] && echo "        Xray 配置 $cfg"
+  echo "        $etc_dir 下的证书/密钥文件（如有）"
+  echo "备份含面板账号与节点配置等敏感信息，只存本机状态目录（权限 700/600），不要外发。"
+  echo "面板运行中直接复制数据库可能拿到不一致的副本；有 sqlite3 时用其在线备份，没有时建议先停服再备。"
+  if [ "$ask" = "ask" ]; then
+    tool_require_fn confirm_yes "备份 3x-ui" || return 1
+    confirm_yes "确认备份 3x-ui 吗？" || { echo "已取消，没有备份。"; return 2; }
+  fi
+  stamp=$(date +%Y%m%d%H%M%S)
+  dest_dir="$(tool_xui_state_base)/backups/xui-$stamp"
+  if [ -e "$dest_dir" ]; then
+    dest_dir="$dest_dir-$$"
+  fi
+  mkdir -p "$dest_dir/etc-x-ui" || { echo "建备份目录失败：$dest_dir" >&2; return 1; }
+  chmod 700 "$dest_dir" 2>/dev/null || true
+  local copied=0 f base rel
+  # 数据库：优先 sqlite3 在线备份，失败退回复制并明说
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v sqlite3 >/dev/null 2>&1; then
+    if sqlite3 "$db" ".backup '$dest_dir/etc-x-ui/x-ui.db'" 2>/dev/null \
+       && [ -s "$dest_dir/etc-x-ui/x-ui.db" ]; then
+      echo "数据库已用 sqlite3 在线备份。"
     else
-      echo "数据库备份失败：$db -> $dest，请检查权限和磁盘空间。" >&2
-      tool_history run "xui check backup-failed"
+      echo "sqlite3 在线备份失败，退回直接复制（面板运行中可能不一致）。" >&2
+      cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { echo "数据库复制失败。" >&2; return 1; }
+    fi
+  else
+    cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { echo "数据库复制失败。" >&2; return 1; }
+  fi
+  copied=$((copied + 1))
+  if [ -f "$cfg" ]; then
+    mkdir -p "$dest_dir/usr-local-x-ui-bin"
+    if cp "$cfg" "$dest_dir/usr-local-x-ui-bin/config.json"; then
+      copied=$((copied + 1))
+    else
+      echo "Xray 配置复制失败：$cfg（备份不完整）" >&2
       return 1
     fi
   else
-    echo "没找到数据库 $db，无法备份（可能装在别的位置），无法确认。"
+    echo "没找到 Xray 配置 $cfg，本次只备数据库和证书（如有）；恢复时配置由面板按数据库重新生成，无法确认完全一致。"
   fi
-  echo "安全提醒：面板端口不要裸奔公网弱口令；确认强密码、已开 2FA、面板走 HTTPS 或仅本机/隧道访问；升级前先备份数据库。"
-  tool_history run "xui check exit=0"
+  if [ -d "$etc_dir" ]; then
+    for f in "$etc_dir"/*.pem "$etc_dir"/*.crt "$etc_dir"/*.key "$etc_dir"/*.cer; do
+      [ -f "$f" ] || continue
+      base=$(basename "$f")
+      if cp "$f" "$dest_dir/etc-x-ui/$base"; then
+        copied=$((copied + 1))
+      else
+        echo "证书/密钥复制失败：$f（备份不完整）" >&2
+        return 1
+      fi
+    done
+  fi
+  {
+    echo "created=$(date '+%Y-%m-%d %H:%M:%S')"
+    echo "xui_version=$(tool_xui_version)"
+    echo "locked_install_version=v3.12.0"
+  } > "$dest_dir/backup-info.txt"
+  # 清单校验和：恢复验证时逐文件核对
+  : > "$dest_dir/manifest.sha256"
+  local entry
+  for entry in "$dest_dir/etc-x-ui"/* "$dest_dir/usr-local-x-ui-bin"/*; do
+    [ -f "$entry" ] || continue
+    rel=${entry#"$dest_dir"/}
+    printf '%s  %s\n' "$(tool_sha256_of "$entry")" "$rel" >> "$dest_dir/manifest.sha256"
+  done
+  chmod 600 "$dest_dir"/etc-x-ui/* "$dest_dir/backup-info.txt" "$dest_dir/manifest.sha256" 2>/dev/null || true
+  if [ -d "$dest_dir/usr-local-x-ui-bin" ]; then
+    chmod 600 "$dest_dir"/usr-local-x-ui-bin/* 2>/dev/null || true
+  fi
+  # 校验：清单里每个文件都存在且非空、校验和对得上
+  local hash path actual
+  while read -r hash path; do
+    [ -n "${hash:-}" ] || continue
+    if [ ! -s "$dest_dir/$path" ]; then
+      echo "备份校验失败：$path 缺失或为空，备份不可靠：$dest_dir" >&2
+      return 1
+    fi
+    actual=$(tool_sha256_of "$dest_dir/$path")
+    if [ -n "$actual" ] && [ "$actual" != "$hash" ]; then
+      echo "备份校验失败：$path 校验和对不上，备份不可靠：$dest_dir" >&2
+      return 1
+    fi
+  done < "$dest_dir/manifest.sha256"
+  TOOL_XUI_LAST_BACKUP="$dest_dir"
+  echo "备份完成并校验通过：$dest_dir（$copied 个文件，清单 manifest.sha256）"
+  echo "说明：本机备份不是异地容灾，机器坏了备份也跟着没；重要时另拷一份到别处（注意敏感）。"
+  tool_history run "xui backup ok"
   return 0
+}
+
+tool_xui_backup() {
+  echo "== 备份 3x-ui（数据库+配置+证书到状态目录）=="
+  tool_xui_backup_internal ask
+}
+
+# 验证一份备份：完整性（清单校验和/数据库非空/sqlite 完整性）+ 版本提示。
+# 只验证不恢复；验证通过也不等于保证能直接恢复，恢复另走危险确认。
+tool_xui_verify_backup() {
+  local dir="$1" ok=1
+  echo "验证备份：$dir"
+  if [ ! -d "$dir" ]; then
+    echo "  备份目录不存在，无法验证。" >&2
+    return 1
+  fi
+  if [ -f "$dir/backup-info.txt" ]; then
+    sed 's/^/  /' "$dir/backup-info.txt"
+  else
+    echo "  没有 backup-info.txt（旧版备份或手工副本），备份时的版本无法确认。"
+  fi
+  local db="$dir/etc-x-ui/x-ui.db"
+  # 兼容旧版单文件备份布局（x-ui.db 直接在备份目录下）
+  [ -f "$db" ] || db="$dir/x-ui.db"
+  if [ -s "$db" ]; then
+    echo "  数据库存在且非空：$db"
+  else
+    echo "  数据库缺失或为空，备份不完整。" >&2
+    ok=0
+  fi
+  if [ -f "$dir/manifest.sha256" ]; then
+    local hash path actual
+    while read -r hash path; do
+      [ -n "${hash:-}" ] || continue
+      if [ ! -s "$dir/$path" ]; then
+        echo "  清单文件缺失或为空：$path" >&2
+        ok=0
+        continue
+      fi
+      actual=$(tool_sha256_of "$dir/$path")
+      if [ -z "$actual" ]; then
+        echo "  本机没有 sha256 工具，$path 校验和无法确认。" >&2
+        ok=0
+      elif [ "$actual" != "$hash" ]; then
+        echo "  校验和对不上：$path（文件可能损坏或被改过）" >&2
+        ok=0
+      fi
+    done < "$dir/manifest.sha256"
+    [ "$ok" -eq 1 ] && echo "  清单校验和全部对上。"
+  else
+    echo "  没有 manifest.sha256，文件完整性无法逐项确认（旧版备份）。" >&2
+    ok=0
+  fi
+  if [ -s "$db" ] && command -v sqlite3 >/dev/null 2>&1; then
+    local integ
+    integ=$(sqlite3 "$db" 'PRAGMA integrity_check;' 2>/dev/null | head -n 1) || integ=""
+    if [ "$integ" = "ok" ]; then
+      echo "  sqlite 完整性检查：ok"
+    else
+      echo "  sqlite 完整性检查未通过或无法确认（结果：${integ:-无输出}）。" >&2
+      ok=0
+    fi
+  elif [ -s "$db" ]; then
+    echo "  本机没有 sqlite3，数据库内部完整性无法确认。"
+  fi
+  echo "  版本兼容提示：本机当前版本 $(tool_xui_version)；备份版本见上。"
+  echo "  跨大版本恢复可能因数据库结构变化失败，搭子无法保证兼容；未验证通过前不要标可直接恢复。"
+  [ "$ok" -eq 1 ]
+}
+
+tool_xui_restore() {
+  echo "== 恢复验证（先验证完整性，真正恢复要危险确认+先备份现状）=="
+  local base="$1"
+  local -a backups=()
+  local entry
+  for entry in "$base"/backups/xui-*; do
+    [ -d "$entry" ] && backups+=("$entry")
+  done
+  if [ "${#backups[@]}" -eq 0 ]; then
+    echo "状态目录里还没有 3x-ui 备份（$base/backups/xui-*）。先用菜单 6 备份。"
+    return 0
+  fi
+  local i=1
+  for entry in "${backups[@]}"; do
+    echo "  $i $entry"
+    i=$((i + 1))
+  done
+  echo "  0 返回"
+  local choice dir=""
+  printf '选要验证的备份编号：'
+  IFS= read -r choice || return 2
+  case "$choice" in
+    0|"") echo "已返回，没有恢复。"; return 0 ;;
+    *[!0-9]*) echo "没看懂「$choice」，没有恢复。" >&2; return 2 ;;
+    *)
+      if [ "$choice" -ge 1 ] && [ "$choice" -le "${#backups[@]}" ]; then
+        dir="${backups[$((choice - 1))]}"
+      else
+        echo "编号超出范围，没有恢复。" >&2
+        return 2
+      fi
+      ;;
+  esac
+  tool_xui_restore_dir "$dir"
+}
+
+# 恢复指定一份 3x-ui 备份（变更与恢复菜单数字选择后也走这里）：
+# 先验证完整性，危险确认后先备份现状，恢复后验证，失败退回现状备份。
+tool_xui_restore_dir() {
+  local dir="$1"
+  if ! tool_xui_verify_backup "$dir"; then
+    echo "验证未通过：这份备份不能标可直接恢复，已停止，没有动现有 3x-ui。" >&2
+    tool_history run "xui restore verify-failed"
+    return 1
+  fi
+  echo "验证通过。真正恢复会覆盖现有数据库/配置/证书，面板和业务节点会中断重启。"
+  tool_require_fn confirm_danger "恢复 3x-ui 备份" || return 1
+  if ! confirm_danger "确认用 $dir 恢复吗？会先备份现状，恢复失败尽量退回现状备份。"; then
+    echo "已取消，只做了验证，没有恢复。"
+    return 0
+  fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
+    tool_xui_sudo_hint
+    return 2
+  fi
+  # 先备份现状，备不下来就不恢复
+  echo "先备份现状……"
+  if ! tool_xui_backup_internal; then
+    echo "现状备份失败，已停止恢复，现有 3x-ui 未动。" >&2
+    return 1
+  fi
+  local pre_restore="$TOOL_XUI_LAST_BACKUP"
+  echo "现状已备份：$pre_restore"
+  local db_src="$dir/etc-x-ui/x-ui.db"
+  [ -f "$db_src" ] || db_src="$dir/x-ui.db"
+  local db_dst cfg_src cfg_dst etc_dst f base_name
+  db_dst=$(tool_sysroot_path /etc/x-ui/x-ui.db)
+  cfg_src="$dir/usr-local-x-ui-bin/config.json"
+  cfg_dst=$(tool_sysroot_path /usr/local/x-ui/bin/config.json)
+  etc_dst=$(tool_sysroot_path /etc/x-ui)
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl stop x-ui || echo "警告：停服失败，继续恢复可能拿到不一致状态。" >&2
+  fi
+  mkdir -p "$etc_dst" "$(dirname "$db_dst")" || { echo "建目标目录失败，恢复中止。" >&2; return 1; }
+  local restore_ok=1
+  cp "$db_src" "$db_dst" || restore_ok=0
+  if [ "$restore_ok" -eq 1 ]; then chmod 600 "$db_dst" 2>/dev/null || true; fi
+  if [ "$restore_ok" -eq 1 ] && [ -f "$cfg_src" ]; then
+    mkdir -p "$(dirname "$cfg_dst")"
+    cp "$cfg_src" "$cfg_dst" || restore_ok=0
+  fi
+  if [ "$restore_ok" -eq 1 ]; then
+    for f in "$dir"/etc-x-ui/*.pem "$dir"/etc-x-ui/*.crt "$dir"/etc-x-ui/*.key "$dir"/etc-x-ui/*.cer; do
+      [ -f "$f" ] || continue
+      base_name=$(basename "$f")
+      cp "$f" "$etc_dst/$base_name" || restore_ok=0
+    done
+  fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl start x-ui || restore_ok=0
+    sleep 2
+    [ "$(systemctl is-active x-ui 2>/dev/null)" = "active" ] || restore_ok=0
+  fi
+  if [ "$restore_ok" -ne 1 ]; then
+    echo "恢复后验证未通过，尝试退回现状备份 $pre_restore ……" >&2
+    if [ -f "$pre_restore/etc-x-ui/x-ui.db" ]; then
+      if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl stop x-ui || true
+      fi
+      cp "$pre_restore/etc-x-ui/x-ui.db" "$db_dst" || true
+      if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl start x-ui || true
+      fi
+      echo "已尝试退回现状数据库，服务状态：$(tool_xui_service_state)。请登录面板核对。" >&2
+    else
+      echo "现状备份里没有数据库可退回，请手动处理，现状备份在 $pre_restore。" >&2
+    fi
+    tool_history run "xui restore failed-rolled-back"
+    return 1
+  fi
+  echo "恢复完成，服务状态：$(tool_xui_service_state)。请登录面板核对账号、入站和证书。"
+  echo "现状备份保留在：$pre_restore（确认无误前不要删）"
+  tool_history run "xui restore ok"
+  return 0
+}
+
+tool_xui_update_check() {
+  echo "== 3x-ui 更新检查（只查，不自动升级）=="
+  echo "本机版本：$(tool_xui_version)"
+  echo "搭子锁定审核的安装版本：v3.12.0（新装时装这个，不代表最新）"
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+    echo "测试模式不联网，最新版本无法确认。"
+  elif command -v curl >/dev/null 2>&1; then
+    local latest
+    latest=$(curl -fsSL --connect-timeout 10 --max-time 20 \
+      "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" 2>/dev/null \
+      | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1) || latest=""
+    if [ -n "$latest" ]; then
+      echo "上游最新发布：$latest（GitHub Releases，只读查询）"
+    else
+      echo "联网查询失败，最新版本无法确认（网络或 GitHub 接口问题）。"
+    fi
+  else
+    echo "没有 curl，最新版本无法确认。"
+  fi
+  echo "升级提醒：搭子不自动升级、已装不覆盖重装。真要升级，先用菜单 6 备份，"
+  echo "再按 3x-ui 官方方式升级；升级后回来用菜单 2 看状态、菜单 4 分开查面板与业务端口。"
+}
+
+tool_xui_install() {
+  if tool_xui_installed; then
+    echo "本机已装 3x-ui，不覆盖安装（覆盖可能重置面板账号、路径和节点配置）。"
+    echo "要管现有面板用菜单 2 状态 / 3 服务 / 6 备份 / 8 更新检查；真要重装请先备份并自行按官方方式处理。"
+    return 2
+  fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
+    echo "安装 3x-ui 需要管理员权限。" >&2
+    tool_xui_sudo_hint
+    return 2
+  fi
+  echo "本机未检测到 3x-ui，下面是锁定版本安装流程（危险确认后才下载运行）。"
+  tool_run_external xui
+}
+
+# 管理中心入口：已装默认状态管理；非 tty 只打印状态摘要不进交互。
+tool_xui_center() {
+  if [ "$#" -gt 0 ]; then
+    echo "xui 不接受额外参数：$*（进管理中心用数字选择）" >&2
+    return 2
+  fi
+  local installed=0
+  tool_xui_installed && installed=1
+  if ! tool_is_tty; then
+    if [ "$installed" -eq 1 ]; then
+      echo "3x-ui 已安装：状态检查摘要（非交互终端，只打印不进菜单）"
+      tool_xui_status
+      echo "进管理中心（服务/端口/安全/备份/恢复/更新检查）请在终端里运行 vpsdazi 后选 xui。"
+      return 0
+    fi
+    echo "本机未检测到 3x-ui。安装需要交互终端确认，当前不是交互终端，已拒绝执行。" >&2
+    return 2
+  fi
+  if [ "$installed" -eq 1 ]; then
+    tool_xui_status
+    echo ""
+  fi
+  local choice rc
+  while true; do
+    echo "== 3x-ui 管理中心 =="
+    if [ "$installed" -eq 1 ]; then
+      echo "  1 安装（本机已装，不覆盖安装）"
+    else
+      echo "  1 安装 3x-ui（锁定审核版本 v3.12.0，未装推荐先选这个）"
+    fi
+    echo "  2 运行状态（面板/Xray/服务/日志摘要，只读）"
+    echo "  3 服务管理（启动/停止/重启，确认后执行）"
+    echo "  4 端口检查（面板端口与业务端口分开，只读）"
+    echo "  5 安全检查（版本/入口暴露/2FA，只读，确认不了明说）"
+    echo "  6 备份（数据库+配置+证书到状态目录并校验）"
+    echo "  7 恢复验证（先验完整性，真正恢复危险确认+先备份现状）"
+    echo "  8 更新检查（只查不自动升级）"
+    echo "  0 返回"
+    printf '请选择 [0-8]：'
+    if ! IFS= read -r choice; then echo ""; return 0; fi
+    rc=0
+    case "$choice" in
+      0|"") return 0 ;;
+      1) tool_xui_install || rc=$? ;;
+      2) tool_xui_status || rc=$? ;;
+      3)
+        if [ "$installed" -eq 1 ]; then tool_xui_service_manage || rc=$?;
+        else echo "还没装 3x-ui，先选 1 安装。"; fi ;;
+      4) tool_xui_ports || rc=$? ;;
+      5) tool_xui_security || rc=$? ;;
+      6)
+        if [ "$installed" -eq 1 ]; then tool_xui_backup || rc=$?;
+        else echo "还没装 3x-ui，没有可备份的数据库，先选 1 安装。"; fi ;;
+      7) tool_xui_restore "$(tool_xui_state_base)" || rc=$? ;;
+      8) tool_xui_update_check || rc=$? ;;
+      *) echo "没看懂「$choice」，输入 0-8 选择。" ;;
+    esac
+    # 安装后刷新已装状态，菜单文案随之变化
+    if tool_xui_installed; then installed=1; else installed=0; fi
+    echo ""
+  done
 }
 
 # 外部适配器通用流程：说明 -> 确认 -> 下载 -> 校验 -> 运行 -> 清理 -> 记录
@@ -513,7 +1302,11 @@ tool_run_external() {
   fi
 
   local url="https://raw.githubusercontent.com/$repo/$commit/$path"
-  echo "== 运行已审核工具：$id =="
+  if [ "$id" = "nodequality" ]; then
+    echo "== 运行工具：$id（入口脚本锁定，但二次下载动态依赖未完整审核）=="
+  else
+    echo "== 运行已审核工具：$id =="
+  fi
   echo "来源：https://github.com/$repo"
   echo "锁定版本：commit $commit"
   echo "脚本：$path（sha256 $sha）"
@@ -581,9 +1374,179 @@ tool_run_external() {
   return "$rc"
 }
 
+
+# ---------- 任务向导：复用已有工具，逐步确认、可跳过、只读优先 ----------
+# 入口：工具箱 25 新机验收 / 26 网络排查 / 27 3x-ui 安装后检查，
+# 或 vpsdazi wizard new|network|xui。每步先说明再问，输入 y 才执行，
+# 回车/n 跳过，q 结束向导；执行工具前仍走 tool_run 的能力检查与确认。
+wizard_ask() { # $1=步号标题 $2=说明；0=执行 1=跳过 2=结束
+  echo ""
+  echo "-- $1 --"
+  echo "$2"
+  local ans=""
+  printf '执行这一步吗？[y 执行 / 回车跳过 / q 结束向导]：'
+  if ! IFS= read -r ans; then echo ""; return 2; fi
+  case "$ans" in
+    y|Y) return 0 ;;
+    q|Q) echo "向导结束，后面的步骤没有执行。"; return 2 ;;
+    *) echo "已跳过这一步。"; return 1 ;;
+  esac
+}
+
+wizard_step_tool() { # $1=标题 $2=说明 $3=工具ID [参数...]
+  local title="$1" desc="$2" id="$3"; shift 3
+  wizard_ask "$title" "$desc"
+  local rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  tool_run "$id" "$@" || echo "这一步没有成功（退出码 $?），看上面说明；向导继续下一步，你也可以 q 结束。"
+  return 0
+}
+
+wizard_new_machine() {
+  echo "== 向导：新机验收（工具箱 25）=="
+  echo "顺序：本机状态 → IP 信誉 → 三网回程 → 端口暴露。每步单独确认，可跳过；"
+  echo "只读检查优先，查 IP/线路会联网并在运行前再确认。验收结果只作参考，不等于安全保证。"
+  local rc
+  wizard_step_tool "1/4 本机状态（只读）" "看系统、内存、磁盘、失败服务，先确认机器本身正常。" overview; rc=$?
+  [ "$rc" -eq 2 ] && return 0
+  wizard_step_tool "2/4 IP 信誉（联网查询）" "查出口 IP 信誉与地区判断；本机 IP 会发给外部数据源，隐私模式不生成报告链接。" ipquality; rc=$?
+  [ "$rc" -eq 2 ] && return 0
+  wizard_step_tool "3/4 三网回程（仅查线路）" "默认仅查线路不测速、不上传报告；需 root 下载临时环境，运行前会再确认。" tcpquality; rc=$?
+  [ "$rc" -eq 2 ] && return 0
+  wizard_step_tool "4/4 端口暴露（只读）" "看本机监听与未知端口；本机监听不等于公网放行，云安全组另算。" listeners; rc=$?
+  [ "$rc" -eq 2 ] && return 0
+  echo ""
+  echo "新机验收向导走完。下一步建议：没配好的选首页 1 一条龙；要装面板去工具箱常用 4（xui）。"
+  return 0
+}
+
+wizard_network() {
+  echo "== 向导：网络排查（工具箱 26）=="
+  echo "顺序：三网回程 → MTR 持续探测 → 端口监听。先测再改，单次结果不能代表全天线路。"
+  local rc
+  wizard_step_tool "1/3 三网回程（仅查线路）" "看电信/联通/移动回程是否绕路；默认不测速、不上传，需 root，运行前再确认。" tcpquality; rc=$?
+  [ "$rc" -eq 2 ] && return 0
+  wizard_step_tool "2/3 MTR 持续探测" "对指定目标看持续延迟与丢包，执行时会问目标地址，Ctrl-C 停；缺包会先确认安装。" mtr; rc=$?
+  [ "$rc" -eq 2 ] && return 0
+  wizard_step_tool "3/3 端口监听（只读）" "确认服务在不在监听、监听在哪个地址；外部可达要从你电脑实际连接验证。" listeners; rc=$?
+  [ "$rc" -eq 2 ] && return 0
+  echo ""
+  echo "网络排查向导走完。线路问题多时段复测再下结论；本机参数别乱改，有明确瓶颈再考虑调优。"
+  return 0
+}
+
+wizard_xui_postinstall() {
+  echo "== 向导：3x-ui 安装后检查（工具箱 27）=="
+  echo "顺序：运行状态 → 端口分开看 → 安全检查 → 备份提醒。全程只读优先，备份单独确认。"
+  if ! tool_xui_installed; then
+    echo "本机未检测到 3x-ui，先去工具箱常用 4（xui）安装，装完再回来跑这个向导。没有执行任何检查。"
+    return 2
+  fi
+  local rc
+  wizard_ask "1/4 运行状态（只读）" "看面板/Xray 进程、服务状态、数据库与日志摘要。"; rc=$?
+  if [ "$rc" -eq 0 ]; then tool_xui_status; elif [ "$rc" -eq 2 ]; then return 0; fi
+  wizard_ask "2/4 端口检查（只读）" "面板端口与业务端口分开看，确认管理入口暴露范围。"; rc=$?
+  if [ "$rc" -eq 0 ]; then tool_xui_ports; elif [ "$rc" -eq 2 ]; then return 0; fi
+  wizard_ask "3/4 安全检查（只读）" "看版本、面板入口暴露、数据库权限；2FA 与密码强度确认不了会明说，请登录面板核对。"; rc=$?
+  if [ "$rc" -eq 0 ]; then tool_xui_security; elif [ "$rc" -eq 2 ]; then return 0; fi
+  wizard_ask "4/4 备份提醒" "刚装好/刚改完配置先备份：数据库+配置+证书到状态目录并校验清单。备份含敏感信息，只存本机。"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    tool_xui_backup || echo "备份没有完成（退出码 $?），看上面说明；也可以进 xui 管理中心菜单 6 重试。"
+  elif [ "$rc" -eq 2 ]; then return 0; fi
+  echo ""
+  echo "3x-ui 安装后检查走完。记住：强密码+2FA、面板路径随机、备份另拷一份到异地（注意敏感）。"
+  return 0
+}
+
+tool_wizard() {
+  case "${1:-}" in
+    new|new-machine|25) wizard_new_machine ;;
+    network|26) wizard_network ;;
+    xui|xui-check|27) wizard_xui_postinstall ;;
+    *) echo "用法：vpsdazi wizard new|network|xui（新机验收/网络排查/3x-ui 安装后检查）" >&2; return 2 ;;
+  esac
+}
+
 # ---------- 主分发 ----------
 
+# 执行后中文总结框架：检测了什么/发现什么/意义/下一步。
+# 发现只引用退出码与上面真实输出，不编造工具没测到的数据。
+tool_result_summary() {
+  local id="$1" rc="$2" what="" meaning="" next=""
+  case "$id" in
+    overview|htop|ncdu|failed-services|listeners|firewall-check|apt-diagnose)
+      what="本机状态/资源/端口/服务（只读）"
+      meaning="这是本机证据，不等于公网可达或线路好坏"
+      next="有异常项VPS故障排查（首页 3）；正常就别乱改参数" ;;
+    ipquality)
+      what="出口 IP 信誉与地区判断"
+      meaning="信誉结果是外部数据源的判断，不保证 IP 一定干净或一定被封"
+      next="结合实际使用（解锁/登录风控）判断；换 IP 前先多时段复查" ;;
+    tcpquality)
+      what="三网回程线路（默认仅查线路不测速）"
+      meaning="单次回程不代表全天，晚高峰可能不同"
+      next="多时段复测再决定换线路或调优；需要测速再单独确认" ;;
+    nodequality)
+      what="整机综合测评（入口脚本锁定，但二次下载动态依赖未完整审核）"
+      meaning="综合报告只作新机成色参考，不能代替安全验收"
+      next="看报告异常项逐个核实；安全项回一条龙/3x-ui 安全检查" ;;
+    xui)
+      what="3x-ui 面板状态/端口/安全/备份（按你在管理中心选的项）"
+      meaning="本机状态不证明公网能连上，云安全组与域名另算"
+      next="强密码+2FA、备份另拷异地；升级前先备份" ;;
+    tcpfit)
+      what="TCP 网络参数调优"
+      meaning="调优效果要看实际线路，参数不是越大越好"
+      next="观察一段时间；变差用 tcpfit 菜单 rollback 回滚" ;;
+    mtr|iperf3|vnstat)
+      what="指定目标延迟丢包/两端带宽/流量统计"
+      meaning="测的是这一段路径或这一段时间，不代表全天全网"
+      next="多时段复测；线路问题再看三网回程向导 26" ;;
+    dns-cert)
+      what="域名解析与 443 证书（只读联网查询）"
+      meaning="本机解析结果不等于全球解析都已生效"
+      next="解析不对去域名商改记录；证书快到期提前续" ;;
+    backup-local|rsync)
+      what="本机备份列表/文件同步"
+      meaning="本机备份不是异地容灾；同步结果以目标端实际文件为准"
+      next="重要数据另做异地备份并定期验证能恢复" ;;
+    apt-base|timezone-sync|journal-limit|swap-zram|bbr|ssh-key|fail2ban)
+      what="单项系统配置（改前备份、失败回滚该步）"
+      meaning="单项完成不等于整机初始化完成"
+      next="回首页 4 看配置变化；整套配好选首页 1 一条龙验收" ;;
+    *)
+      what="该工具的检查/执行结果（见上面输出）"
+      meaning="结果只覆盖这次实际测到的范围"
+      next="按上面输出的下一步处理；不确定就先别改参数" ;;
+  esac
+  echo ""
+  echo "---- 中文总结（$id）----"
+  echo "检测了什么：$what"
+  if [ "$rc" -eq 0 ]; then
+    echo "发现什么：执行完成（退出码 0），具体数值看上面真实输出。"
+  else
+    echo "发现什么：执行未成功（退出码 $rc），原因看上面报错；没有把失败说成成功。"
+  fi
+  echo "意义：$meaning。"
+  echo "下一步：$next。"
+}
+
 tool_run() {
+  tool_run_dispatch "$@"
+  local rc=$?
+  # 只对真正执行过（成功/失败）的可执行工具做总结；拒绝/取消（2）不总结
+  if [ "$rc" -ne 2 ] && [ -n "${1:-}" ]; then
+    local st
+    st=$(tool_catalog_line "$1" | cut -f16)
+    case "$st" in
+      enabled|reviewed) tool_result_summary "$1" "$rc" ;;
+    esac
+  fi
+  return "$rc"
+}
+
+
+tool_run_dispatch() {
   local id="${1:-}"
   if [ -z "$id" ]; then
     echo "用法：tool_run <工具ID>" >&2
@@ -597,15 +1560,17 @@ tool_run() {
     return 2
   fi
   local f_id f_cat f_name f_up f_grade f_cost f_desc f_cannot f_kw f_benefit \
-        f_down f_suit f_notsuit f_effects f_type f_status f_risk f_reviewed
+        f_down f_suit f_notsuit f_effects f_type f_status f_risk f_reviewed \
+        f_priority f_sort_basis f_stars_at f_community_at
   IFS="$(printf '\t')" read -r f_id f_cat f_name f_up f_grade f_cost f_desc \
     f_cannot f_kw f_benefit f_down f_suit f_notsuit f_effects f_type \
-    f_status f_risk f_reviewed <<EOF
+    f_status f_risk f_reviewed f_priority f_sort_basis f_stars_at f_community_at <<EOF
 $line
 EOF
   # 用不到的字段也要引用一次，避免 set -u 与 shellcheck 误报
   : "$f_id" "$f_cat" "$f_up" "$f_grade" "$f_cost" "$f_desc" "$f_cannot" \
-    "$f_kw" "$f_benefit" "$f_down" "$f_suit" "$f_notsuit" "$f_effects" "$f_risk" "$f_reviewed"
+    "$f_kw" "$f_benefit" "$f_down" "$f_suit" "$f_notsuit" "$f_effects" "$f_risk" "$f_reviewed" \
+    "$f_priority" "$f_sort_basis" "$f_stars_at" "$f_community_at"
 
   case "$f_status" in
     reference)
@@ -623,14 +1588,10 @@ EOF
         echo "$id 状态异常（reviewed 但类型不是 external），已拒绝执行。" >&2
         return 2
       fi
+      tool_capability_check "$id" "$@" || return 2
       if [ "$id" = "xui" ]; then
-        local xui_dir
-        xui_dir=$(tool_sysroot_path /usr/local/x-ui)
-        if [ -d "$xui_dir" ] || command -v x-ui >/dev/null 2>&1; then
-          tool_xui_installed_check
-          return $?
-        fi
-        echo "本机未检测到 3x-ui（$xui_dir 不存在且没有 x-ui 命令），下面是安装流程。"
+        tool_xui_center "$@"
+        return $?
       fi
       tool_run_external "$id" "$@"
       return $?
@@ -640,6 +1601,7 @@ EOF
         echo "$id 状态异常（enabled 但类型不是 internal），已拒绝执行。" >&2
         return 2
       fi
+      tool_capability_check "$id" "$@" || return 2
       case "$id" in
         apt-base|timezone-sync|journal-limit|swap-zram|bbr|ssh-key|fail2ban)
           tool_write_gate || return 2

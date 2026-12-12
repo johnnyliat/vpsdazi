@@ -34,9 +34,9 @@ else
   echo "skip - shellcheck 未安装，只做 bash -n"
 fi
 
-# 2 工具目录：18 列、ID 唯一、执行状态合法、五工具与分类
-if awk -F'\t' '!/^#/{ if (NF!=18) exit 1; for(i=1;i<=18;i++) if($i=="") exit 1 }' catalog/tools.tsv; then
-  ok "工具卡字段齐全（18字段非空）"
+# 2 工具目录：22 列、ID 唯一、执行状态合法、五工具与分类
+if awk -F'\t' '!/^#/{ if (NF!=22) exit 1; for(i=1;i<=22;i++) if($i=="") exit 1 }' catalog/tools.tsv; then
+  ok "工具卡字段齐全（22字段非空）"
 else bad "工具卡字段齐全"; fi
 dup=$(awk -F'\t' '!/^#/{print $1}' catalog/tools.tsv | sort | uniq -d | wc -l | tr -d ' ')
 if [ "$dup" -eq 0 ]; then ok "工具 ID 唯一"; else bad "工具 ID 唯一（重复 $dup）"; fi
@@ -47,16 +47,21 @@ for id in xui ipquality tcpquality nodequality tcpfit; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' catalog/tools.tsv)
   if [ "$st" = "reviewed" ]; then ok "我的常用 $id 已审核可执行"; else bad "我的常用 $id 状态（实际 $st）"; fi
 done
-cats=$(awk -F'\t' '!/^#/{split($2,a,":"); print a[2]}' catalog/tools.tsv | sort -u | wc -l | tr -d ' ')
-if [ "$cats" -eq 10 ]; then ok "工具箱十个子类"; else bad "工具箱十个子类（实际 $cats）"; fi
-groups=$(awk -F'\t' '!/^#/{split($2,a,":"); print a[1]}' catalog/tools.tsv | sort -u | wc -l | tr -d ' ')
-if [ "$groups" -eq 3 ]; then ok "工具箱三大类"; else bad "工具箱三大类（实际 $groups）"; fi
-g2=$(awk -F'\t' '!/^#/{split($2,a,":"); if(a[1]=="2") print $1}' catalog/tools.tsv | paste -sd' ' -)
-if [ "$g2" = "xui dns-cert ipquality tcpquality" ]; then ok "第二类只收3x-ui线"; else bad "第二类只收3x-ui线（实际 $g2）"; fi
+cats=$(awk -F'\t' '!/^#/{print $2}' catalog/tools.tsv | sort -u | wc -l | tr -d ' ')
+if [ "$cats" -eq 10 ]; then ok "工具箱九大分类加高风险共十个编号"; else bad "工具箱分类编号数（实际 $cats）"; fi
+if awk -F'\t' '!/^#/ && $2 !~ /^(0[1-9]|10)$/ {exit 1}' catalog/tools.tsv; then
+  ok "category 只存 01-10 编号"
+else bad "category 只存 01-10 编号"; fi
+for pair in overview:01 apt-base:01 ipquality:02 tcpquality:03 iperf3:03 vnstat:03 speedtest:03 nodequality:04 ssh-key:05 xui:06 warp:07 dns-cert:08 backup-local:09 dd-reinstall:10; do
+  id="${pair%%:*}"; want="${pair##*:}"
+  got=$(awk -F'\t' -v id="$id" '$1==id{print $2}' catalog/tools.tsv)
+  if [ "$got" = "$want" ]; then ok "分类映射 $id=$want"; else bad "分类映射 $id=$want（实际 $got）"; fi
+done
 if grep -q "V0\.1" catalog/tools.tsv; then bad "目录无 V0.1 字样"; else ok "目录无 V0.1 字样"; fi
 
 # 3 CLI 基础
-out=$("${BIN[@]}" --version); assert_contains "--version" "$out" "vpsdazi 1.0.0"
+bin_ver=$(sed -n 's/^VPSDAZI_VERSION="\(.*\)"/\1/p' bin/vpsdazi | head -n1)
+out=$("${BIN[@]}" --version); assert_contains "--version 与 bin 版本一致" "$out" "vpsdazi $bin_ver"
 out=$("${BIN[@]}" --help); assert_contains "--help 含 toolbox" "$out" "toolbox"
 assert_contains "--help 含 run" "$out" "vpsdazi run"
 assert_contains "--help 含 check --plan" "$out" "check --plan"
@@ -105,17 +110,33 @@ assert_contains "已有Swap保留" "$out" "2048"
 # 7 工具箱与搜索
 unset VPSDAZI_FIXTURE_DIR
 out=$("${BIN[@]}" toolbox); assert_contains "工具箱我的常用" "$out" "我的常用"
-assert_contains "工具箱第一类单项" "$out" "开机调优（单项入口）"
-assert_contains "工具箱第二类" "$out" "只收 3x-ui"
-assert_contains "工具箱第三类" "$out" "第三类 VPS 更好用"
+for name in 服务器状态与磁盘 "IP 信息与解锁" 线路延迟与测速 整机跑分与测评 "SSH 与安全防护" 面板与应用管理 内存与网络调优 "域名 DNS 与证书" 备份恢复与迁移 "20 候选库" "21 高风险专区" "22 搜索" "23 我的收藏" "24 最近使用"; do
+  assert_contains "工具箱总览含 $name" "$out" "$name"
+done
+assert_not_contains "工具箱总览无三大类" "$out" "三大类"
+assert_not_contains "工具箱总览无子类" "$out" "子类"
+assert_not_contains "工具箱总览无 a/b/c" "$out" "a/b/c"
 assert_contains "工具箱计划接入标注" "$out" "计划接入"
-out=$("${BIN[@]}" toolbox 1); assert_contains "toolbox 1 开机调优" "$out" "更新与基础包"
-out=$("${BIN[@]}" toolbox 2); assert_contains "toolbox 2 3x-ui线" "$out" "3x-ui 管理"
-case "$out" in *WARP*|*Docker*) bad "toolbox 2 不混其他网络工具" ;; *) ok "toolbox 2 不混其他网络工具" ;; esac
-out=$("${BIN[@]}" toolbox 3); assert_contains "toolbox 3 更好用" "$out" "融合怪"
+out=$("${BIN[@]}" toolbox 1); assert_contains "toolbox 1 状态与磁盘" "$out" "本机概览"
+assert_contains "toolbox 1 含基础包" "$out" "更新与基础包"
+out=$("${BIN[@]}" toolbox 2); assert_contains "toolbox 2 IP信息" "$out" "IP 信誉"
+case "$out" in *流媒体解锁检查*) bad "toolbox 2 不混排计划接入" ;; *) ok "toolbox 2 不混排计划接入" ;; esac
+out=$("${BIN[@]}" toolbox 3); assert_contains "toolbox 3 线路测速" "$out" "三网回程"
+assert_contains "toolbox 3 含iperf3" "$out" "iperf3"
+case "$out" in *NextTrace*|*Speedtest*) bad "toolbox 3 不混排计划接入" ;; *) ok "toolbox 3 不混排计划接入" ;; esac
+out=$("${BIN[@]}" toolbox 6); assert_contains "toolbox 6 面板管理" "$out" "3x-ui 管理"
+case "$out" in *Docker*) bad "toolbox 6 不混排计划接入" ;; *) ok "toolbox 6 不混排计划接入" ;; esac
+out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 高风险" "$out" "DD 重装系统"
+out=$("${BIN[@]}" toolbox candidates); assert_contains "候选库含计划接入" "$out" "unlock-media"
+assert_contains "候选库含高风险" "$out" "dd-reinstall"
 out=$("${BIN[@]}" toolbox tcpquality)
+for needle in "干什么" "何时用" "影响" "执行状态" "开始提示" "已审核固定版本可执行" "vpsdazi run tcpquality"; do
+  assert_contains "短版卡含$needle" "$out" "$needle"
+done
+assert_not_contains "短版卡无子类编号" "$out" "子类"
+out=$("${BIN[@]}" toolbox detail tcpquality)
 for needle in "做什么" "有什么好处" "坏处和代价" "适合" "不适合" "影响" "结果不能说明什么" "已审核固定版本可执行" "vpsdazi run tcpquality"; do
-  assert_contains "说明卡含$needle" "$out" "$needle"
+  assert_contains "详细卡含$needle" "$out" "$needle"
 done
 assert_not_contains "说明卡无B级误导" "$out" "B 已审核"
 out=$("${BIN[@]}" toolbox warp); assert_contains "计划接入卡明说不能执行" "$out" "计划接入，尚未开放执行"
@@ -128,7 +149,8 @@ TMP=$(mktemp -d)
 export VPSDAZI_STATE_DIR="$TMP/state"
 out=$("${BIN[@]}" toolbox fav tcpquality); assert_contains "收藏成功" "$out" "已收藏"
 out=$("${BIN[@]}" toolbox fav tcpquality); assert_contains "重复收藏提示" "$out" "已经收藏"
-out=$("${BIN[@]}" toolbox); assert_contains "收藏显示" "$out" "tcpquality"
+out=$("${BIN[@]}" toolbox); assert_contains "收藏计数显示" "$out" "23 我的收藏（1 个）"
+out=$("${BIN[@]}" toolbox fav); assert_contains "收藏列表显示" "$out" "tcpquality"
 out=$("${BIN[@]}" history); assert_contains "无记录诚实说明" "$out" "尚无变更记录"
 "${BIN[@]}" toolbox fav nosuch >/dev/null 2>&1; assert_exit "收藏未知工具退出码2" 2 $?
 "${BIN[@]}" toolbox fav 'bad;id' >/dev/null 2>&1; assert_exit "收藏非法ID退出码2" 2 $?
@@ -137,15 +159,65 @@ out=$("${BIN[@]}" history); assert_contains "无记录诚实说明" "$out" "尚�
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
 out=$(printf '1\n0\n' | "${BIN[@]}"); assert_contains "菜单1一条龙方案" "$out" "方案"
 assert_contains "菜单1管道不执行" "$out" "没有交互终端"
-out=$(printf '2\nb\ntcpquality\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单2三大类导航" "$out" "第二类"
+out=$(printf '2\n13\n1\n0\n0\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单2分类数字导航" "$out" "线路延迟与测速"
 assert_contains "菜单2工具卡" "$out" "三网回程"
+assert_not_contains "菜单2无三大类" "$out" "三大类"
+assert_not_contains "菜单2无子类" "$out" "子类"
 out=$(printf '3\n2\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单3排查" "$out" "硬盘"
-out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4记录" "$out" "变更与恢复"
+out=$(printf '4\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单4变更恢复数字菜单" "$out" "1 看上次初始化结果"
+assert_contains "菜单4含选备份恢复" "$out" "5 选备份恢复"
 out=$(printf 'h\n0\n' | "${BIN[@]}"); assert_contains "菜单h详细说明" "$out" "详细"
 out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "没看懂"
 out=$(printf '0\n' | "${BIN[@]}"); assert_contains "菜单退出" "$out" "再见"
 out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS 搭子"
 unset VPSDAZI_FIXTURE_DIR
+
+# 9b 首页：顺序、状态一行、智能推荐、窄终端无颜色
+HOME_TMP=$(mktemp -d)
+export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
+export VPSDAZI_STATE_DIR="$HOME_TMP/first"
+out=$(printf '0\n' | COLUMNS=40 NO_COLOR=1 "${BIN[@]}")
+for name in "1 新机初始化（一条龙）" "2 常用VPS工具箱" "3 VPS故障排查" "4 操作记录与恢复" "查 IP、测三网、跑分、管 3x-ui、做备份" "h 详细说明" "0 退出"; do
+  assert_contains "首页含 $name" "$out" "$name"
+done
+assert_contains "首页推荐初次选1" "$out" "推荐下一步：没找到搭子的初始化记录，第一次用选 1"
+assert_contains "首页状态区分问题建议偏好无法确认" "$out" "项可完善（问题 "
+assert_contains "首页状态需确认不等于故障" "$out" "项需确认（其中无法确认 "
+status_lines=$(printf '%s\n' "$out" | grep -c '^状态：' || true)
+if [ "$status_lines" -eq 1 ]; then ok "首页状态一行化（COLUMNS=40）"; else bad "首页状态一行化（实际 $status_lines 行）"; fi
+case "$out" in *$'\033'*) bad "首页无颜色转义（NO_COLOR）" ;; *) ok "首页无颜色转义（NO_COLOR）" ;; esac
+# 顺序：名称版本 → 机器简况 → 状态 → 推荐 → 四入口 → 帮助退出
+order=$(printf '%s\n' "$out" | awk '
+  /^VPS 搭子 · vpsdazi/ && !a {a=NR}
+  /^本机：/ && !b {b=NR}
+  /^状态：/ && !c {c=NR}
+  /^推荐下一步：/ && !d {d=NR}
+  /^  1 新机初始化/ && !e {e=NR}
+  /^  h 详细说明/ && !f {f=NR}
+  END {print (a<b && b<c && c<d && d<e && e<f) ? "ok" : "bad"}')
+if [ "$order" = "ok" ]; then ok "首页顺序 名称→简况→状态→推荐→入口→帮助"; else bad "首页顺序"; fi
+# 已完成：基线 + 结束记录无待处理 → 选1查变化或选2
+mkdir -p "$HOME_TMP/done"
+printf 'saved_at=2026-01-01 00:00:00\n' > "$HOME_TMP/done/baseline.txt"
+printf '2026-01-01 00:00:00|oneclick|finish|一条龙结束：完成/已符合 9 项，跳过 1 项，需要你处理 0 项，无法判断 0 项\n' > "$HOME_TMP/done/history.log"
+out=$(printf '0\n' | VPSDAZI_STATE_DIR="$HOME_TMP/done" "${BIN[@]}")
+assert_contains "首页推荐已完成选1查变化或选2" "$out" "初始化已完成（有基线记录）"
+assert_contains "首页推荐已完成含选2工具箱" "$out" "或选 2 用工具箱"
+# 未完成：有改动记录、无结束记录 → 选1继续
+mkdir -p "$HOME_TMP/half"
+printf '2026-01-01 00:00:00|timezone|write|test\n' > "$HOME_TMP/half/history.log"
+out=$(printf '0\n' | VPSDAZI_STATE_DIR="$HOME_TMP/half" "${BIN[@]}")
+assert_contains "首页推荐未完成继续" "$out" "上次初始化还没全部完成，选 1 继续"
+# 已有业务保护模式：先检查，文案与执行限制一致（不自动接管、非全程只预览）
+export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/unknown-business"
+out=$(printf '0\n' | COLUMNS=40 NO_COLOR=1 VPSDAZI_STATE_DIR="$HOME_TMP/protect" "${BIN[@]}")
+assert_contains "首页保护模式提醒" "$out" "重要提醒：检测到已有业务，进入保护模式"
+assert_contains "首页保护模式防火墙不自动接管" "$out" "防火墙不自动接管（只预览说明"
+assert_contains "首页保护模式危险项默认不做" "$out" "SSH/防火墙等危险项逐个确认、默认不做"
+assert_contains "首页推荐已有业务先检查" "$out" "检测到已有业务，先选 1 只看体检和方案预览"
+assert_not_contains "首页保护模式不谎称全程只预览" "$out" "保护模式下只预览"
+rm -rf "$HOME_TMP"
+unset VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR
 
 # 10 全部症状可达
 for s in slow disk panel line ssh ipv6 reboot oom; do
@@ -177,14 +249,32 @@ for cmd in "vpsdazi status" "vpsdazi check" "vpsdazi toolbox" "vpsdazi run" "vps
   if grep -q "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
 if grep -q "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)" README.md; then ok "README 一行命令置顶"; else bad "README 一行命令"; fi
-if grep -q "支持矩阵" README.md; then ok "README 支持矩阵"; else bad "README 支持矩阵"; fi
+if grep -q "支持版本" README.md; then ok "README 支持版本"; else bad "README 支持版本"; fi
 if grep -q -- "--rollback" README.md; then ok "README 回滚说明"; else bad "README 回滚说明"; fi
 if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
 if grep -q "只读预览" README.md; then bad "README 无只读预览旧表述"; else ok "README 无只读预览旧表述"; fi
+for name in "1 新机初始化（一条龙）" "2 常用VPS工具箱" "3 VPS故障排查" "4 操作记录与恢复" "日常启动" "vpsdazi update"; do
+  if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
+done
 if grep -q "MIT License" LICENSE; then ok "LICENSE MIT"; else bad "LICENSE MIT"; fi
 for wf in ci integration upstream-check release; do
   if [ -f ".github/workflows/$wf.yml" ]; then ok "工作流 $wf 存在"; else bad "工作流 $wf 存在"; fi
 done
+
+# 13b 版本一致性：以 bin VPSDAZI_VERSION 为基准，install/README/CHANGELOG 顶部必须一致。
+# 升版期间四处未同步时本段会失败（预期，逼四处一起升）；确需临时跳过用
+# VPSDAZI_SKIP_VERSION_CHECK=1 并在报告注明，不得长期跳过。
+install_ver=$(sed -n 's/^VPSDAZI_RELEASE_VERSION="\(.*\)"/\1/p' install.sh | head -n1)
+readme_ver=$(sed -n '1s/.*vpsdazi \([0-9][0-9.]*\).*/\1/p' README.md)
+changelog_ver=$(sed -n 's/^## \([0-9][0-9.]*\).*/\1/p' CHANGELOG.md | head -n1)
+if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
+  echo "skip - 版本一致性检查被 VPSDAZI_SKIP_VERSION_CHECK=1 跳过（bin=$bin_ver install=$install_ver README=$readme_ver CHANGELOG=$changelog_ver，升版后必须去掉跳过重跑）"
+else
+  if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
+  if [ -n "$bin_ver" ] && [ "$readme_ver" = "$bin_ver" ]; then ok "版本一致 README=$bin_ver"; else bad "版本一致 README（bin=$bin_ver README=$readme_ver）"; fi
+  if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
+fi
+if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
 rm -rf "$TMP"
 unset VPSDAZI_STATE_DIR

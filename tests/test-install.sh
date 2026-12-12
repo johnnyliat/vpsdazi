@@ -92,6 +92,11 @@ make_installer() {
     !skip
   ' "$REPO_DIR/install.sh" > "$2.filled"
   sed "s/^VPSDAZI_PIN_COMMIT=.*/VPSDAZI_PIN_COMMIT=\"$PIN\"/" "$2.filled" > "$2"
+  # 安装器版本与来源树 bin 版本对齐（仓库升版时测试不用改）
+  src_ver=$(sed -n 's/^VPSDAZI_VERSION="\(.*\)"/\1/p' "$1/bin/vpsdazi" | head -n 1)
+  if [ -n "$src_ver" ]; then
+    sed -i "s/^VPSDAZI_RELEASE_VERSION=.*/VPSDAZI_RELEASE_VERSION=\"$src_ver\"/" "$2"
+  fi
   chmod +x "$2"
 }
 
@@ -122,6 +127,10 @@ RC=$?
 assert_eq "首次安装退出码 0" "0" "$RC"
 assert_contains "首次安装打印测试模式横幅" "$OUT" ""
 assert_contains "首次安装打印未安装到目标版本" "$OUT" "未安装 → vpsdazi 1.0.0"
+assert_contains "首次安装文案区分首次" "$OUT" "首次安装"
+assert_contains "首次安装说明日常启动不用重跑" "$OUT" "日常敲 vpsdazi 打开菜单，不用再敲这一行"
+assert_contains "只安装模式打印日常启动命令" "$OUT" "日常启动："
+assert_contains "只安装模式打印更新命令" "$OUT" "update"
 assert_contains "首次安装打印校验通过" "$OUT" "校验通过"
 assert_eq "current 指向 versions/1.0.0" "versions/1.0.0" \
 "$(readlink "$PREFIX/lib/vpsdazi/current")"
@@ -141,6 +150,12 @@ VER=$("$PREFIX/bin/vpsdazi" --version 2>/dev/null)
 RC=$?
 assert_eq "装好的命令 --version 退出码 0" "0" "$RC"
 assert_contains "装好的命令报 1.0.0" "$VER" "1.0.0"
+assert_contains "PATH 不在时给完整路径" "$OUT" "$PREFIX/bin/vpsdazi"
+assert_contains "PATH 不在时给可复制的加入 PATH 命令" "$OUT" 'export PATH="'
+assert_contains "PATH 设置说明先备份" "$OUT" "先备份：cp "
+assert_contains "PATH 设置说明不擅改 shell 配置" "$OUT" "搭子不替你改 shell 配置"
+assert_contains "PATH 设置说明新终端验证" "$OUT" "command -v vpsdazi"
+assert_contains "sudo 给完整路径" "$OUT" "sudo $PREFIX/bin/vpsdazi"
 (cd "$PREFIX/lib/vpsdazi/versions/1.0.0" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$TMP/installed-files.txt"
 cut -d' ' -f1 "$INST1.manifest" > "$TMP/manifest-files.txt"
 if cmp -s "$TMP/manifest-files.txt" "$TMP/installed-files.txt"; then
@@ -149,7 +164,24 @@ else
 bad "安装文件集合与清单完全一致"
 fi
 
-# ---------- 同版本升级（内容变、版本号不变） ----------
+# ---------- 同版本重装：校验一致报已是当前版本，不生成 .old ----------
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC1" \
+VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST1" --no-run 2>&1)
+RC=$?
+assert_eq "同版本重装退出码 0" "0" "$RC"
+assert_contains "同版本重装报已是当前版本" "$OUT" "已是当前版本"
+assert_contains "同版本重装区分日常与更新" "$OUT" "日常敲 vpsdazi 打开；想查有没有更新敲 vpsdazi update"
+OLD_DIRS=$(find "$PREFIX/lib/vpsdazi/versions" -maxdepth 1 -name '*.old-*' -print)
+assert_eq "同版本重装不生成 .old 副本" "" "$OLD_DIRS"
+assert_eq "同版本重装 current 不变" "versions/1.0.0" \
+"$(readlink "$PREFIX/lib/vpsdazi/current")"
+if [ ! -e "$PREFIX/lib/vpsdazi/previous" ] && [ ! -L "$PREFIX/lib/vpsdazi/previous" ]; then
+ok "同版本重装不造 previous"
+else
+bad "同版本重装不造 previous"
+fi
+
+# ---------- 同版本内容不一致：拒绝悄悄覆盖，旧版不动 ----------
 SRC2="$TMP/src2"
 make_source "$SRC2"
 echo "upgrade-marker-v2" >> "$SRC2/README.md"
@@ -158,29 +190,55 @@ make_installer "$SRC2" "$INST2"
 OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC2" \
 VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST2" --no-run 2>&1)
 RC=$?
+if [ "$RC" -ne 0 ]; then
+ok "同版本内容不一致拒绝安装"
+else
+bad "同版本内容不一致拒绝安装"
+fi
+assert_contains "同版本不一致明确报错" "$OUT" "拒绝悄悄覆盖"
+assert_file_not_contains "同版本不一致没有覆盖现有内容" \
+"$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
+OLD_DIRS=$(find "$PREFIX/lib/vpsdazi/versions" -maxdepth 1 -name '*.old-*' -print)
+assert_eq "同版本不一致不生成 .old 副本" "" "$OLD_DIRS"
+assert_eq "同版本不一致 current 不变" "versions/1.0.0" \
+"$(readlink "$PREFIX/lib/vpsdazi/current")"
+
+# ---------- 真升级（版本号变）：previous 保留旧版 ----------
+SRC_UP="$TMP/src-up"
+make_source "$SRC_UP"
+echo "upgrade-marker-v2" >> "$SRC_UP/README.md"
+sed -i 's/VPSDAZI_VERSION="1.0.0"/VPSDAZI_VERSION="1.0.1"/' "$SRC_UP/bin/vpsdazi"
+INST_UP="$TMP/install-up.sh"
+make_installer "$SRC_UP" "$INST_UP"
+sed -i 's/^VPSDAZI_RELEASE_VERSION=.*/VPSDAZI_RELEASE_VERSION="1.0.1"/' "$INST_UP"
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC_UP" \
+VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --no-run 2>&1)
+RC=$?
 assert_eq "升级安装退出码 0" "0" "$RC"
-assert_contains "升级打印旧版本到新版本" "$OUT" "vpsdazi 1.0.0 → vpsdazi 1.0.0"
-assert_eq "升级后 current 仍指向 versions/1.0.0" "versions/1.0.0" \
+assert_contains "升级打印旧版本到新版本" "$OUT" "vpsdazi 1.0.0 → vpsdazi 1.0.1"
+assert_contains "升级文案区分更新安装" "$OUT" "更新安装"
+assert_contains "升级后打印日常启动命令" "$OUT" "日常启动："
+assert_eq "升级后 current 指向 versions/1.0.1" "versions/1.0.1" \
 "$(readlink "$PREFIX/lib/vpsdazi/current")"
 PREV_TARGET=$(readlink "$PREFIX/lib/vpsdazi/previous")
-if [ -n "$PREV_TARGET" ] && [ "$PREV_TARGET" != "versions/1.0.0" ]; then
-ok "升级后 previous 指向旧版目录（$PREV_TARGET）"
-else
-bad "升级后 previous 指向旧版目录（实际 [$PREV_TARGET]）"
-fi
+assert_eq "升级后 previous 指向旧版目录" "versions/1.0.0" "$PREV_TARGET"
 assert_file_contains "升级后 current 是新内容" \
 "$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
 assert_file_not_contains "previous 保留旧内容" \
 "$PREFIX/lib/vpsdazi/$PREV_TARGET/README.md" "upgrade-marker-v2"
 VER=$("$PREFIX/bin/vpsdazi" --version 2>/dev/null)
-assert_contains "升级后命令仍可运行" "$VER" "1.0.0"
+assert_contains "升级后命令仍可运行" "$VER" "1.0.1"
+OLD_DIRS=$(find "$PREFIX/lib/vpsdazi/versions" -maxdepth 1 -name '*.old-*' -print)
+assert_eq "真升级也不生成 .old 副本" "" "$OLD_DIRS"
 
 # ---------- 校验失败：中止且旧版不动 ----------
 SRC3="$TMP/src3"
 make_source "$SRC3"
 echo "upgrade-marker-v2" >> "$SRC3/README.md"
+sed -i 's/VPSDAZI_VERSION="1.0.0"/VPSDAZI_VERSION="1.0.1"/' "$SRC3/bin/vpsdazi"
 INST3="$TMP/install3.sh"
 make_installer "$SRC3" "$INST3"
+sed -i 's/^VPSDAZI_RELEASE_VERSION=.*/VPSDAZI_RELEASE_VERSION="1.0.1"/' "$INST3"
 # 清单生成之后篡改来源文件，哈希必然对不上
 echo "tampered-content" >> "$SRC3/README.md"
 CUR_BEFORE=$(readlink "$PREFIX/lib/vpsdazi/current")
@@ -205,7 +263,7 @@ assert_file_not_contains "篡改内容没有装进去" \
 LEFTOVER=$(find "$PREFIX/lib/vpsdazi/versions" -maxdepth 1 -name '.tmp-*' -print)
 assert_eq "校验失败后无 staging 残留" "" "$LEFTOVER"
 VER=$("$PREFIX/bin/vpsdazi" --version 2>/dev/null)
-assert_contains "校验失败后旧命令仍可运行" "$VER" "1.0.0"
+assert_contains "校验失败后旧命令仍可运行" "$VER" "1.0.1"
 
 # MANIFEST 占位/为空：拒绝安装，绝不跳过校验
 awk '
@@ -230,25 +288,25 @@ else
 fi
 
 # ---------- --rollback 互换 ----------
-OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST2" --rollback 2>&1)
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
 RC=$?
 assert_eq "回滚退出码 0" "0" "$RC"
 assert_eq "回滚后 current 指向旧版" "$PREV_BEFORE" \
   "$(readlink "$PREFIX/lib/vpsdazi/current")"
-assert_eq "回滚后 previous 指向被换下的版本" "versions/1.0.0" \
+assert_eq "回滚后 previous 指向被换下的版本" "versions/1.0.1" \
   "$(readlink "$PREFIX/lib/vpsdazi/previous")"
 assert_file_not_contains "回滚后内容是旧版" \
   "$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
 VER=$("$PREFIX/bin/vpsdazi" --version 2>/dev/null)
 assert_contains "回滚后命令可运行" "$VER" "1.0.0"
-OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST2" --rollback 2>&1)
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
 RC=$?
 assert_eq "再次回滚退出码 0（互换回来）" "0" "$RC"
 assert_file_contains "再次回滚后内容是新版" \
   "$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
 
 # 没有 previous 时回滚报错
-OUT=$(env VPSDAZI_INSTALL_PREFIX="$TMP/prefix-empty" bash "$INST2" --rollback 2>&1)
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$TMP/prefix-empty" bash "$INST_UP" --rollback 2>&1)
 RC=$?
 if [ "$RC" -ne 0 ]; then
   ok "无 previous 时回滚报错"
@@ -258,14 +316,14 @@ fi
 assert_contains "无 previous 时说明原因" "$OUT" "没有可回滚的上一版本"
 
 # ---------- 测试模式 tarball 来源 ----------
-mkdir -p "$TMP/pkg/vpsdazi-1.0.0"
-cp -a "$SRC2"/. "$TMP/pkg/vpsdazi-1.0.0/"
-tar -czf "$TMP/pkg.tar.gz" -C "$TMP/pkg" vpsdazi-1.0.0
+mkdir -p "$TMP/pkg/vpsdazi-1.0.1"
+cp -a "$SRC_UP"/. "$TMP/pkg/vpsdazi-1.0.1/"
+tar -czf "$TMP/pkg.tar.gz" -C "$TMP/pkg" vpsdazi-1.0.1
 OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_TARBALL_URL="file://$TMP/pkg.tar.gz" \
-VPSDAZI_INSTALL_PREFIX="$TMP/prefix-tarball" bash "$INST2" --no-run 2>&1)
+VPSDAZI_INSTALL_PREFIX="$TMP/prefix-tarball" bash "$INST_UP" --no-run 2>&1)
 RC=$?
 assert_eq "测试模式 tarball 安装退出码 0" "0" "$RC"
-assert_eq "tarball 安装 current 正确" "versions/1.0.0" \
+assert_eq "tarball 安装 current 正确" "versions/1.0.1" \
 "$(readlink "$TMP/prefix-tarball/lib/vpsdazi/current")"
 
 # ---------- 非测试模式：环境变量不能覆盖下载来源 ----------
@@ -281,11 +339,11 @@ STUB_EOF
 chmod +x "$STUB/curl"
 CUR_BEFORE=$(readlink "$PREFIX/lib/vpsdazi/current")
 OUT=$(env -u VPSDAZI_TEST_MODE \
-VPSDAZI_SOURCE_DIR="$SRC2" \
+VPSDAZI_SOURCE_DIR="$SRC_UP" \
 VPSDAZI_TARBALL_URL="https://example.invalid/evil.tar.gz" \
 VPSDAZI_INSTALL_PREFIX="$PREFIX" \
 CURL_LOG="$TMP/curl.log" PATH="$STUB:$PATH" \
-bash "$INST2" --no-run 2>&1)
+bash "$INST_UP" --no-run 2>&1)
 RC=$?
 if [ "$RC" -ne 0 ]; then
 ok "非测试模式假 curl 失败时安装中止"

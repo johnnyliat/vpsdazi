@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 1.0.0 正式版：新机一条龙真正执行（先备份、后验证、失败回滚），
-# 精选工具箱五工具锁定版本可执行，其余说明卡；按症状排查；变更与恢复。
+# 1.1.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 常用VPS工具箱五工具锁定版本可执行，其余说明卡；VPS故障排查；操作记录与恢复。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
 
-VPSDAZI_VERSION="1.0.0"
+VPSDAZI_VERSION="1.1.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -51,21 +51,27 @@ VPS 搭子 · vpsdazi
 目标：小白跟着走，就能把机器配到老手认可的状态，还能看懂结果。
 
 用法：
-  vpsdazi              打开中文菜单（进入菜单不会修改系统）
+  vpsdazi              日常启动：打开中文菜单（进入菜单不会修改系统；不用重跑安装命令）
   vpsdazi status       只读看本机状态
-  vpsdazi check        新机一条龙：体检、方案、确认后执行、验收交接
+  vpsdazi check        新机初始化（一条龙）：体检、方案、确认后执行、验收交接
   vpsdazi check --plan 只看体检和方案，不执行
-  vpsdazi toolbox      精选工具箱（我的常用、按需求、三大类）
-  vpsdazi toolbox 1    第一类开机调优单项；2 网络搭建（3x-ui 线）；3 VPS 更好用
+  vpsdazi toolbox      常用VPS工具箱（查 IP / 测三网 / 跑分 / 3x-ui / 备份；我的常用 1-5、九大用途分类 11-19、候选库 20、高风险 21、搜索 22、收藏 23、最近 24）
+  vpsdazi toolbox 1-9  按用途分类看工具：1 服务器状态与磁盘，2 IP 信息与解锁，3 线路延迟与测速，
+                       4 整机跑分与测评，5 SSH 与安全防护，6 面板与应用管理，7 内存与网络调优，
+                       8 域名 DNS 与证书，9 备份恢复与迁移，10 高风险专区（菜单编号 11-19 也可以）
+  vpsdazi toolbox candidates   候选库与高风险专区（计划接入和高风险工具，只看说明，不执行）
   vpsdazi toolbox <ID> 看某个工具的说明卡，例如 vpsdazi toolbox tcpquality
+  vpsdazi toolbox detail <ID>  看详细说明，例如 vpsdazi toolbox detail tcpquality
   vpsdazi run <ID>     运行工具，例如 vpsdazi run ipquality（运行前说明影响并确认）
   vpsdazi toolbox search <词>  搜索工具，例如 vpsdazi toolbox search 三网
-  vpsdazi toolbox fav <ID>     收藏工具（只写你自己的状态目录）
-  vpsdazi diagnose <症状>      按症状排查：slow disk panel line ssh ipv6 reboot oom
+  vpsdazi toolbox fav <ID>     收藏工具（只写你自己的状态目录）；不带 ID 看我的收藏
+  vpsdazi toolbox recent       看最近使用的工具
+  vpsdazi wizard new|network|xui  任务向导：25 新机验收 / 26 网络排查 / 27 3x-ui 安装后检查（逐步确认、可跳过）
+  vpsdazi diagnose <症状>      VPS故障排查：slow disk panel line ssh ipv6 reboot oom
   vpsdazi ports        服务与端口视图（只读：监听进程/防火墙/外部可达分开看）
   vpsdazi report       脱敏诊断报告（只含允许字段，可复制去论坛求助）
-  vpsdazi history      变更与恢复记录
-  vpsdazi update       检查并更新搭子本身（确认后才替换，不悄悄更新）
+  vpsdazi history      操作记录与恢复（只读）；菜单首页 4 是数字菜单版，可选备份恢复/导出报告
+  vpsdazi update       更新搭子本身（确认后才替换，不悄悄更新；日常打开只敲 vpsdazi）
   vpsdazi --help       显示帮助
   vpsdazi --version    显示版本
 
@@ -74,47 +80,154 @@ Debian 12/13 正式支持一条龙执行；Ubuntu 先体检、方案和工具箱
 EOF
 }
 
-menu_toolbox() {
-  echo "== 精选工具箱 =="
-  echo "我的常用（输入数字直接运行，运行前会说明影响并让你确认）："
-  echo "  1 查 IP 信誉（ipquality）    2 测三网线路（tcpquality）"
-  echo "  3 综合测评（nodequality）    4 安装/管理 3x-ui（xui）"
-  echo "  5 进阶调优（tcpfit，改网络参数，慎用）"
-  echo "按大类看全部工具：a 开机调优单项　b 网络搭建（只收 3x-ui 线）　c VPS 更好用"
-  echo "s 搜索　输入工具ID看说明卡　run <ID> 运行工具　0 返回"
-  local input id
+# 工具卡片页：先看短版说明，再决定开始还是看详细。xui 从常用直达管理中心，
+# 从分类/搜索/收藏进来也走这里，选 1 开始即 tool_run xui。
+menu_tool_card() {
+  local id="$1" status input
+  status=$(ui_tool_status "$id")
+  if [ -z "$status" ]; then
+    echo "没找到工具：$id"
+    return 2
+  fi
+  ui_tool_card "$id"
   while true; do
-    printf "请选择："
+    if [ "$status" = "enabled" ] || [ "$status" = "reviewed" ]; then
+      printf "1 开始　2 详细说明　0 返回："
+    else
+      printf "2 详细说明　0 返回（这个工具不能通过搭子执行）："
+    fi
+    if ! IFS= read -r input; then echo ""; return 0; fi
+    case "$input" in
+      1)
+        if [ "$status" = "enabled" ] || [ "$status" = "reviewed" ]; then
+          tool_run "$id" || true
+          return 0
+        fi
+        echo "这个工具尚未开放执行，只能看说明。选 2 看详细说明，0 返回。"
+        ;;
+      2) ui_tool_card_detail "$id" ;;
+      0|"") return 0 ;;
+      *) echo "没看懂「$input」，输入 1 开始、2 详细说明、0 返回。" ;;
+    esac
+  done
+}
+
+# 从编号列表里按数字取工具 ID；输入不是范围内数字时输出空
+menu_pick_id() {
+  local ids="$1" input="$2" n count
+  case "$input" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  n=$((10#$input))
+  count=$(printf '%s\n' "$ids" | grep -c . || true)
+  if [ "$n" -ge 1 ] && [ "$n" -le "$count" ]; then
+    printf '%s\n' "$ids" | sed -n "${n}p"
+  fi
+}
+
+# 编号列表页共用循环：$1=列表类型(category/candidates/saved/search)
+# $2=参数（分类编号 / 候选模式 / fav|recent / 搜索词）。数字选工具进卡片，
+# 也可直接输入工具ID看卡、run <ID> 运行，0 返回上一层。
+menu_toolbox_pick() {
+  local kind="$1" arg="$2" ids input id
+  while true; do
+    case "$kind" in
+      category)   ui_toolbox_group "$arg"; ids=$(ui_category_tool_ids "$arg") ;;
+      candidates) ui_toolbox_candidates "$arg"; ids=$(ui_candidate_ids "$arg") ;;
+      saved)      ui_toolbox_saved "$arg"; ids=$(ui_saved_tool_ids "$arg") ;;
+      search)     ui_toolbox_search "$arg"; ids=$(ui_search_ids "$arg") ;;
+    esac
+    printf "输入数字选工具看说明卡（也可输入工具ID，run <ID> 运行），0 返回："
     if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
       0|"") return 0 ;;
-      1) tool_run ipquality ;;
-      2) tool_run tcpquality ;;
-      3) tool_run nodequality ;;
-      4) tool_run xui ;;
-      5) tool_run tcpfit ;;
-      a|A) ui_toolbox_group 1 ;;
-      b|B) ui_toolbox_group 2 ;;
-      c|C) ui_toolbox_group 3 ;;
-      s|S)
-        printf "输入搜索词，例如 三网："
-        local q; IFS= read -r q || return 0
-        ui_toolbox_search "$q"
-        ;;
       run\ *)
         id="${input#run }"
         tool_run "$id" || true
         ;;
-      ports) ui_ports ;;
-      *) ui_tool_card "$input" || true ;;
+      *)
+        id=$(menu_pick_id "$ids" "$input")
+        if [ -n "$id" ]; then
+          menu_tool_card "$id"
+        elif [ -n "$(ui_tool_status "$input")" ]; then
+          menu_tool_card "$input"
+        else
+          echo "没看懂「$input」。输入列表里的数字，或工具ID看说明卡，0 返回。"
+        fi
+        ;;
     esac
     echo ""
-    echo "继续：1-5 运行常用工具，a/b/c 看大类，s 搜索，输入工具ID看说明卡，0 返回。"
+  done
+}
+
+menu_toolbox_home() {
+  echo "== 常用VPS工具箱 =="
+  echo "输入数字选择。先看说明卡，再决定用不用；真正执行前会说明影响并请你确认。"
+  echo ""
+  echo "-- 我的常用（固定顺序）--"
+  echo "  1 安装/管理 3x-ui（xui）"
+  echo "  2 查 IP 信誉（ipquality）"
+  echo "  3 测三网线路（tcpquality）"
+  echo "  4 综合测评（nodequality，入口锁定、二次下载未完整审核）"
+  echo "  5 进阶调优（tcpfit，改网络参数，慎用）"
+  echo ""
+  echo "-- 按用途找 --"
+  local cat
+  for cat in $(ui_categories_sorted); do
+    echo "  $((10 + 10#$cat)) $(ui_category_name "$cat")"
+  done
+  echo ""
+  echo "  20 候选库（计划接入，只看说明）  21 高风险专区（隔离，只看说明）"
+  echo "  22 搜索工具                      23 我的收藏    24 最近使用"
+  echo ""
+  echo "-- 任务向导（逐步确认、可跳过）--"
+  echo "  25 新机验收    26 网络排查    27 3x-ui 安装后检查"
+  echo "  0 返回"
+  echo "也可直接输入工具ID看说明卡，run <ID> 运行工具。"
+}
+
+menu_toolbox() {
+  local input q
+  while true; do
+    menu_toolbox_home
+    printf "请选择："
+    if ! IFS= read -r input; then echo ""; return 0; fi
+    case "$input" in
+      0|"") return 0 ;;
+      1) tool_run xui || true ;;
+      2) menu_tool_card ipquality ;;
+      3) menu_tool_card tcpquality ;;
+      4) menu_tool_card nodequality ;;
+      5) menu_tool_card tcpfit ;;
+      11|12|13|14|15|16|17|18|19) menu_toolbox_pick category $((10#$input - 10)) ;;
+      20) menu_toolbox_pick candidates reference ;;
+      21) menu_toolbox_pick candidates disabled ;;
+      22)
+        printf "输入搜索词，例如 三网："
+        if ! IFS= read -r q; then echo ""; return 0; fi
+        if [ -n "$q" ]; then menu_toolbox_pick search "$q"; fi
+        ;;
+      23) menu_toolbox_pick saved fav ;;
+      24) menu_toolbox_pick saved recent ;;
+      25) tool_wizard new || true ;;
+      26) tool_wizard network || true ;;
+      27) tool_wizard xui || true ;;
+      run\ *) tool_run "${input#run }" || true ;;
+      ports) ui_ports ;;
+      *)
+        if [ -n "$(ui_tool_status "$input")" ]; then
+          menu_tool_card "$input"
+        else
+          echo "没看懂「$input」。输入上面的数字，或工具ID看说明卡，0 返回。"
+        fi
+        ;;
+    esac
+    echo ""
   done
 }
 
 menu_diagnose() {
-  echo "== 按症状排查 =="
+  echo "== VPS故障排查 =="
   echo "不知道问题在哪，从症状进。只读检查，先定位再动手。"
   echo "  1 机器变慢    2 硬盘空间不足  3 面板打不开  4 线路变慢"
   echo "  5 SSH登不上   6 IPv6不通      7 重启后服务没起来  8 经常OOM"
@@ -145,10 +258,10 @@ menu_main() {
       1) run_oneclick ;;
       2) menu_toolbox ;;
       3) menu_diagnose ;;
-      4) ui_history ;;
+      4) ui_history_menu ;;
       h|H) ui_home_detail ;;
       0) echo "再见。"; return 0 ;;
-      "") echo "输入数字选择：1 一条龙，2 工具箱，3 排查，4 记录，0 退出。" ;;
+      "") echo "输入数字选择：1 新机初始化，2 工具箱，3 故障排查，4 操作记录，0 退出。" ;;
       *) echo "没看懂「$input」。输入 1-4 选择，0 退出。" ;;
     esac
     echo ""
@@ -160,7 +273,7 @@ menu_main() {
 # 安装器内部固定 commit 并逐文件校验和验证，不会悄悄替换正在运行的代码。
 cmd_update() {
   if [ ! -t 0 ]; then
-    echo "更新需要交互终端确认。直接重跑一行安装也可以更新："
+    echo "更新需要交互终端确认（日常打开只敲 vpsdazi，不用更新）。直接重跑一行安装也可以更新："
     echo "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)"
     return 1
   fi
@@ -191,13 +304,13 @@ cmd_update() {
     local rc=$?
     rm -rf "$tmp"
     if [ "$rc" -eq 0 ]; then
-      echo "更新完成。重新敲 vpsdazi 就是新版本。"
+      echo "更新完成。以后日常敲 vpsdazi 打开就是新版本；下次更新再敲 vpsdazi update。"
     else
       echo "更新没有完成，旧版本保持可用。看上面的报错处理后再试。"
     fi
     return "$rc"
   fi
-  echo "已取消更新，当前版本继续可用。"
+  echo "已取消更新，当前版本继续可用；日常敲 vpsdazi 打开。"
   rm -rf "$tmp"
   return 0
 }
@@ -217,11 +330,19 @@ main() {
     toolbox)
       case "${2:-}" in
         "") ui_toolbox_list ;;
-        1|2|3) ui_toolbox_group "$2" ;;
+        1|2|3|4|5|6|7|8|9|01|02|03|04|05|06|07|08|09|10) ui_toolbox_group "$2" ;;
+        11|12|13|14|15|16|17|18|19) ui_toolbox_group $((10#$2 - 10)) ;;
+        20) ui_toolbox_candidates reference ;;
+        21|high-risk) ui_toolbox_candidates disabled ;;
+        candidates) ui_toolbox_candidates all ;;
         search) [ -n "${3:-}" ] || { echo "用法：vpsdazi toolbox search <词>"; return 2; }; ui_toolbox_search "$3" ;;
-        fav) [ -n "${3:-}" ] || { echo "用法：vpsdazi toolbox fav <工具ID>"; return 2; }
-             awk -F'\t' -v id="$3" '$1==id{f=1} END{exit !f}' "$CATALOG_FILE" || { echo "没找到工具：$3"; return 2; }
-             state_add_favorite "$3" ;;
+        detail) [ -n "${3:-}" ] || { echo "用法：vpsdazi toolbox detail <工具ID>"; return 2; }; ui_tool_card_detail "$3" ;;
+        fav) if [ -z "${3:-}" ]; then ui_toolbox_saved fav;
+             else
+               awk -F'\t' -v id="$3" '!/^#/ && $1==id{f=1} END{exit !f}' "$CATALOG_FILE" || { echo "没找到工具：$3"; return 2; }
+               state_add_favorite "$3"
+             fi ;;
+        recent) ui_toolbox_saved recent ;;
         *) ui_tool_card "$2" ;;
       esac
       ;;
@@ -230,6 +351,7 @@ main() {
       shift
       tool_run "$@"
       ;;
+    wizard) tool_wizard "${2:-}" ;;
     diagnose) [ -n "${2:-}" ] || { echo "用法：vpsdazi diagnose <slow|disk|panel|line|ssh|ipv6|reboot|oom>"; return 2; }; diagnose "$2" ;;
     ports) ui_ports ;;
     report) ui_report ;;
