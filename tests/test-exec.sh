@@ -285,6 +285,7 @@ reset_case() {
   # 假命令可能被某个用例删掉（模拟未安装），每轮恢复
   local f
   for f in "$TEMPLATES"/*; do cp "$f" "$FAKEBIN/$(basename "$f")"; chmod +x "$FAKEBIN/$(basename "$f")"; done
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_is_tty() { return 0; }
   set_d_defaults
   unset SSH_CONNECTION
@@ -329,6 +330,7 @@ wait
 assert_eq "12" "$(wc -l < "$VPSDAZI_STATE_DIR/favorites.txt" | tr -d ' ')" "并发收藏不丢（htop+10+1）"
 assert_eq "1" "$(grep -c '^same-tool$' "$VPSDAZI_STATE_DIR/favorites.txt")" "并发同 ID 只记一次"
 # 无 flock 时 mkdir 锁也能用
+# shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 ( _state_has_flock() { return 1; }; state_add_favorite "mkdir-lock-tool" >/dev/null 2>&1 )
 assert_file_contains "$VPSDAZI_STATE_DIR/favorites.txt" "mkdir-lock-tool" "无 flock 时 mkdir 锁收藏成功"
 
@@ -369,11 +371,13 @@ assert_eq "/etc/passwd" "$out" "SYSROOT 非绝对路径被忽略"
 out=$( (_EXEC_BANNER_SHOWN=""; exec_banner) )
 assert_contains "$out" "测试模式" "测试模式打印横幅"
 
+# shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { [ -t 0 ]; }
 confirm_yes "继续？" </dev/null >/dev/null 2>&1; rc=$?
 assert_eq "1" "$rc" "confirm_yes 非 tty 拒绝"
 confirm_danger "危险？" </dev/null >/dev/null 2>&1; rc=$?
 assert_eq "1" "$rc" "confirm_danger 非 tty 拒绝"
+# shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { return 0; }
 printf '\n' | confirm_danger "危险？" >/dev/null 2>&1; rc=${PIPESTATUS[1]}
 assert_eq "1" "$rc" "confirm_danger 回车取消"
@@ -402,12 +406,15 @@ D_OS_ID=ubuntu; D_OS_VERSION=24.04
 out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
 assert_eq "1" "$rc" "preflight Ubuntu 未实测拒绝写入"
 D_OS_ID=debian; D_OS_VERSION=13
+# shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { [ -t 0 ]; }
 out=$(PATH="$IDBIN:$PATH" exec_preflight </dev/null 2>&1); rc=$?
 assert_eq "1" "$rc" "preflight 非 tty 拒绝"
+# shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { return 0; }
 out=$(
   D_CLOUD_INIT_RUNNING=yes
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() { D_CLOUD_INIT_RUNNING=yes; D_APT_BUSY=no; }
   VPSDAZI_PREFLIGHT_WAIT_SEC=2 VPSDAZI_PREFLIGHT_INTERVAL_SEC=1 \
     PATH="$IDBIN:$PATH" exec_preflight 2>&1
@@ -592,12 +599,14 @@ assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "关密�
 reset_case
 seed_pubkey
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_has_systemd_run() { return 1; }
   printf 'y\nverified\n\n' | step_ssh_password_off 2>&1
 ); rc=$?
 assert_eq "2" "$rc" "关密码无自动恢复时再次确认回车取消"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "无安全网取消不写配置"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_has_systemd_run() { return 1; }
   printf 'y\nverified\ny\n' | step_ssh_password_off 2>&1
 ); rc=$?
@@ -702,10 +711,12 @@ assert_eq "2" "$rc" "Fail2ban SSH 端口未知拒绝"
 reset_case
 seed_pubkey
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() {
     set_d_defaults
     D_PKG_MISSING=curl
   }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   plan_generate() {
     echo "suggest|基础工具|缺 curl"
     echo "ok|时区|已合适"
@@ -729,6 +740,7 @@ assert_exists "$VPSDAZI_STATE_DIR/baseline.txt" "一条龙保存基线"
 assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "oneclick" "一条龙有 history 记录"
 
 reset_case
+# shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { [ -t 0 ]; }
 out=$(run_oneclick </dev/null 2>&1); rc=$?
 assert_eq "1" "$rc" "一条龙非 tty 拒绝执行"
