@@ -4,7 +4,7 @@
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
 #       更新敲 vpsdazi update（或重跑这一行），日常使用不用重跑安装命令。
-# 代价：需要联网下载；会写入安装目录（root 装到 /usr/local，普通用户装到 ~/.local）。
+# 代价：需要联网下载；默认安装必须以 root 运行，装到 /usr/local。
 #       只装搭子本身，不改服务器配置；旧版本保留，可用 --rollback 切回。
 #       同版本重跑且校验一致直接报已是当前版本，不重装、不留 .old 副本；
 #       同版本内容不一致拒绝悄悄覆盖并报错。
@@ -25,32 +25,34 @@ set -eu
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
 VPSDAZI_RELEASE_VERSION="2.1.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="2260af89bbcec32c7b4a270c3ee2a720cde231d1"
+VPSDAZI_PIN_COMMIT="cbf557f47b046f0eee7b512ae081479026314802"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md 4de2d675fefc48f3656735e7de93e3737b98f772523f7dedfa41564eec600d7e
-bin/vpsdazi bb4e96b8b3167ac599fbf1a9df23e9d11afbc2bcd159b01053e6b49934e78e62
-catalog/locks.tsv 946665c5497f80128259956836f37c67ff6b0483d7f853e85a2327e4334dd54c
-catalog/tools.tsv 1a78a58fa548458226b712ab840191d00447e3d197808d8f79f9bf9641d9c39b
+README.md b5eb8a022eea944191371fda6bdf6882c6a8261a6fb0e04ee8161a405d6f623d
+bin/vpsdazi c3df869c8c4c9aae26820634e6e780aefc068e2e4248b713f36b9b63d7c5dc82
+catalog/locks.tsv 8319becfb09e5a9d1a44961842c591003d7506569a49b021b1f18d1ec64f8e2e
+catalog/tools.tsv b6823d93685e792d7254c26ea5825caa8a054b2ba39fa9c4bd91ce2fd4cbfebb
 core/detect.sh c587ea10b4b12d13e143625514bfba07fa25ba2ca4f1092aca2fe0a6d5cd8123
 core/diagnostics.sh 0b63a62ba5f703a5ae67931a21911e634a6f570a8a970a4c7687d2388e2d56a9
-core/exec.sh e745b7b289147d9edc8032bdf4d296d35459165d34c5b872f96672e0997cd36b
+core/exec.sh 9bd92c0266331c7f5240a0ed81492c84a5677ebe49cd43705005b587ab1e0320
 core/rules.sh 9635700c99da9e04e9224289d2a655d93c6746d640f08882c379563be9ed9c7a
 core/state.sh 1f9bdb510109d84e44e4f1a50e3046ccdfe2bee82fc8c2ac492a8944a32763c0
-core/toolbox.sh 9f549874d47432df8e70ca2f7548aae651db7d3f75cf1fe9e6479b59625b825b
-core/ui.sh 11aa19f9870252772cef2a4d48fa8ea48b5099bec74f06e071e7a04857ed80a3
+core/toolbox.sh 5a82190cdcb9d3bfeebcac3daea484dff18d1ad8b19aa06cb6ff0fe766a4e376
+core/ui.sh 9e33ffe2bcacf0a9a73d3efff3fc024e93c3fe829c9e9a51dcd221b4ea1a2a64
 docs/audit-v201.md 3dc2319fa760c1ceb20db3582a2d011b15859df3045033c10a6f62c68e5229ff
-docs/beginner-guide.md 5259f8c8d194908ca843dbaa6634f5df3ddda29de6502e5eaaf2fcc3d2f7cf15
+docs/beginner-guide.md 9a692f2cbd910ac111f32283ee5d729de8422b2a2cd275610d5df8ac6881425d
 docs/handoff.md 38987ea58873f4a5c14682b7832c01b249853b792e189df40b8d24a29979566a
-docs/recovery-guide.md 89063e6bb6546ac76b0400b6014a8739e5619c4f820bea06b0152099fb7e835b
+docs/recovery-guide.md 0a92b3254bf70ce3e892886e5b6fbe6ac6dc98e326c6fb8f3acf761f098b1302
 docs/roadmap.md ae37aa6ffe2958be3fddc6b788abee1a1f4432aed72531ecfea0cc4640b564b9
 docs/security-model.md b576e5fb2988f17d0d838c2b793eadfcf6202c432c0355863ae80d1a6f03276a
 docs/tool-selection.md d1a46a1a7c4e4e9da6db72bceb1beb6c4112557f5d7f2e029e9897f1085ec80b
 docs/tool-source-audit.md a5e3810402d8e2aff3b83affab9b9c9696fb0507933952ecbd6845522fcb3db7
+scripts/check-release.sh 9c813c14ede6636d58dbee0aeece1dbc12d40f1efac311b653060ac564ee0aae
+scripts/check-upstreams.sh b47d62c71e597947230730030dcfa7d839bb96619f5ab2e1012970484dea3116
 scripts/gen-manifest.sh 40dd56d58e66e3f01f7ce795251880fb7bc24a609c280eadea05cf5dbad129ae
 __MANIFEST_END__
 __VPSDAZI_MANIFEST_EOF__
@@ -78,7 +80,7 @@ for arg in "$@"; do
       echo "  默认下载固定版本 $VPSDAZI_RELEASE_VERSION、校验、安装后直接打开菜单。"
       echo "  --no-run    只安装不打开菜单。"
       echo "  --local     使用已核验的本地发行包，不联网。"
-      echo "安装位置：root 装到 /usr/local，普通用户装到 ~/.local。"
+      echo "安装位置：/usr/local。默认安装必须以 root 运行，请先执行 sudo -i。"
       echo "首次安装：解包并核验来源后 bash install.sh --local。日常启动：vpsdazi。"
       echo "更新方式：敲 vpsdazi update，或重跑一行安装命令，就是你主动更新到固定版本。"
       exit 0 ;;
@@ -86,14 +88,25 @@ for arg in "$@"; do
   esac
 done
 
-# 安装位置：root 装系统目录，普通用户装自己目录，不强行要 root。
-# VPSDAZI_INSTALL_PREFIX 只改装到哪里，不改下载来源。
+# 默认安装必须以 root 运行：一条龙和多数脚本都要改系统配置，普通用户
+# 装完也用不了。不是 root 就在下载、写入任何文件之前直接提示退出，
+# 不装到家目录。VPSDAZI_INSTALL_PREFIX 是测试/开发用的自定义目录入口，
+# 显式指定时由指定者负责，不走默认系统安装门禁；测试模式同理。
+if [ "$TEST_MODE" -ne 1 ] && [ -z "${VPSDAZI_INSTALL_PREFIX:-}" ] && [ "$EUID" -ne 0 ]; then
+  echo "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i" >&2
+  # bash <(curl ...) 时把管道里剩余脚本读完，避免 curl 因写入失败
+  # 再刷一行 Failure writing output，把真正的错误提示淹没。
+  case "${BASH_SOURCE[0]:-}" in
+    /dev/fd/*) cat "${BASH_SOURCE[0]}" >/dev/null 2>&1 || true ;;
+  esac
+  exit 1
+fi
+# 安装位置：默认 /usr/local；VPSDAZI_INSTALL_PREFIX 只改装到哪里，
+# 不改下载来源。
 if [ -n "${VPSDAZI_INSTALL_PREFIX:-}" ]; then
   PREFIX="$VPSDAZI_INSTALL_PREFIX"
-elif [ "$(id -u)" -eq 0 ]; then
-  PREFIX="/usr/local"
 else
-  PREFIX="$HOME/.local"
+  PREFIX="/usr/local"
 fi
 LIB_DIR="$PREFIX/lib/vpsdazi"
 BIN_DIR="$PREFIX/bin"
