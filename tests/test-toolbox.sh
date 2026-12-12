@@ -652,6 +652,11 @@ echo "APT:\$* DEBIAN_FRONTEND=\$DEBIAN_FRONTEND" >> "$TMP/apt.log"
 case "\$*" in *install*) touch "$TMP/dep-installed" ;; esac
 EOF
 chmod +x "$TMP/depbin/apt-get"
+cat > "$TMP/depbin/sudo" <<'EOS'
+#!/usr/bin/env bash
+exec "$@"
+EOS
+chmod +x "$TMP/depbin/sudo"
 cat > "$TMP/run-deps.sh" <<EOF
 #!/usr/bin/env bash
 set -u
