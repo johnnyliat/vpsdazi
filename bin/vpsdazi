@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# V0.1 只读预览：体检、方案、工具说明、症状排查、变更记录。
-# 不修改系统、不安装软件、不联网上传。普通查看不要求 root。
+# 1.0.0 正式版：新机一条龙真正执行（先备份、后验证、失败回滚），
+# 精选工具箱五工具锁定版本可执行，其余说明卡；按症状排查；变更与恢复。
+# 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
 set -u
 
-VPSDAZI_VERSION="0.1.0"
+VPSDAZI_VERSION="1.0.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -15,26 +16,32 @@ fi
 SCRIPT_DIR=$(cd "$(dirname "$SELF")" && pwd)
 if [ -d "$SCRIPT_DIR/../core" ]; then
   VPSDAZI_HOME=$(cd "$SCRIPT_DIR/.." && pwd)
+elif [ -d "/usr/local/lib/vpsdazi/current/core" ]; then
+  VPSDAZI_HOME="/usr/local/lib/vpsdazi/current"
+elif [ -d "$HOME/.local/lib/vpsdazi/current/core" ]; then
+  VPSDAZI_HOME="$HOME/.local/lib/vpsdazi/current"
 elif [ -d "/usr/local/lib/vpsdazi/core" ]; then
   VPSDAZI_HOME="/usr/local/lib/vpsdazi"
 elif [ -d "$HOME/.local/lib/vpsdazi/core" ]; then
   VPSDAZI_HOME="$HOME/.local/lib/vpsdazi"
-elif [ -d "/usr/share/vpsdazi/core" ]; then
-  VPSDAZI_HOME="/usr/share/vpsdazi"
 else
   VPSDAZI_HOME="$SCRIPT_DIR"
 fi
-export VPSDAZI_HOME
+export VPSDAZI_HOME VPSDAZI_VERSION
 
-# shellcheck source=../core/detect.sh
+# shellcheck source=core/detect.sh
 . "$VPSDAZI_HOME/core/detect.sh"
-# shellcheck source=../core/rules.sh
-. "$VPSDAZI_HOME/core/rules.sh"
-# shellcheck source=../core/state.sh
+# shellcheck source=core/state.sh
 . "$VPSDAZI_HOME/core/state.sh"
-# shellcheck source=../core/diagnostics.sh
+# shellcheck source=core/rules.sh
+. "$VPSDAZI_HOME/core/rules.sh"
+# shellcheck source=core/diagnostics.sh
 . "$VPSDAZI_HOME/core/diagnostics.sh"
-# shellcheck source=../core/ui.sh
+# shellcheck source=core/exec.sh
+. "$VPSDAZI_HOME/core/exec.sh"
+# shellcheck source=core/toolbox.sh
+. "$VPSDAZI_HOME/core/toolbox.sh"
+# shellcheck source=core/ui.sh
 . "$VPSDAZI_HOME/core/ui.sh"
 
 usage() {
@@ -46,48 +53,63 @@ VPS 搭子 · vpsdazi
 用法：
   vpsdazi              打开中文菜单（进入菜单不会修改系统）
   vpsdazi status       只读看本机状态
-  vpsdazi check        新机一条龙 V0.1：只读体检和本机方案，只预览不执行
-  vpsdazi toolbox      精选工具箱三大类列表（V0.1 只看说明，不代执行）
-  vpsdazi toolbox 1    第一类开机调优；2 网络搭建（3x-ui 线）；3 VPS 更好用
+  vpsdazi check        新机一条龙：体检、方案、确认后执行、验收交接
+  vpsdazi check --plan 只看体检和方案，不执行
+  vpsdazi toolbox      精选工具箱（我的常用、按需求、三大类）
+  vpsdazi toolbox 1    第一类开机调优单项；2 网络搭建（3x-ui 线）；3 VPS 更好用
   vpsdazi toolbox <ID> 看某个工具的说明卡，例如 vpsdazi toolbox tcpquality
+  vpsdazi run <ID>     运行工具，例如 vpsdazi run ipquality（运行前说明影响并确认）
   vpsdazi toolbox search <词>  搜索工具，例如 vpsdazi toolbox search 三网
   vpsdazi toolbox fav <ID>     收藏工具（只写你自己的状态目录）
   vpsdazi diagnose <症状>      按症状排查：slow disk panel line ssh ipv6 reboot oom
-  vpsdazi ports        服务与端口视图（只读：本机监听/防火墙/外部可达分开看）
+  vpsdazi ports        服务与端口视图（只读：监听进程/防火墙/外部可达分开看）
   vpsdazi report       脱敏诊断报告（只含允许字段，可复制去论坛求助）
   vpsdazi history      变更与恢复记录
+  vpsdazi update       检查并更新搭子本身（确认后才替换，不悄悄更新）
   vpsdazi --help       显示帮助
   vpsdazi --version    显示版本
 
-V0.1 只读预览：不改系统、不装软件、不联网上传。Debian 12/13 优先，Ubuntu 待实测。
+执行修改需要 root 和交互终端；危险操作（SSH、防火墙等）单独确认，默认不选。
+Debian 12/13 正式支持一条龙执行；Ubuntu 先体检、方案和工具箱，写入待真机实测。
 EOF
 }
 
 menu_toolbox() {
   echo "== 精选工具箱 =="
-  echo "我的常用：xui 3x-ui / ipquality IP信誉 / tcpquality 三网 / nodequality 测评 / tcpfit 调优（直接输入ID看说明卡）"
-  echo "我想做什么：查IP质量→ipquality　查三网线路→tcpquality　给VPS跑分→nodequality　检查机器状态→选3　管理面板→xui　检查安全与端口→输入 ports 或选1"
-  echo "老手快速直达：直接输入工具ID；新手按需求：先选大类或搜索。"
-  echo "  1 第一类 开机调优一条路（单项入口）"
-  echo "  2 第二类 网络搭建（只收 3x-ui 这一条线）"
-  echo "  3 第三类 VPS 更好用"
-  echo "  a 全部三大类　s 搜索　0 返回"
-  echo "输入数字选一类，或直接输入工具ID看说明卡："
-  local input
-  while IFS= read -r input; do
+  echo "我的常用（输入数字直接运行，运行前会说明影响并让你确认）："
+  echo "  1 查 IP 信誉（ipquality）    2 测三网线路（tcpquality）"
+  echo "  3 综合测评（nodequality）    4 安装/管理 3x-ui（xui）"
+  echo "  5 进阶调优（tcpfit，改网络参数，慎用）"
+  echo "按大类看全部工具：a 开机调优单项　b 网络搭建（只收 3x-ui 线）　c VPS 更好用"
+  echo "s 搜索　输入工具ID看说明卡　run <ID> 运行工具　0 返回"
+  local input id
+  while true; do
+    printf "请选择："
+    if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
       0|"") return 0 ;;
-      1|2|3) ui_toolbox_group "$input" ;;
-      a|A) ui_toolbox_list ;;
+      1) tool_run ipquality ;;
+      2) tool_run tcpquality ;;
+      3) tool_run nodequality ;;
+      4) tool_run xui ;;
+      5) tool_run tcpfit ;;
+      a|A) ui_toolbox_group 1 ;;
+      b|B) ui_toolbox_group 2 ;;
+      c|C) ui_toolbox_group 3 ;;
       s|S)
-        echo "输入搜索词，例如 三网："
+        printf "输入搜索词，例如 三网："
         local q; IFS= read -r q || return 0
         ui_toolbox_search "$q"
+        ;;
+      run\ *)
+        id="${input#run }"
+        tool_run "$id" || true
         ;;
       ports) ui_ports ;;
       *) ui_tool_card "$input" || true ;;
     esac
-    echo "继续输入 1/2/3 选类、工具ID看说明卡，0 返回："
+    echo ""
+    echo "继续：1-5 运行常用工具，a/b/c 看大类，s 搜索，输入工具ID看说明卡，0 返回。"
   done
 }
 
@@ -98,29 +120,33 @@ menu_diagnose() {
   echo "  5 SSH登不上   6 IPv6不通      7 重启后服务没起来  8 经常OOM"
   echo "  0 返回"
   local input
-  while IFS= read -r input; do
+  while true; do
+    printf "请选择 [0-8]："
+    if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
       0|"") return 0 ;;
       1) diagnose slow ;; 2) diagnose disk ;; 3) diagnose panel ;; 4) diagnose line ;;
       5) diagnose ssh ;; 6) diagnose ipv6 ;; 7) diagnose reboot ;; 8) diagnose oom ;;
       *) echo "没看懂「$input」，输入 1-8 选择，0 返回。" ;;
     esac
-    echo "继续输入数字，0 返回："
+    echo "继续输入数字，0 返回。"
   done
 }
 
 menu_main() {
-  # 只读菜单：管道输入也能选；无输入（EOF）立即退出，不写任何东西
+  # 菜单本身不改系统；选 1 进入一条龙后，执行前会整体确认、危险项单独确认。
+  # 管道输入也能导航只读部分；真正执行需要交互终端，执行引擎会把关。
   ui_home
   local input
   while true; do
-    printf "请选择 [0-4]："
+    printf "请选择 [0-4，h 看详细说明]："
     if ! IFS= read -r input; then echo ""; return 0; fi
     case "$input" in
-      1) ui_check ;;
+      1) run_oneclick ;;
       2) menu_toolbox ;;
       3) menu_diagnose ;;
       4) ui_history ;;
+      h|H) ui_home_detail ;;
       0) echo "再见。"; return 0 ;;
       "") echo "输入数字选择：1 一条龙，2 工具箱，3 排查，4 记录，0 退出。" ;;
       *) echo "没看懂「$input」。输入 1-4 选择，0 退出。" ;;
@@ -130,12 +156,64 @@ menu_main() {
   done
 }
 
+# 更新搭子本身：先下载新版安装器到临时目录，显示版本，你确认后才运行。
+# 安装器内部固定 commit 并逐文件校验和验证，不会悄悄替换正在运行的代码。
+cmd_update() {
+  if [ ! -t 0 ]; then
+    echo "更新需要交互终端确认。直接重跑一行安装也可以更新："
+    echo "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)"
+    return 1
+  fi
+  command -v curl >/dev/null 2>&1 || { echo "缺少 curl，无法检查更新。"; return 1; }
+  local tmp newver
+  tmp=$(mktemp -d) || return 1
+  echo "正在检查新版本（只下载安装器看版本号，不改系统）……"
+  if ! curl -fsSL --max-time 30 "https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh" -o "$tmp/install.sh"; then
+    echo "下载安装器失败，网络或 GitHub 暂时不可用。当前版本 $VPSDAZI_VERSION 继续可用，没有改动。"
+    rm -rf "$tmp"
+    return 1
+  fi
+  newver=$(sed -n 's/^VPSDAZI_RELEASE_VERSION="\(.*\)"/\1/p' "$tmp/install.sh" | head -n1)
+  if [ -z "$newver" ]; then
+    echo "没看懂新版安装器的版本号，停止更新。当前版本 $VPSDAZI_VERSION 继续可用。"
+    rm -rf "$tmp"
+    return 1
+  fi
+  echo "当前版本：$VPSDAZI_VERSION；最新正式版：$newver。"
+  if [ "$newver" = "$VPSDAZI_VERSION" ]; then
+    echo "已经是最新正式版，不用更新。"
+    rm -rf "$tmp"
+    return 0
+  fi
+  echo "更新会下载固定版本并逐文件校验和验证，装到新版本目录后切换，旧版本保留可回退（install.sh --rollback）。"
+  if confirm_yes "现在更新到 $newver 吗？"; then
+    bash "$tmp/install.sh" --no-run
+    local rc=$?
+    rm -rf "$tmp"
+    if [ "$rc" -eq 0 ]; then
+      echo "更新完成。重新敲 vpsdazi 就是新版本。"
+    else
+      echo "更新没有完成，旧版本保持可用。看上面的报错处理后再试。"
+    fi
+    return "$rc"
+  fi
+  echo "已取消更新，当前版本继续可用。"
+  rm -rf "$tmp"
+  return 0
+}
+
 main() {
   local cmd="${1:-}"
   case "$cmd" in
     "") menu_main ;;
     status) ui_status ;;
-    check) ui_check ;;
+    check)
+      case "${2:-}" in
+        --plan) ui_plan_preview ;;
+        "") run_oneclick ;;
+        *) echo "用法：vpsdazi check [--plan]"; return 2 ;;
+      esac
+      ;;
     toolbox)
       case "${2:-}" in
         "") ui_toolbox_list ;;
@@ -147,10 +225,16 @@ main() {
         *) ui_tool_card "$2" ;;
       esac
       ;;
+    run)
+      [ -n "${2:-}" ] || { echo "用法：vpsdazi run <工具ID>，例如 vpsdazi run ipquality"; return 2; }
+      shift
+      tool_run "$@"
+      ;;
     diagnose) [ -n "${2:-}" ] || { echo "用法：vpsdazi diagnose <slow|disk|panel|line|ssh|ipv6|reboot|oom>"; return 2; }; diagnose "$2" ;;
     ports) ui_ports ;;
     report) ui_report ;;
     history) ui_history ;;
+    update) cmd_update ;;
     --help|-h|help) usage ;;
     --version|-V|version) echo "vpsdazi $VPSDAZI_VERSION" ;;
     *) echo "不认识的命令：$cmd"; echo ""; usage; return 2 ;;

@@ -1,11 +1,11 @@
 # shellcheck shell=bash
 # 按症状排查：只读决策树。每次回答四件事：
-# 查到了什么 / 是什么意思 / 要不要管 / 下一步。证据不足不乱诊断。
+# 发现的线索 / 可能原因 / 要不要管 / 下一步。
+# 线索不等于根因：证据不足明说无法确认，不下过度确定的结论。
 
 diag_print() {
-  echo "结论：$3"
-  echo "证据（查到了什么）：$1"
-  echo "影响（是什么意思）：$2"
+  echo "发现的线索：$1"
+  echo "可能原因：$2"
   echo "要不要管：$3"
   echo "下一步：$4"
 }
@@ -13,70 +13,97 @@ diag_print() {
 diagnose() {
   local symptom="$1"
   detect_collect
+  # 新检测字段兜底，set -u 安全
+  local ssh_conf="${D_SSH_PORTS_CONFIDENCE:-unknown}"
+  local ssh_session="${D_SSH_SESSION_PORT:-unknown}"
+  local fail2ban="${D_FAIL2BAN:-unknown}"
+  local ipv6_global="${D_IPV6_GLOBAL:-unknown}"
+  local ipv6_route="${D_IPV6_ROUTE:-unknown}"
+  local listener_detail="${D_LISTENER_DETAIL:-}"
+  local docker_pub="${D_DOCKER_PUBLISHED:-unknown}"
   case "$symptom" in
     slow|变慢|机器变慢)
       echo "== 机器变慢 =="
       echo "排查顺序：CPU 和负载 → 内存和 OOM（内存不够时系统杀进程）→ 磁盘 → 服务 → 网络"
-      diag_print "负载 ${D_LOAD}，内存可用 ${D_MEM_AVAIL_MB} MB，OOM 记录 ${D_OOM_COUNT}，磁盘已用 ${D_DISK_USED_PCT}%" \
-        "负载高说明排队等 CPU；可用内存低加 OOM 说明内存真不够；单看空闲内存不能下结论" \
-        "有 OOM 或磁盘超过 85% 就要管；都没有先观察，不要乱改参数" \
-        "工具箱 01 看资源占用找大进程；确认瓶颈后再决定加内存兜底还是限服务"
+      diag_print "负载 ${D_LOAD:-unknown}，内存可用 ${D_MEM_AVAIL_MB:-unknown} MB，OOM 记录 ${D_OOM_COUNT:-unknown}，磁盘已用 ${D_DISK_USED_PCT:-unknown}%，失败服务 ${D_FAILED_SERVICES:-unknown} 个" \
+        "负载高可能是在排队等 CPU，也可能在等磁盘；可用内存低加 OOM 记录，内存不够的可能性才比较大。单看空闲内存或单次负载，不能确定根因" \
+        "有 OOM 记录或磁盘超过 85%，建议管；都没有的话先观察一阵，不要一上来乱改参数" \
+        "工具箱第三类看资源占用找大进程；确认瓶颈在哪，再决定加内存兜底还是限制某个服务"
       ;;
     disk|硬盘满|磁盘满)
       echo "== 硬盘空间不足 =="
       echo "排查顺序：磁盘和 inode（文件数量上限）→ 最大目录 → 日志 → 数据库 → 容器"
-      diag_print "磁盘已用 ${D_DISK_USED_PCT}%，inode 已用 ${D_INODE_USED_PCT}%，日志约 ${D_JOURNAL_MB} MB" \
-        "磁盘满是空间不够；inode 满是小文件太多，空间还有也写不了" \
-        "超过 85% 要管；先查清谁占的，只看不删" \
-        "工具箱 01 用 ncdu 查大目录；确认是日志还是业务数据再处理"
+      diag_print "磁盘已用 ${D_DISK_USED_PCT:-unknown}%，可用约 ${D_DISK_FREE_GB:-unknown} GB，inode 已用 ${D_INODE_USED_PCT:-unknown}%，journal 日志约 ${D_JOURNAL_MB:-unknown} MB（上限 ${D_JOURNAL_LIMIT:-unknown}）" \
+        "磁盘满是空间不够；inode 满是小文件太多，空间还有也写不了。日志只是常见嫌疑之一，数据库、容器、备份也可能占大头，仅凭总占用定不了是谁" \
+        "超过 85% 建议管；先查清谁占的，只看不删，确认不是业务数据再处理" \
+        "工具箱第三类用 ncdu 查大目录；分清是日志还是业务数据，再决定清理还是扩容"
       ;;
     panel|面板打不开|3x-ui)
       echo "== 3x-ui 面板打不开 =="
-      echo "排查顺序：服务在不在 → 监听地址 → 本机端口 → 防火墙 → 域名和证书"
-      diag_print "3x-ui 检测：${D_HAS_3XUI}，监听端口：${D_LISTENERS}，防火墙：${D_FW}" \
-        "只监听 127.0.0.1 表示只能本机或隧道访问，公网直达打不开不一定是坏了；监听 0.0.0.0 才是对外" \
-        "服务没起或端口没监听要管；仅本机监听且你用隧道则可能正常" \
-        "先确认面板服务状态和监听地址，再查防火墙和云安全组，最后查域名证书"
+      echo "排查顺序：服务在不在 → 监听地址和进程 → 本机端口 → 防火墙与云安全组 → 域名和证书"
+      local panel_lines=""
+      if [ -n "$listener_detail" ] && [ "$listener_detail" != "unknown" ]; then
+        panel_lines=$(printf '%s\n' "$listener_detail" | grep -iE 'x-ui|xray' || true)
+      fi
+      if [ -n "$panel_lines" ]; then
+        panel_lines=$(printf '%s' "$panel_lines" | paste -sd';' -)
+      else
+        panel_lines="监听详情里没找到 x-ui/xray 进程（可能没运行，也可能进程名看不到，无法确认）"
+      fi
+      diag_print "3x-ui 检测：${D_HAS_3XUI:-unknown}，监听详情：${panel_lines}，防火墙 ${D_FW:-unknown}（规则 ${D_FW_RULES:-unknown} 条），Docker 发布端口 ${docker_pub}" \
+        "只监听 127.0.0.1 表示只能本机或隧道访问，公网打不开不一定是坏了；x-ui 进程监听的是面板候选、xray 进程是业务端口，两者混淆也会像打不开。服务没起、防火墙或云安全组没放行、域名证书问题，表现都类似" \
+        "服务没起或面板端口没监听，建议管；仅本机监听且你本来就用隧道访问，可能正常，先别乱改" \
+        "先确认面板服务状态和监听地址，再查防火墙和云安全组，最后查域名证书；外部可达从你电脑实际连接验证"
       ;;
     line|线路慢|晚上慢)
       echo "== 线路变慢 =="
       echo "排查顺序：到指定目标延迟 → 丢包 → 路由路径 → 三网回程"
-      diag_print "本机拥塞控制 ${D_BBR}，DNS ${D_DNS}；V0.1 不做外网测速" \
-        "本机参数正常不等于线路好；晚上慢常见于高峰拥塞，单次测试不能代表全天" \
-        "持续多时段都慢才值得换线路或调优；先测再改" \
-        "工具箱 03 先仅查线路模式看三网回程，再决定要不要测速或 tcpfit"
+      diag_print "本机拥塞控制 ${D_BBR:-unknown}（内核支持 BBR：${D_BBR_AVAILABLE:-unknown}），DNS ${D_DNS:-unknown}；本机检查不做外网测速，没有线路实测数据" \
+        "本机参数正常不等于线路好；晚上慢常见于高峰拥塞，也可能是回程绕路或目标站本身慢。没有多时段实测，定不了根因" \
+        "持续多时段都慢，才值得考虑换线路或调优；先测再改，单次测试不能代表全天" \
+        "工具箱里先用 tcpquality 仅查线路模式看三网回程，再决定要不要测速或用 tcpfit"
       ;;
     ssh|SSH登不上|登录)
       echo "== SSH 无法登录 =="
-      echo "排查顺序：服务监听 → 网络入口和云安全组 → 防火墙 → 认证日志"
-      diag_print "SSH 监听端口 ${D_SSH_PORTS}，密码登录 ${D_SSH_PASSWORD}，防火墙 ${D_FW}" \
-        "端口对不上、云安全组没放行、密码被关、被 Fail2ban 封，表现都像登不上，要分开查" \
-        "先别反复改配置；保留现有连接，用服务商控制台确认入口" \
-        "核对你连接用的端口和本机监听是否一致，再查云安全组和认证日志"
+      echo "排查顺序：服务监听 → 网络入口和云安全组 → 防火墙 → 认证方式与封禁记录"
+      diag_print "SSH 监听端口 ${D_SSH_PORTS:-unknown}（证据置信度 ${ssh_conf}，当前会话端口 ${ssh_session}），密码登录 ${D_SSH_PASSWORD:-unknown}，公钥登录 ${D_SSH_PUBKEY:-unknown}，防火墙 ${D_FW:-unknown}，Fail2ban ${fail2ban}" \
+        "连接端口和监听对不上、云安全组没放行、密码登录已被关、被 Fail2ban 封，表现都像登不上，要分开查。端口证据是 unknown 时，本机连真实端口都无法确认，更不能猜" \
+        "先别反复改配置，也别关掉现有连接；保留现有会话，用服务商控制台确认入口" \
+        "核对你连接用的端口和本机监听是否一致，再查云安全组、防火墙放行和认证日志"
       ;;
     ipv6|IPv6不通)
       echo "== IPv6 不通 =="
-      echo "排查顺序：地址 → 默认路由 → DNS → 防火墙 → 外部连通性"
-      diag_print "本机 IPv6 地址检测：${D_IPV6}，DNS ${D_DNS}" \
-        "有地址不等于能出网；没有地址可能是服务商没分配，无法确认时不要乱改" \
-        "业务不用 IPv6 可以先不管；要用再逐项查" \
-        "先确认服务商是否分配 IPv6，再查路由和防火墙的 IPv6 规则"
+      echo "排查顺序：全局地址 → 默认路由 → DNS → 防火墙 → 外部连通性"
+      local ipv6_hint
+      if [ "$ipv6_global" = "yes" ] && [ "$ipv6_route" = "no" ]; then
+        ipv6_hint="有地址没默认路由，常见于服务商没给网关或路由没配好，出网大概率不通"
+      elif [ "$ipv6_global" = "no" ]; then
+        ipv6_hint="没有全局地址，可能是服务商没分配，也可能是系统没启用，仅凭本机定不了是哪种"
+      elif [ "$ipv6_global" = "yes" ] && [ "$ipv6_route" = "yes" ]; then
+        ipv6_hint="地址和路由都在，本机这一段看起来齐了，问题可能在防火墙、DNS 或外部路径"
+      else
+        ipv6_hint="地址或路由状态无法确认，先拿到确切状态再判断"
+      fi
+      diag_print "IPv6 全局地址 ${ipv6_global}，默认路由 ${ipv6_route}，DNS ${D_DNS:-unknown}，防火墙 ${D_FW:-unknown}" \
+        "有地址不等于能出网，还要有默认路由；${ipv6_hint}。IPv4 能通也不能证明 IPv6 能通" \
+        "业务不用 IPv6 可以先不管；要用再逐项查，不要为了 IPv6 乱改现有网络" \
+        "先确认服务商是否分配 IPv6 和网关，再查路由、防火墙的 IPv6 规则，最后从外部实际连接验证"
       ;;
     reboot|重启后|服务没起来)
       echo "== 重启后服务没起来 =="
-      echo "排查顺序：失败服务 → 日志 → 配置 → 资源 → 依赖顺序"
-      diag_print "失败服务 ${D_FAILED_SERVICES} 个，待重启标记 ${D_REBOOT_REQUIRED}" \
-        "服务没自启、配置错误、资源不够、依赖没就绪，都会导致没起来" \
-        "有失败服务要看是哪个、影响什么业务，不要一键全重启" \
-        "工具箱 01 看失败服务，先读该服务日志再决定"
+      echo "排查顺序：失败服务 → 该服务日志 → 配置 → 资源 → 依赖顺序"
+      diag_print "失败服务 ${D_FAILED_SERVICES:-unknown} 个，待重启标记 ${D_REBOOT_REQUIRED:-unknown}，内存可用 ${D_MEM_AVAIL_MB:-unknown} MB，磁盘已用 ${D_DISK_USED_PCT:-unknown}%" \
+        "服务没设自启、配置有错、资源不够、依赖的服务没就绪，都会导致没起来；失败个数只是线索，具体是哪个、为什么，要看该服务日志" \
+        "有失败服务先看是哪个、影响什么业务，不要一键全重启，也不要盲目重装" \
+        "工具箱第三类看失败服务，先读该服务日志再决定是改配置、补依赖还是手动启动"
       ;;
     oom|OOM|被杀)
       echo "== 经常 OOM =="
       echo "排查顺序：OOM 记录 → 哪个进程吃内存 → 内存限制 → Swap/ZRAM → 业务调整"
-      diag_print "内存 ${D_MEM_MB} MB，可用 ${D_MEM_AVAIL_MB} MB，Swap ${D_SWAP_MB} MB，ZRAM ${D_ZRAM}，OOM 记录 ${D_OOM_COUNT}" \
-        "OOM 是内存不够时系统杀进程保命；加 Swap 是兜底，不能解决程序本身吃内存" \
-        "有 OOM 记录要管；先找大进程再决定兜底还是限资源" \
-        "工具箱 01 看资源占用，07 看 Swap/ZRAM 说明"
+      diag_print "内存 ${D_MEM_MB:-unknown} MB，可用 ${D_MEM_AVAIL_MB:-unknown} MB，Swap ${D_SWAP_MB:-unknown} MB（类型 ${D_SWAP_DETAIL:-unknown}），ZRAM ${D_ZRAM:-unknown}，OOM 记录 ${D_OOM_COUNT:-unknown}" \
+        "OOM 是内存不够时系统杀进程保命；可能是某个程序本身吃内存，也可能是总量确实不够。加 Swap/ZRAM 只是兜底，不能解决程序本身的问题" \
+        "有 OOM 记录建议管；先找大进程，再决定加兜底还是限制资源" \
+        "工具箱第三类看资源占用，第一类（单项入口）看 Swap/ZRAM 说明；一条龙也会按证据评估内存兜底"
       ;;
     *)
       echo "不认识的症状：$symptom"

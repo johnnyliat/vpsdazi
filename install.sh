@@ -1,27 +1,66 @@
 #!/usr/bin/env bash
-# VPS 搭子一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 1.0.0 一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
-# 做什么：下载 vpsdazi、检查文件齐全和脚本语法、装到本机、打开中文菜单。
+# 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：小白不用懂 git 和目录结构；以后敲 vpsdazi 就能打开，更新重跑这一行。
 # 代价：需要联网下载；会写入安装目录（root 装到 /usr/local，普通用户装到 ~/.local）。
-# 当前 main 是预览通道；稳定版发布后这一行会改成下载固定 Release 并校验校验和。
+#       只装搭子本身，不改服务器配置；旧版本保留，可用 --rollback 切回。
+#
+# 信任模型（说清楚，不夸大）：
+#   - 下载地址写死为某个固定 commit 的 tarball。git commit 的内容不可变，
+#     同一个 commit 号永远对应同一份代码，不会像浮动分支那样悄悄变化。
+#   - 下载后按本文件内嵌的 MANIFEST 逐文件核对 sha256，任一文件对不上、
+#     缺失或多出未登记文件，就停止安装且不动现有安装。这能发现下载损坏、
+#     传输篡改和内容与发布版本不一致。
+#   - 这不能防仓库账号本身被盗：如果攻击者能改仓库，也能改 install.sh 里
+#     的 commit 号和 MANIFEST。真正的签名验证（如 minisign/GPG）是后续项，
+#     1.0.0 尚未提供，不要把校验和当成签名。
+#   - install.sh 自身不在 MANIFEST 内（避免自引用：填入清单会改变自身哈希）。
+#     它的可信度来自用户获取它的那条通道（HTTPS 到 GitHub 官方域名）。
 set -eu
 
-REPO="johnnyliat/vpsdazi"
-TARBALL_URL="${VPSDAZI_TARBALL_URL:-https://codeload.github.com/$REPO/tar.gz/refs/heads/main}"
+# ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
+VPSDAZI_RELEASE_VERSION="1.0.0"
+# 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
+VPSDAZI_PIN_COMMIT="__PIN_COMMIT__"
+# MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
+# 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
+# 绝不跳过校验。
+MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
+__MANIFEST_BEGIN__
+__MANIFEST_END__
+__VPSDAZI_MANIFEST_EOF__
+)
+
+# 下载地址写死，不接受任何环境变量覆盖。仅测试模式
+# （VPSDAZI_TEST_MODE=1）才允许用本地目录或测试 tarball 地址代替，
+# 且会打印醒目横幅；正式安装请勿设置测试模式。
+DOWNLOAD_URL="https://codeload.github.com/johnnyliat/vpsdazi/tar.gz/$VPSDAZI_PIN_COMMIT"
+TEST_MODE=0
+if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+  TEST_MODE=1
+fi
+
 NO_RUN=0
+ROLLBACK=0
 for arg in "$@"; do
   case "$arg" in
     --no-run) NO_RUN=1 ;;
+    --rollback) ROLLBACK=1 ;;
     --help|-h)
-      echo "用法：bash install.sh [--no-run]"
-      echo "  默认下载、校验、安装后直接打开菜单；--no-run 只安装不打开。"
+      echo "用法：bash install.sh [--no-run] [--rollback]"
+      echo "  默认下载固定版本 $VPSDAZI_RELEASE_VERSION、校验、安装后直接打开菜单。"
+      echo "  --no-run    只安装不打开菜单。"
+      echo "  --rollback  不下载，把 current 切回上一个版本（previous），两者互换。"
+      echo "安装位置：root 装到 /usr/local，普通用户装到 ~/.local。"
+      echo "更新方式：重跑一行安装命令，就是你主动更新到固定版本。"
       exit 0 ;;
-    *) echo "不认识的参数：$arg（只支持 --no-run）" >&2; exit 2 ;;
+    *) echo "不认识的参数：$arg（只支持 --no-run、--rollback、--help）" >&2; exit 2 ;;
   esac
 done
 
-# 安装位置：root 装系统目录，普通用户装自己目录，不强行要 root
+# 安装位置：root 装系统目录，普通用户装自己目录，不强行要 root。
+# VPSDAZI_INSTALL_PREFIX 只改装到哪里，不改下载来源。
 if [ -n "${VPSDAZI_INSTALL_PREFIX:-}" ]; then
   PREFIX="$VPSDAZI_INSTALL_PREFIX"
 elif [ "$(id -u)" -eq 0 ]; then
@@ -32,46 +71,397 @@ fi
 LIB_DIR="$PREFIX/lib/vpsdazi"
 BIN_DIR="$PREFIX/bin"
 BIN_LINK="$BIN_DIR/vpsdazi"
+VERSION_DIR="$LIB_DIR/versions/$VPSDAZI_RELEASE_VERSION"
 
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+# ---- 清理与失败恢复 ----
+# 任何一步失败都保持旧 current 可用：新版本先在临时目录校验通过才进
+# 版本目录；同版本重装时旧目录先挪到 .old-$$ 保留，切换成功前失败
+# 就把它挪回来；切换成功后它成为 previous 指向的旧版，不删除
+# （否则同版本重装后 --rollback 无旧内容可回）。
+TMP=""
+STAGING=""
+PRESERVED_OLD=""
+NEW_IN_PLACE=0
+SWITCHED=0
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ] && [ "$SWITCHED" -eq 0 ]; then
+    if [ -n "$PRESERVED_OLD" ] && [ -d "$PRESERVED_OLD" ]; then
+      if [ "$NEW_IN_PLACE" -eq 1 ] && [ -d "$VERSION_DIR" ]; then
+        rm -rf "$VERSION_DIR"
+      fi
+      if [ ! -e "$VERSION_DIR" ]; then
+        mv "$PRESERVED_OLD" "$VERSION_DIR" 2>/dev/null || true
+      fi
+    fi
+  fi
+  if [ -n "$STAGING" ] && [ -d "$STAGING" ]; then
+    rm -rf "$STAGING"
+  fi
+  if [ -n "$TMP" ] && [ -d "$TMP" ]; then
+    rm -rf "$TMP"
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
 
-echo "VPS 搭子 · 正在安装（只装搭子本身，不改你的服务器配置）"
+die() {
+  echo "$1" >&2
+  exit 1
+}
 
-# 1 下载：测试可用 VPSDAZI_SOURCE_DIR 指向本地目录，跳过联网
-SRC=""
-if [ -n "${VPSDAZI_SOURCE_DIR:-}" ]; then
-  SRC="$VPSDAZI_SOURCE_DIR"
-  echo "使用本地来源：$SRC"
-else
-  command -v curl >/dev/null 2>&1 || { echo "缺少 curl，无法下载。Debian/Ubuntu 可先 apt-get install -y curl" >&2; exit 1; }
-  command -v tar >/dev/null 2>&1 || { echo "缺少 tar，无法解压。" >&2; exit 1; }
-  echo "正在下载：$TARBALL_URL"
-  curl -fsSL "$TARBALL_URL" -o "$TMP/vpsdazi.tar.gz"
-  tar -xzf "$TMP/vpsdazi.tar.gz" -C "$TMP"
-  SRC=$(find "$TMP" -maxdepth 1 -type d -name 'vpsdazi-*' | head -n 1)
-  [ -n "$SRC" ] || { echo "下载包结构不对，停止安装，没有改动系统配置。" >&2; exit 1; }
+# 原子切换软链接：先建临时链接再 mv -T 覆盖，任何时刻链接都指向
+# 一个完整目标，不会出现链接缺失的窗口。
+atomic_link() {
+  # $1 链接目标 $2 链接路径
+  tmp_link="$2.tmp.$$"
+  rm -f "$tmp_link"
+  ln -s "$1" "$tmp_link" || return 1
+  mv -T "$tmp_link" "$2" || { rm -f "$tmp_link"; return 1; }
+}
+
+# 把 current/previous 的链接目标规范成相对 LIB_DIR 的 versions/... 形式。
+# 只接受版本目录布局内的目标，其他一律拒绝，避免误删或误切。
+normalize_version_target() {
+  # $1 readlink 原始目标；成功时打印 versions/...，失败返回 1
+  case "$1" in
+    versions/*) rel="$1" ;;
+    "$LIB_DIR"/versions/*) rel="${1#"$LIB_DIR"/}" ;;
+    *) return 1 ;;
+  esac
+  case "/$rel/" in
+    */../*) return 1 ;;
+  esac
+  printf '%s\n' "$rel"
+}
+
+# 读某个版本目录的版本显示（跑它的 --version），跑不起来就退回目录名。
+version_label_of() {
+  # $1 版本目录绝对路径
+  if [ -f "$1/bin/vpsdazi" ]; then
+    label=$(bash "$1/bin/vpsdazi" --version 2>/dev/null | head -n 1) || label=""
+    if [ -n "$label" ]; then
+      printf '%s\n' "$label"
+      return 0
+    fi
+  fi
+  basename "$1"
+}
+
+# ---- --rollback：current 与 previous 互换，不下载、不校验 MANIFEST ----
+do_rollback() {
+  if [ ! -L "$LIB_DIR/previous" ]; then
+    die "没有可回滚的上一版本（$LIB_DIR/previous 不存在）。先正常安装一次，之后更新才有上一版本可回。"
+  fi
+  if [ ! -L "$LIB_DIR/current" ]; then
+    die "当前版本链接不存在（$LIB_DIR/current），无法互换回滚。没有改动任何文件。"
+  fi
+  prev_raw=$(readlink "$LIB_DIR/previous")
+  cur_raw=$(readlink "$LIB_DIR/current")
+  prev_rel=$(normalize_version_target "$prev_raw") || die "previous 指向不认识的位置（$prev_raw），拒绝回滚，没有改动任何文件。"
+  cur_rel=$(normalize_version_target "$cur_raw") || die "current 指向不认识的位置（$cur_raw），拒绝回滚，没有改动任何文件。"
+  if [ ! -f "$LIB_DIR/$prev_rel/bin/vpsdazi" ]; then
+    die "上一版本目录不完整（缺 $prev_rel/bin/vpsdazi），拒绝回滚，没有改动任何文件。"
+  fi
+  # 先确认上一版本能跑，再切换；跑不起来就不动现有安装。
+  if ! bash "$LIB_DIR/$prev_rel/bin/vpsdazi" --version >/dev/null 2>&1; then
+    die "上一版本（$prev_rel）运行 --version 失败，拒绝回滚，没有改动任何文件。"
+  fi
+  old_label=$(version_label_of "$LIB_DIR/$cur_rel")
+  new_label=$(version_label_of "$LIB_DIR/$prev_rel")
+  mkdir -p "$BIN_DIR"
+  atomic_link "$prev_rel" "$LIB_DIR/current" || die "回滚切换 current 失败，现有安装未改动。"
+  if ! atomic_link "$cur_rel" "$LIB_DIR/previous"; then
+    # current 已切过去，尽力把 previous 也补上；补不上要明说。
+    echo "警告：已切回 $new_label，但 previous 链接更新失败，再次 --rollback 可能不可用。" >&2
+  fi
+  atomic_link "../lib/vpsdazi/current/bin/vpsdazi" "$BIN_LINK" || die "已切回 $new_label，但命令链接 $BIN_LINK 更新失败，请手动检查。"
+  echo "已回滚：$old_label → $new_label"
+  echo "命令入口：$BIN_LINK（再跑一次 --rollback 可切回 $old_label）"
+}
+
+if [ "$ROLLBACK" -eq 1 ]; then
+  do_rollback
+  exit 0
 fi
 
-# 2 校验完整性：关键文件齐全 + 全部脚本语法正确，缺一就不装
-for f in bin/vpsdazi core/detect.sh core/rules.sh core/state.sh core/diagnostics.sh core/ui.sh catalog/tools.tsv README.md; do
-  [ -f "$SRC/$f" ] || { echo "文件不齐全，缺少 $f，停止安装。" >&2; exit 1; }
-done
-for f in "$SRC/bin/vpsdazi" "$SRC"/core/*.sh; do
-  bash -n "$f" || { echo "脚本语法检查没过：$f，停止安装。" >&2; exit 1; }
-done
-echo "校验通过：关键文件齐全，脚本语法正常。"
+# ---- 校验清单与固定 commit 先行检查（在动任何安装文件之前） ----
+command -v sha256sum >/dev/null 2>&1 || die "缺少 sha256sum，无法校验下载内容，停止安装。Debian/Ubuntu 可先 apt-get install -y coreutils"
 
-# 3 安装：复制到 LIB_DIR，命令链接到 BIN_DIR；重跑就是更新，覆盖旧版
-mkdir -p "$LIB_DIR" "$BIN_DIR"
-# 只复制程序需要的部分，不复制测试 fixture
-rm -rf "$LIB_DIR/bin" "$LIB_DIR/core" "$LIB_DIR/catalog" "$LIB_DIR/docs"
-cp -r "$SRC/bin" "$SRC/core" "$SRC/catalog" "$LIB_DIR/"
-[ -d "$SRC/docs" ] && cp -r "$SRC/docs" "$LIB_DIR/"
-cp "$SRC/README.md" "$LIB_DIR/" 2>/dev/null || true
-chmod +x "$LIB_DIR/bin/vpsdazi"
-ln -sf "$LIB_DIR/bin/vpsdazi" "$BIN_LINK"
-echo "已安装到：$LIB_DIR"
+# 解析 MANIFEST：占位/为空/格式不对都明确报错，绝不跳过校验继续装。
+manifest_count=0
+while IFS=' ' read -r rel hash extra; do
+  case "$rel" in
+    ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
+    __MANIFEST__)
+      die "校验清单（MANIFEST）仍是占位符，尚未填入，停止安装，没有改动现有安装。正式版发布前须用 scripts/gen-manifest.sh 生成并填入。" ;;
+  esac
+  if [ -n "${extra:-}" ] || [ -z "${hash:-}" ]; then
+    die "校验清单（MANIFEST）有一行格式不对：$rel，停止安装，没有改动现有安装。"
+  fi
+  case "$rel" in
+    /*|*..*)
+      die "校验清单（MANIFEST）含不安全路径：$rel，停止安装，没有改动现有安装。" ;;
+  esac
+  case "$hash" in
+    *[!0-9a-f]*)
+      die "校验清单（MANIFEST）中 $rel 的 sha256 不是小写十六进制，停止安装。" ;;
+  esac
+  if [ "${#hash}" -ne 64 ]; then
+    die "校验清单（MANIFEST）中 $rel 的 sha256 长度不对，停止安装。"
+  fi
+  manifest_count=$((manifest_count + 1))
+done <<EOF
+$MANIFEST_TEXT
+EOF
+if [ "$manifest_count" -eq 0 ]; then
+  die "校验清单（MANIFEST）为空，尚未填入，停止安装，没有改动现有安装。正式版发布前须用 scripts/gen-manifest.sh 生成并填入。"
+fi
+
+pin_is_valid=0
+case "$VPSDAZI_PIN_COMMIT" in
+  *[!0-9a-f]*) pin_is_valid=0 ;;
+  *) [ "${#VPSDAZI_PIN_COMMIT}" -eq 40 ] && pin_is_valid=1 ;;
+esac
+
+# 测试模式横幅与来源覆盖规则：非测试模式下环境变量一律不能改下载来源。
+USE_SOURCE_DIR=""
+USE_TARBALL_URL=""
+if [ "$TEST_MODE" -eq 1 ]; then
+echo "VPSDAZI_TEST_MODE=1：允许用本地目录/测试地址代替固定版本下载。"
+echo "这不是正式安装通道，校验仍照常执行；正式使用请勿设置该变量。"
+if [ -n "${VPSDAZI_SOURCE_DIR:-}" ]; then
+USE_SOURCE_DIR="$VPSDAZI_SOURCE_DIR"
+elif [ -n "${VPSDAZI_TARBALL_URL:-}" ]; then
+USE_TARBALL_URL="$VPSDAZI_TARBALL_URL"
+fi
+else
+if [ -n "${VPSDAZI_SOURCE_DIR:-}" ]; then
+echo "提示：已忽略 VPSDAZI_SOURCE_DIR（非测试模式不接受环境变量改下载来源）。"
+fi
+if [ -n "${VPSDAZI_TARBALL_URL:-}" ]; then
+echo "提示：已忽略 VPSDAZI_TARBALL_URL（非测试模式不接受环境变量改下载来源）。"
+fi
+fi
+if [ -z "$USE_SOURCE_DIR" ] && [ -z "$USE_TARBALL_URL" ] && [ "$pin_is_valid" -eq 0 ]; then
+die "固定提交号尚未填入（VPSDAZI_PIN_COMMIT 仍是占位或格式不对），停止安装，没有改动现有安装。正式版发布前须填入发布 commit 的完整 40 位 SHA。"
+fi
+
+# ---- 现有安装状态（只读探测，失败不继续） ----
+OLD_CURRENT_REL=""
+OLD_PREVIOUS_REL=""
+OLD_LABEL="未安装"
+if [ -L "$LIB_DIR/current" ]; then
+cur_raw=$(readlink "$LIB_DIR/current")
+OLD_CURRENT_REL=$(normalize_version_target "$cur_raw") || die "现有 current 指向不认识的位置（$cur_raw），停止安装，没有改动现有安装。"
+if [ -d "$LIB_DIR/$OLD_CURRENT_REL" ]; then
+OLD_LABEL=$(version_label_of "$LIB_DIR/$OLD_CURRENT_REL")
+else
+OLD_LABEL="未知（current 指向的目录不存在）"
+fi
+elif [ -e "$LIB_DIR/current" ]; then
+die "$LIB_DIR/current 存在但不是软链接，布局不认识，停止安装，没有改动现有安装。"
+elif [ -f "$LIB_DIR/bin/vpsdazi" ]; then
+# 旧版布局（无版本目录）：文件原样保留不动，本次装入版本目录后
+# 命令入口切到新版；旧布局没有 previous，--rollback 只对版本目录布局有效。
+OLD_LABEL="旧版（无版本目录）"
+fi
+if [ -L "$LIB_DIR/previous" ]; then
+prev_raw=$(readlink "$LIB_DIR/previous")
+OLD_PREVIOUS_REL=$(normalize_version_target "$prev_raw") || OLD_PREVIOUS_REL=""
+fi
+
+echo "VPS 搭子 · 正在安装（只装搭子本身，不改你的服务器配置）"
+echo "版本：$OLD_LABEL → vpsdazi $VPSDAZI_RELEASE_VERSION"
+
+# ---- 获取源码：固定 commit tarball，或测试模式的本地来源 ----
+TMP=$(mktemp -d)
+SRC=""
+if [ -n "$USE_SOURCE_DIR" ]; then
+[ -d "$USE_SOURCE_DIR" ] || die "测试来源目录不存在：$USE_SOURCE_DIR，停止安装，没有改动现有安装。"
+SRC="$USE_SOURCE_DIR"
+echo "使用本地来源：$SRC"
+else
+command -v curl >/dev/null 2>&1 || die "缺少 curl，无法下载。Debian/Ubuntu 可先 apt-get install -y curl"
+command -v tar >/dev/null 2>&1 || die "缺少 tar，无法解压。Debian/Ubuntu 可先 apt-get install -y tar"
+if [ -n "$USE_TARBALL_URL" ]; then
+echo "正在下载测试包：$USE_TARBALL_URL"
+curl -fsSL --connect-timeout 15 "$USE_TARBALL_URL" -o "$TMP/vpsdazi.tar.gz" || die "下载失败，停止安装，没有改动现有安装。"
+else
+echo "正在下载固定版本：$DOWNLOAD_URL"
+curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
+"$DOWNLOAD_URL" -o "$TMP/vpsdazi.tar.gz" || die "下载失败，停止安装，没有改动现有安装。"
+fi
+mkdir -p "$TMP/extract"
+tar -xzf "$TMP/vpsdazi.tar.gz" -C "$TMP/extract" || die "下载包解压失败，停止安装，没有改动现有安装。"
+if [ -f "$TMP/extract/bin/vpsdazi" ]; then
+SRC="$TMP/extract"
+else
+# GitHub tarball 顶层是 vpsdazi-<commit>/ 一个目录
+for d in "$TMP/extract"/*/; do
+if [ -f "${d}bin/vpsdazi" ]; then
+SRC="${d%/}"
+break
+fi
+done
+fi
+[ -n "$SRC" ] || die "下载包结构不对（找不到 bin/vpsdazi），停止安装，没有改动现有安装。"
+fi
+
+# ---- 校验一个目录树与 MANIFEST 完全一致 ----
+# 逐文件 sha256、文件集合不多不少、无软链接、全部脚本 bash -n、
+# bin/vpsdazi --version 含目标版本。任一失败返回 1，调用方中止，
+# 现有安装不动。
+verify_tree() {
+  vdir="$1"
+  expected="$TMP/expected.txt"
+  actual_list="$TMP/actual.txt"
+  : > "$expected"
+  while IFS=' ' read -r rel hash extra; do
+    case "$rel" in
+      ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
+    esac
+    vfile="$vdir/$rel"
+    if [ -L "$vfile" ] || [ ! -f "$vfile" ]; then
+      echo "校验失败：缺少文件 $rel，停止安装，没有改动现有安装。" >&2
+      return 1
+    fi
+    actual_hash=$(sha256sum -- "$vfile" | cut -d' ' -f1)
+    if [ "$actual_hash" != "$hash" ]; then
+      echo "校验失败：$rel 的 sha256 对不上（期望 $hash，实际 $actual_hash），停止安装，没有改动现有安装。" >&2
+      return 1
+    fi
+    printf '%s\n' "$rel" >> "$expected"
+  done <<EOF
+$MANIFEST_TEXT
+EOF
+  # 文件集合必须与清单完全一致：多出未登记文件同样拒绝。
+  if [ -n "$(find "$vdir" -type l -print -quit)" ]; then
+    echo "校验失败：安装内容里有软链接，拒绝安装，没有改动现有安装。" >&2
+    return 1
+  fi
+  (cd "$vdir" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$actual_list"
+  LC_ALL=C sort -o "$expected" "$expected"
+  if ! cmp -s "$expected" "$actual_list"; then
+    echo "校验失败：文件集合与校验清单不一致（多出或缺少未登记文件），停止安装，没有改动现有安装。" >&2
+    if command -v diff >/dev/null 2>&1; then
+      diff "$expected" "$actual_list" >&2 || true
+    fi
+    return 1
+  fi
+  # 全部脚本语法检查
+  while IFS= read -r -d '' script; do
+    if ! bash -n "$script"; then
+      echo "校验失败：脚本语法检查没过：${script#"$vdir"/}，停止安装，没有改动现有安装。" >&2
+      return 1
+    fi
+  done < <(find "$vdir" -type f \( -name '*.sh' -o -path '*/bin/vpsdazi' \) -print0)
+  # 版本自检：必须能跑且报出目标版本
+  if [ ! -f "$vdir/bin/vpsdazi" ]; then
+    echo "校验失败：缺少 bin/vpsdazi，停止安装，没有改动现有安装。" >&2
+    return 1
+  fi
+  version_out=$(bash "$vdir/bin/vpsdazi" --version 2>/dev/null) || {
+    echo "校验失败：bin/vpsdazi --version 运行失败，停止安装，没有改动现有安装。" >&2
+    return 1
+  }
+  case "$version_out" in
+    *"$VPSDAZI_RELEASE_VERSION"*) ;;
+    *)
+      echo "校验失败：bin/vpsdazi --version 输出「$version_out」不含 $VPSDAZI_RELEASE_VERSION，停止安装，没有改动现有安装。" >&2
+      return 1 ;;
+  esac
+  return 0
+}
+
+# 复制清单覆盖范围到版本目录下的临时 staging 再验：staging 与
+# current 完全隔离，校验失败只删 staging，旧版不受影响；
+# 验过才进入正式版本目录并切换。来源目录里的 tests/ 等未登记
+# 内容不会被复制进来。
+mkdir -p "$LIB_DIR/versions" "$BIN_DIR"
+STAGING="$LIB_DIR/versions/.tmp-$VPSDAZI_RELEASE_VERSION.$$"
+if [ -e "$STAGING" ]; then
+  rm -rf "$STAGING"
+fi
+mkdir -p "$STAGING"
+# 只复制程序需要的部分（与 MANIFEST 覆盖范围一致），不复制
+# tests/、.github/ 和 install.sh 自身。
+for d in bin core catalog docs scripts; do
+  if [ -d "$SRC/$d" ]; then
+    cp -a "$SRC/$d" "$STAGING/"
+  fi
+done
+for f in README.md LICENSE; do
+  if [ -f "$SRC/$f" ]; then
+    cp -a "$SRC/$f" "$STAGING/"
+  fi
+done
+if [ -f "$STAGING/bin/vpsdazi" ]; then
+  chmod +x "$STAGING/bin/vpsdazi"
+fi
+for f in "$STAGING"/scripts/*.sh; do
+  [ -e "$f" ] || continue
+  chmod +x "$f"
+done
+
+verify_tree "$STAGING" || exit 1
+echo "校验通过：$manifest_count 个文件 sha256 全部对上，脚本语法正常，版本为 $VPSDAZI_RELEASE_VERSION。"
+
+# ---- 进入版本目录并原子切换 ----
+# 同版本目录已存在：先挪到 .old-$$ 保留（切换成功前失败由 trap 挪回；
+# 切换成功后若它就是旧 current，则作为 previous 保留供回滚，
+# 否则是无人引用的旧副本，成功后删除）。
+if [ -e "$VERSION_DIR" ] || [ -L "$VERSION_DIR" ]; then
+  if [ -L "$VERSION_DIR" ] || [ ! -d "$VERSION_DIR" ]; then
+    die "$VERSION_DIR 存在但不是普通目录，停止安装，没有改动现有安装。"
+  fi
+  PRESERVED_OLD="$LIB_DIR/versions/$VPSDAZI_RELEASE_VERSION.old-$$"
+  if [ -e "$PRESERVED_OLD" ]; then
+    rm -rf "$PRESERVED_OLD"
+  fi
+  mv "$VERSION_DIR" "$PRESERVED_OLD" || die "挪开同版本旧目录失败，停止安装，现有安装未改动。"
+fi
+mv "$STAGING" "$VERSION_DIR" || die "新版本进入版本目录失败，停止安装，现有安装未改动。"
+STAGING=""
+NEW_IN_PLACE=1
+
+# previous 指向旧 current；同版本重装时旧内容在 .old-$$，指向它。
+PREVIOUS_TARGET=""
+if [ "$OLD_CURRENT_REL" = "versions/$VPSDAZI_RELEASE_VERSION" ] && [ -n "$PRESERVED_OLD" ]; then
+  PREVIOUS_TARGET="versions/$VPSDAZI_RELEASE_VERSION.old-$$"
+elif [ -n "$OLD_CURRENT_REL" ]; then
+  PREVIOUS_TARGET="$OLD_CURRENT_REL"
+fi
+if [ -n "$PREVIOUS_TARGET" ]; then
+  atomic_link "$PREVIOUS_TARGET" "$LIB_DIR/previous" || die "更新 previous 链接失败，停止安装，旧版本仍可用。"
+fi
+atomic_link "versions/$VPSDAZI_RELEASE_VERSION" "$LIB_DIR/current" || die "切换 current 失败，旧版本仍可用。"
+SWITCHED=1
+if ! atomic_link "../lib/vpsdazi/current/bin/vpsdazi" "$BIN_LINK"; then
+  die "新版本已切换到 current，但命令链接 $BIN_LINK 更新失败。请手动执行：ln -sf ../lib/vpsdazi/current/bin/vpsdazi $BIN_LINK"
+fi
+
+# 成功后清理：无人引用的同版本旧副本删除；被新 previous 取代的
+# 旧 .old 副本删除（只删本安装器命名的 .old-* 目录，别的版本目录保留）。
+if [ -n "$PRESERVED_OLD" ] && [ -d "$PRESERVED_OLD" ]; then
+  if [ "$PREVIOUS_TARGET" != "versions/$VPSDAZI_RELEASE_VERSION.old-$$" ]; then
+    rm -rf "$PRESERVED_OLD"
+  fi
+  PRESERVED_OLD=""
+fi
+case "$OLD_PREVIOUS_REL" in
+  versions/"$VPSDAZI_RELEASE_VERSION".old-*)
+    if [ "$OLD_PREVIOUS_REL" != "$PREVIOUS_TARGET" ] && [ "$OLD_PREVIOUS_REL" != "versions/$VPSDAZI_RELEASE_VERSION" ]; then
+      rm -rf "$LIB_DIR/${OLD_PREVIOUS_REL:?}"
+    fi
+    ;;
+esac
+
+echo "已安装到：$VERSION_DIR"
+echo "当前版本链接：$LIB_DIR/current → versions/$VPSDAZI_RELEASE_VERSION"
+if [ -n "$PREVIOUS_TARGET" ]; then
+  echo "上一版本保留在：$LIB_DIR/$PREVIOUS_TARGET（bash install.sh --rollback 可切回）"
+fi
 echo "命令入口：$BIN_LINK"
 
 case ":$PATH:" in
@@ -80,16 +470,17 @@ case ":$PATH:" in
 esac
 
 if [ "$NO_RUN" -eq 1 ]; then
-  echo "只安装模式完成。以后敲 vpsdazi 打开菜单（V0.1 只读预览，不改系统）。"
+  echo "只安装模式完成。以后敲 vpsdazi 打开菜单。"
   exit 0
 fi
 
-echo "正在打开菜单。进入菜单不会修改系统，输入 0 退出。"
-# bash <(curl ...) 时 stdin 本来就是终端；若 stdin 被管道占了，改读终端保证菜单能交互
+# 装完有终端才打开菜单；没有终端就只报告，不硬闯。
 if [ -t 0 ]; then
-  exec "$BIN_LINK"
+  echo "正在打开菜单。进入菜单不会修改系统，输入 0 退出。"
+  "$BIN_LINK"
 elif (exec </dev/tty) 2>/dev/null; then
-  exec "$BIN_LINK" </dev/tty
+  echo "正在打开菜单。进入菜单不会修改系统，输入 0 退出。"
+  "$BIN_LINK" </dev/tty
 else
-  exec "$BIN_LINK"
+  echo "安装完成。当前没有可用终端，未打开菜单；以后敲 vpsdazi 打开。"
 fi

@@ -1,15 +1,97 @@
 # shellcheck shell=bash
-# 本地状态：收藏、最近使用、变更记录。只写用户自己的状态目录，
-# 绝不写系统目录。可用 VPSDAZI_STATE_DIR 指定（测试时用临时目录）。
+# 本地状态：收藏、最近使用、变更记录、备份、基线。
+# 只写状态目录，绝不写系统配置。可用 VPSDAZI_STATE_DIR 指定（测试时用临时目录）。
+# 所有写入都加锁（flock 优先，无 flock 用 mkdir 锁），文件更新走临时文件+mv 原子替换。
 
+# 状态目录位置：环境变量优先；root 无覆盖用 /var/lib/vpsdazi；
+# 普通用户用 XDG_STATE_HOME/vpsdazi 或 ~/.local/state/vpsdazi。
+# 这里只算路径不建目录，真正写入前由 state_ensure_dir 建好并设 700。
 state_dir() {
   if [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
     echo "$VPSDAZI_STATE_DIR"
+  elif [ "$(id -u 2>/dev/null || echo 1000)" = "0" ]; then
+    echo "/var/lib/vpsdazi"
   elif [ -n "${XDG_STATE_HOME:-}" ]; then
     echo "$XDG_STATE_HOME/vpsdazi"
   else
-    echo "$HOME/.local/state/vpsdazi"
+    echo "${HOME:-/nonexistent-home}/.local/state/vpsdazi"
   fi
+}
+
+# 建好状态目录并保证权限 700（里面有备份和变更记录，不给其他用户看）
+state_ensure_dir() {
+  local dir
+  dir=$(state_dir)
+  mkdir -p "$dir" 2>/dev/null || return 1
+  chmod 700 "$dir" 2>/dev/null || return 1
+  echo "$dir"
+}
+
+_state_has_flock() { command -v flock >/dev/null 2>&1; }
+
+# 加锁：成功返回 0。flock 优先；没有 flock 时用 mkdir 抢锁，带超时。
+# 锁状态记在全局变量里，_state_unlock 负责释放。不要嵌套加锁。
+_STATE_LOCK_MODE=""
+_STATE_LOCK_FD=""
+_STATE_LOCK_DIR=""
+
+_state_lock() {
+  local dir waited=0
+  dir=$(state_ensure_dir) || return 1
+  if _state_has_flock; then
+    exec {_STATE_LOCK_FD}>"$dir/.lock" || return 1
+    if ! flock -w 15 "$_STATE_LOCK_FD"; then
+      exec {_STATE_LOCK_FD}>&-
+      _STATE_LOCK_FD=""
+      echo "状态目录正被另一个 vpsdazi 进程占用，稍后再试。" >&2
+      return 1
+    fi
+    _STATE_LOCK_MODE="flock"
+    return 0
+  fi
+  _STATE_LOCK_DIR="$dir/.lock.d"
+  while ! mkdir "$_STATE_LOCK_DIR" 2>/dev/null; do
+    waited=$((waited + 1))
+    if [ "$waited" -ge 150 ]; then
+      echo "状态目录正被另一个 vpsdazi 进程占用，稍后再试。" >&2
+      _STATE_LOCK_DIR=""
+      return 1
+    fi
+    sleep 0.1
+  done
+  _STATE_LOCK_MODE="mkdir"
+  return 0
+}
+
+_state_unlock() {
+  case "${_STATE_LOCK_MODE:-}" in
+    flock)
+      flock -u "$_STATE_LOCK_FD" 2>/dev/null || true
+      exec {_STATE_LOCK_FD}>&-
+      _STATE_LOCK_FD=""
+      ;;
+    mkdir)
+      [ -n "${_STATE_LOCK_DIR:-}" ] && rmdir "$_STATE_LOCK_DIR" 2>/dev/null
+      _STATE_LOCK_DIR=""
+      ;;
+  esac
+  _STATE_LOCK_MODE=""
+  return 0
+}
+
+_state_now() { date '+%Y-%m-%d %H:%M:%S'; }
+
+# 记录字段里不许出现分隔符和换行，避免把一行记录拆坏
+_state_clean() {
+  printf '%s' "$1" | tr '|\n\r\t' '    '
+}
+
+# 文件的 sha256；文件不存在或算不出时输出 none
+_state_sha256() {
+  local sum
+  [ -f "$1" ] || { echo "none"; return 0; }
+  sum=$(sha256sum "$1" 2>/dev/null | awk '{print $1}')
+  if [ -n "$sum" ]; then echo "$sum"; else echo "none"; fi
 }
 
 state_favorites() {
@@ -18,17 +100,33 @@ state_favorites() {
   if [ -f "$f" ]; then cat "$f"; fi
 }
 
-# 收藏是用户主动操作，只写状态目录；按稳定工具 ID 记录，不记菜单数字
+# 收藏是用户主动操作，只写状态目录；按稳定工具 ID 记录，不记菜单数字。
+# ID 必须是小写字母/数字/连字符，非法返回 2。加锁+临时文件原子更新+去重。
 state_add_favorite() {
-  local id="$1" dir f
-  dir=$(state_dir); f="$dir/favorites.txt"
-  mkdir -p "$dir" || return 1
-  touch "$f" || return 1
+  local id="${1:-}" dir f tmp
+  if ! printf '%s' "$id" | grep -Eq '^[a-z0-9][a-z0-9-]*$'; then
+    echo "工具 ID 不合法：$id（只能是小写字母、数字和连字符）" >&2
+    return 2
+  fi
+  dir=$(state_ensure_dir) || return 1
+  f="$dir/favorites.txt"
+  _state_lock || return 1
+  touch "$f" 2>/dev/null
   if grep -qx "$id" "$f" 2>/dev/null; then
+    _state_unlock
     echo "已经收藏过了：$id"
     return 0
   fi
-  echo "$id" >> "$f"
+  tmp=$(mktemp "$dir/.favorites.XXXXXX") || { _state_unlock; return 1; }
+  cat "$f" > "$tmp" 2>/dev/null
+  printf '%s\n' "$id" >> "$tmp"
+  chmod 600 "$tmp" 2>/dev/null
+  if ! mv "$tmp" "$f"; then
+    rm -f "$tmp"
+    _state_unlock
+    return 1
+  fi
+  _state_unlock
   echo "已收藏：$id（记录在 $f）"
 }
 
@@ -43,4 +141,121 @@ state_history() {
   f="$(state_dir)/history.log"
   if [ -f "$f" ]; then cat "$f"; return 0; fi
   return 1
+}
+
+# 追加一条变更历史：时间|module|action|detail。加锁追加，不改旧记录。
+history_append() {
+  local module action detail dir
+  module=$(_state_clean "${1:-unknown}")
+  action=$(_state_clean "${2:-unknown}")
+  detail=$(_state_clean "${3:-}")
+  dir=$(state_ensure_dir) || return 1
+  _state_lock || return 1
+  printf '%s|%s|%s|%s\n' "$(_state_now)" "$module" "$action" "$detail" >> "$dir/history.log"
+  local rc=$?
+  _state_unlock
+  return $rc
+}
+
+# 记录一次受管文件的修改：时间、路径、修改前 sha256、修改后 sha256、模块。
+# 恢复时靠这份清单知道改过什么、原文件长什么样。
+managed_record() {
+  local path before after module dir
+  path=$(_state_clean "${1:-}")
+  before=$(_state_clean "${2:-none}")
+  after=$(_state_clean "${3:-none}")
+  module=$(_state_clean "${4:-unknown}")
+  dir=$(state_ensure_dir) || return 1
+  _state_lock || return 1
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(_state_now)" "$path" "$before" "$after" "$module" >> "$dir/managed.tsv"
+  local rc=$?
+  _state_unlock
+  return $rc
+}
+
+# 备份一个文件到 state_dir/backups/<时间戳>-<module>/，保留原路径结构，
+# 并在该目录和 backups/ 总目录各写一份 manifest.tsv 记录。
+# 成功 echo 备份文件路径；原文件不存在 echo "none" 并返回 0（新建文件没有可备份的）。
+backup_file() {
+  local path="${1:-}" module="${2:-unknown}" dir ts bdir dest manifest_line sha n
+  if [ -z "$path" ] || { [ ! -e "$path" ] && [ ! -L "$path" ]; }; then
+    echo "none"
+    return 0
+  fi
+  module=$(printf '%s' "$module" | tr -cd 'a-zA-Z0-9-')
+  [ -n "$module" ] || module="unknown"
+  dir=$(state_ensure_dir) || return 1
+  _state_lock || return 1
+  ts=$(date '+%Y%m%d-%H%M%S')
+  bdir="$dir/backups/${ts}-${module}"
+  n=2
+  while [ -e "$bdir" ]; do
+    bdir="$dir/backups/${ts}-${module}-${n}"
+    n=$((n + 1))
+  done
+  case "$path" in
+    /*) dest="${bdir}${path}" ;;
+    *) dest="${bdir}/${path}" ;;
+  esac
+  if ! mkdir -p "$(dirname "$dest")" 2>/dev/null; then
+    _state_unlock
+    return 1
+  fi
+  chmod 700 "$dir/backups" "$bdir" 2>/dev/null
+  sha=$(_state_sha256 "$path")
+  if ! cp -a "$path" "$dest" 2>/dev/null; then
+    _state_unlock
+    return 1
+  fi
+  manifest_line=$(printf '%s\t%s\t%s\t%s' "$path" "$dest" "$sha" "$(_state_now)")
+  printf '%s\n' "$manifest_line" >> "$bdir/manifest.tsv"
+  printf '%s\n' "$manifest_line" >> "$dir/backups/manifest.tsv"
+  chmod 600 "$bdir/manifest.tsv" "$dir/backups/manifest.tsv" 2>/dev/null
+  _state_unlock
+  echo "$dest"
+}
+
+# 把当前检测结果的关键字段存成基线，方便以后对比「当时是什么样」。
+# 调用方要先跑过 detect_collect；没检测到的字段写 unknown，不编造。
+baseline_save() {
+  local dir tmp key
+  dir=$(state_ensure_dir) || return 1
+  tmp=$(mktemp "$dir/.baseline.XXXXXX") || return 1
+  {
+    printf 'saved_at=%s\n' "$(_state_now)"
+    for key in D_OS_ID D_OS_VERSION D_OS_PRETTY D_ARCH D_KERNEL D_VIRT \
+      D_CPU D_MEM_MB D_DISK_TOTAL D_DISK_USED_PCT D_SWAP_MB D_ZRAM \
+      D_SSH_PORTS D_SSH_PORTS_CONFIDENCE D_SSH_PASSWORD D_SSH_PUBKEY \
+      D_FW D_IPV6 D_BBR D_QDISC D_TIMEZONE D_TIMESYNC D_PROTECT_MODE \
+      D_HAS_3XUI D_HAS_DOCKER D_HAS_NGINX D_LISTENERS D_FAILED_SERVICES; do
+      printf '%s=%s\n' "$key" "${!key:-unknown}"
+    done
+  } > "$tmp"
+  chmod 600 "$tmp" 2>/dev/null
+  _state_lock || { rm -f "$tmp"; return 1; }
+  if ! mv "$tmp" "$dir/baseline.txt"; then
+    rm -f "$tmp"
+    _state_unlock
+    return 1
+  fi
+  _state_unlock
+  echo "基线已保存：$dir/baseline.txt"
+}
+
+baseline_show() {
+  local f
+  f="$(state_dir)/baseline.txt"
+  if [ -f "$f" ]; then
+    cat "$f"
+    return 0
+  fi
+  echo "还没有保存过基线。跑完一次一条龙或体检后会自动保存。"
+  return 1
+}
+
+# 有没有搭子自己的变更记录（detect 用它判断配置来源是不是 vpsdazi）
+state_has_records() {
+  local dir
+  dir=$(state_dir)
+  [ -s "$dir/history.log" ] || [ -s "$dir/managed.tsv" ]
 }

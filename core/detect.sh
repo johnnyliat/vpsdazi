@@ -1,8 +1,29 @@
 # shellcheck shell=bash
+# D_* 是给其他模块读的对外字段，单文件看似未使用；awk 程序里的 $ 是 awk 字段不是 shell 变量
+# shellcheck disable=SC2034,SC2016
 # 只读检测：只读取系统状态，不修改任何文件、不安装软件、不联网。
-# 测试时可用 VPSDAZI_FIXTURE_DIR 指向 fixture 目录，模拟不同机器。
+# （docker ps 是本机查询，不联网。）
+# 测试时可用 VPSDAZI_FIXTURE_DIR 指向 fixture 目录，模拟不同机器；
+# 也可用 VPSDAZI_TEST_MODE=1 + VPSDAZI_SYSROOT=<绝对路径> 把系统路径
+# 整体换到临时目录，配合 PATH 假命令做隔离测试。正常运行不读 SYSROOT。
+# 外部命令一律按名字调用（sshd/ss/ufw/nft/...），方便测试注入假命令。
+#
+# 字段约定（拿不准一律 unknown，绝不猜）：
+# - 旧字段语义保留：D_FW 取 ufw-active/ufw-inactive/ufw-unknown/
+#   nftables/iptables/none-detected/unknown；nftables/iptables 只在真读到
+#   非空规则集时才写，命令存在但读不到规则写 unknown，不下结论。
+# - D_SSH_PORTS 逗号分隔端口或 unknown；D_SSH_PORTS_CONFIDENCE 为
+#   confirmed（至少两类证据一致）/partial（只有一类证据）/
+#   unknown（无证据或证据冲突）。绝不退回猜 22。
+# - D_LISTENER_DETAIL 多行「proto 地址:端口 进程名」，进程看不到写
+#   unknown；ss 读不到写 unknown，读到但无监听写 none。
+# - D_PROTECT_REASONS 逗号分隔原因 token 或 none，取值：
+#   has-3xui/has-docker/has-nginx/unknown-listeners/firewall-rules/
+#   docker-published/non-system-service。
+# - D_CONFIG_SOURCE 只在有搭子状态记录时写 vpsdazi，其余 unknown；
+#   cloud-init 存在只写 D_CLOUD_INIT，不再当配置来源。
 
-# 读取 fixture 文件第一行；不存在则输出空
+# 读取 fixture 文件第一行；不存在则返回失败
 fixture_get() {
   local f="${VPSDAZI_FIXTURE_DIR:-}/$1"
   if [ -n "${VPSDAZI_FIXTURE_DIR:-}" ] && [ -f "$f" ]; then
@@ -12,22 +33,74 @@ fixture_get() {
   return 1
 }
 
+# 读取 fixture 文件全部内容（多行字段如 listener_detail 用）
+fixture_get_all() {
+  local f="${VPSDAZI_FIXTURE_DIR:-}/$1"
+  if [ -n "${VPSDAZI_FIXTURE_DIR:-}" ] && [ -f "$f" ]; then
+    cat "$f"
+    return 0
+  fi
+  return 1
+}
+
 # 安全运行只读命令，失败输出空
 ro() { "$@" 2>/dev/null || true; }
+
+# 系统路径：仅测试模式且 SYSROOT 为绝对路径时加前缀
+detect_sys_path() {
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_SYSROOT:-}" ]; then
+    case "$VPSDAZI_SYSROOT" in
+      /*) printf '%s%s\n' "${VPSDAZI_SYSROOT%/}" "$1"; return 0 ;;
+    esac
+  fi
+  printf '%s\n' "$1"
+}
+
+# 端口集合规范化：stdin 任意分隔的端口文本 -> 排序去重逗号串（过滤非法值）
+detect_ports_normalize() {
+  tr ',' '\n' | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+$/) {p=$i+0; if (p>=1 && p<=65535) print p}}' \
+    | sort -un | paste -sd, -
+}
+
+# 两个逗号端口集合是否有交集
+detect_ports_intersect() {
+  local a="$1" b="$2" p
+  local -a arr=()
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  IFS=, read -ra arr <<< "$a"
+  for p in "${arr[@]}"; do
+    case ",$b," in *",$p,"*) return 0 ;; esac
+  done
+  return 1
+}
 
 detect_collect() {
   D_OS_ID="unknown"; D_OS_VERSION="unknown"; D_OS_PRETTY="未知系统"
   D_ARCH="unknown"; D_KERNEL="unknown"; D_VIRT="unknown"
   D_CPU="unknown"; D_MEM_MB="unknown"; D_MEM_AVAIL_MB="unknown"
   D_DISK_TOTAL="unknown"; D_DISK_USED_PCT="unknown"; D_INODE_USED_PCT="unknown"
-  D_SWAP_MB="0"; D_ZRAM="no"; D_OOM_COUNT="unknown"
-  D_SSH_PORTS="unknown"; D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
-  D_FW="unknown"; D_IPV6="unknown"; D_BBR="unknown"; D_QDISC="unknown"
+  D_DISK_FREE_GB="unknown"
+  D_SWAP_MB="0"; D_ZRAM="no"; D_SWAP_DETAIL="unknown"; D_OOM_COUNT="unknown"
+  D_IS_ROOT="no"; D_HAS_SUDO="no"
+  D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
+  D_SSH_SESSION_PORT="unknown"; D_SSH_SOCKET="unknown"
+  D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
+  D_FW="unknown"; D_FW_RULES="unknown"; D_FW_DEFAULT_IN="unknown"
+  D_IPV6="unknown"; D_IPV6_GLOBAL="unknown"; D_IPV6_ROUTE="unknown"
+  D_BBR="unknown"; D_BBR_AVAILABLE="unknown"; D_QDISC="unknown"
   D_DNS="unknown"; D_TIMEZONE="unknown"; D_TIMESYNC="unknown"
+  D_TIMESYNC_SERVICE="unknown"
   D_FAILED_SERVICES="unknown"; D_REBOOT_REQUIRED="unknown"
   D_HAS_3XUI="no"; D_HAS_DOCKER="no"; D_HAS_NGINX="no"
-  D_LISTENERS="unknown"; D_CONFIG_SOURCE="unknown"; D_PROTECT_MODE="no"
-  D_JOURNAL_MB="unknown"; D_LOAD="unknown"
+  D_DOCKER_PUBLISHED="unknown"
+  D_LISTENERS="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
+  D_CONFIG_SOURCE="unknown"; D_PROTECT_MODE="no"; D_PROTECT_REASONS="none"
+  D_CLOUD_INIT="no"; D_CLOUD_INIT_RUNNING="unknown"
+  D_APT_BUSY="unknown"; D_PKG_MISSING="unknown"; D_FAIL2BAN="unknown"
+  D_JOURNAL_MB="unknown"; D_JOURNAL_LIMIT="unknown"; D_LOAD="unknown"
+  # 内部状态（非对外字段）：ss 原始输出、非系统服务证据、fixture 显式保护原因
+  _detect_ss_tcp=""; _detect_ss_ok="no"
+  _detect_non_system_service="no"; _detect_protect_explicit="no"
 
   if [ -n "${VPSDAZI_FIXTURE_DIR:-}" ]; then
     detect_from_fixture
@@ -36,63 +109,174 @@ detect_collect() {
   detect_from_system
 }
 
+# fixture 赋值：键文件存在才覆盖默认值，缺键不报错
+detect_fixture_assign() {
+  local v
+  if v=$(fixture_get "$2"); then
+    printf -v "$1" '%s' "$v"
+    return 0
+  fi
+  return 1
+}
+
 detect_from_fixture() {
   local v
-  v=$(fixture_get os_id) && D_OS_ID="$v"
-  v=$(fixture_get os_version) && D_OS_VERSION="$v"
-  v=$(fixture_get os_pretty) && D_OS_PRETTY="$v"
-  v=$(fixture_get arch) && D_ARCH="$v"
-  v=$(fixture_get kernel) && D_KERNEL="$v"
-  v=$(fixture_get virt) && D_VIRT="$v"
-  v=$(fixture_get cpu) && D_CPU="$v"
-  v=$(fixture_get mem_mb) && D_MEM_MB="$v"
-  v=$(fixture_get mem_avail_mb) && D_MEM_AVAIL_MB="$v"
-  v=$(fixture_get disk_total) && D_DISK_TOTAL="$v"
-  v=$(fixture_get disk_used_pct) && D_DISK_USED_PCT="$v"
-  v=$(fixture_get inode_used_pct) && D_INODE_USED_PCT="$v"
-  v=$(fixture_get swap_mb) && D_SWAP_MB="$v"
-  v=$(fixture_get zram) && D_ZRAM="$v"
-  v=$(fixture_get oom_count) && D_OOM_COUNT="$v"
-  v=$(fixture_get ssh_ports) && D_SSH_PORTS="$v"
-  v=$(fixture_get ssh_password) && D_SSH_PASSWORD="$v"
-  v=$(fixture_get ssh_pubkey) && D_SSH_PUBKEY="$v"
-  v=$(fixture_get firewall) && D_FW="$v"
-  v=$(fixture_get ipv6) && D_IPV6="$v"
-  v=$(fixture_get bbr) && D_BBR="$v"
-  v=$(fixture_get qdisc) && D_QDISC="$v"
-  v=$(fixture_get dns) && D_DNS="$v"
-  v=$(fixture_get timezone) && D_TIMEZONE="$v"
-  v=$(fixture_get timesync) && D_TIMESYNC="$v"
-  v=$(fixture_get failed_services) && D_FAILED_SERVICES="$v"
-  v=$(fixture_get reboot_required) && D_REBOOT_REQUIRED="$v"
-  v=$(fixture_get has_3xui) && D_HAS_3XUI="$v"
-  v=$(fixture_get has_docker) && D_HAS_DOCKER="$v"
-  v=$(fixture_get has_nginx) && D_HAS_NGINX="$v"
-  v=$(fixture_get listeners) && D_LISTENERS="$v"
-  v=$(fixture_get config_source) && D_CONFIG_SOURCE="$v"
-  v=$(fixture_get journal_mb) && D_JOURNAL_MB="$v"
-  v=$(fixture_get load) && D_LOAD="$v"
+  detect_fixture_assign D_OS_ID os_id || true
+  detect_fixture_assign D_OS_VERSION os_version || true
+  detect_fixture_assign D_OS_PRETTY os_pretty || true
+  detect_fixture_assign D_ARCH arch || true
+  detect_fixture_assign D_KERNEL kernel || true
+  detect_fixture_assign D_VIRT virt || true
+  detect_fixture_assign D_CPU cpu || true
+  detect_fixture_assign D_MEM_MB mem_mb || true
+  detect_fixture_assign D_MEM_AVAIL_MB mem_avail_mb || true
+  detect_fixture_assign D_DISK_TOTAL disk_total || true
+  detect_fixture_assign D_DISK_USED_PCT disk_used_pct || true
+  detect_fixture_assign D_DISK_FREE_GB disk_free_gb || true
+  detect_fixture_assign D_INODE_USED_PCT inode_used_pct || true
+  detect_fixture_assign D_SWAP_MB swap_mb || true
+  detect_fixture_assign D_ZRAM zram || true
+  detect_fixture_assign D_SWAP_DETAIL swap_detail || true
+  detect_fixture_assign D_OOM_COUNT oom_count || true
+  detect_fixture_assign D_IS_ROOT is_root || true
+  detect_fixture_assign D_HAS_SUDO has_sudo || true
+  detect_fixture_assign D_SSH_PORTS ssh_ports || true
+  detect_fixture_assign D_SSH_PORTS_CONFIDENCE ssh_ports_confidence || true
+  detect_fixture_assign D_SSH_SESSION_PORT ssh_session_port || true
+  detect_fixture_assign D_SSH_SOCKET ssh_socket || true
+  detect_fixture_assign D_SSH_PASSWORD ssh_password || true
+  detect_fixture_assign D_SSH_PUBKEY ssh_pubkey || true
+  detect_fixture_assign D_FW firewall || true
+  detect_fixture_assign D_FW fw || true
+  detect_fixture_assign D_FW_RULES fw_rules || true
+  detect_fixture_assign D_FW_DEFAULT_IN fw_default_in || true
+  detect_fixture_assign D_IPV6 ipv6 || true
+  detect_fixture_assign D_IPV6_GLOBAL ipv6_global || true
+  detect_fixture_assign D_IPV6_ROUTE ipv6_route || true
+  detect_fixture_assign D_BBR bbr || true
+  detect_fixture_assign D_BBR_AVAILABLE bbr_available || true
+  detect_fixture_assign D_QDISC qdisc || true
+  detect_fixture_assign D_DNS dns || true
+  detect_fixture_assign D_TIMEZONE timezone || true
+  detect_fixture_assign D_TIMESYNC timesync || true
+  detect_fixture_assign D_TIMESYNC_SERVICE timesync_service || true
+  detect_fixture_assign D_FAILED_SERVICES failed_services || true
+  detect_fixture_assign D_REBOOT_REQUIRED reboot_required || true
+  detect_fixture_assign D_HAS_3XUI has_3xui || true
+  detect_fixture_assign D_HAS_DOCKER has_docker || true
+  detect_fixture_assign D_HAS_NGINX has_nginx || true
+  detect_fixture_assign D_DOCKER_PUBLISHED docker_published || true
+  detect_fixture_assign D_LISTENERS listeners || true
+  if v=$(fixture_get_all listener_detail); then D_LISTENER_DETAIL="$v"; fi
+  detect_fixture_assign D_UNKNOWN_LISTENERS unknown_listeners || true
+  detect_fixture_assign D_CONFIG_SOURCE config_source || true
+  detect_fixture_assign D_CLOUD_INIT cloud_init || true
+  detect_fixture_assign D_CLOUD_INIT_RUNNING cloud_init_running || true
+  detect_fixture_assign D_APT_BUSY apt_busy || true
+  detect_fixture_assign D_PKG_MISSING pkg_missing || true
+  detect_fixture_assign D_FAIL2BAN fail2ban || true
+  detect_fixture_assign D_JOURNAL_MB journal_mb || true
+  detect_fixture_assign D_JOURNAL_LIMIT journal_limit || true
+  detect_fixture_assign D_LOAD load || true
+  if v=$(fixture_get non_system_service); then _detect_non_system_service="$v"; fi
+  if detect_fixture_assign D_PROTECT_REASONS protect_reasons; then
+    _detect_protect_explicit="yes"
+  fi
+  detect_fixture_derive
   detect_protect_mode
 }
 
-detect_protect_mode() {
-  # 发现未知业务迹象就进保护模式：不把“没检测到 3x-ui”当空机器
-  D_PROTECT_MODE="no"
-  if [ "$D_HAS_DOCKER" = "yes" ] || [ "$D_HAS_NGINX" = "yes" ] || [ "$D_HAS_3XUI" = "yes" ]; then
-    D_PROTECT_MODE="yes"
-  fi
+# fixture 兼容推导：旧场景缺新键时按旧字段语义补齐，不报错
+detect_fixture_derive() {
+  # 配置来源：只有 vpsdazi 记录才算；cloud-init 只写 D_CLOUD_INIT
   case "$D_CONFIG_SOURCE" in
-    unknown|other-tool) D_PROTECT_MODE="yes" ;;
+    vpsdazi) ;;
+    cloud-init) D_CLOUD_INIT="yes"; D_CONFIG_SOURCE="unknown" ;;
+    *) D_CONFIG_SOURCE="unknown" ;;
   esac
+  # IPv6：global 有明确值时以它为准回填兼容字段；只有旧 ipv6 时反推 global
+  case "$D_IPV6_GLOBAL" in
+    yes) D_IPV6="yes" ;;
+    no) D_IPV6="no" ;;
+    *)
+      case "$D_IPV6" in
+        yes|no) D_IPV6_GLOBAL="$D_IPV6" ;;
+        *) D_IPV6="unknown"; D_IPV6_GLOBAL="unknown" ;;
+      esac
+      ;;
+  esac
+  # SSH：端口未知则置信度必须 unknown；有端口但没写置信度按一类证据 partial
+  if [ -z "$D_SSH_PORTS" ] || [ "$D_SSH_PORTS" = "unknown" ]; then
+    D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
+  elif [ "$D_SSH_PORTS_CONFIDENCE" = "unknown" ]; then
+    D_SSH_PORTS_CONFIDENCE="partial"
+  fi
+  case "$D_SSH_SESSION_PORT" in
+    ''|*[!0-9]*) D_SSH_SESSION_PORT="unknown" ;;
+  esac
+  if [ "$D_CLOUD_INIT" = "no" ] && [ "$D_CLOUD_INIT_RUNNING" = "unknown" ]; then
+    D_CLOUD_INIT_RUNNING="no"
+  fi
+}
+
+detect_protect_mode() {
+  # fixture 显式给了保护原因就以它为准（模拟场景的完整证据）
+  if [ "$_detect_protect_explicit" = "yes" ]; then
+    if [ -n "$D_PROTECT_REASONS" ] && [ "$D_PROTECT_REASONS" != "none" ]; then
+      D_PROTECT_MODE="yes"
+    else
+      D_PROTECT_REASONS="none"; D_PROTECT_MODE="no"
+    fi
+    return 0
+  fi
+  # 发现未知业务迹象就进保护模式；配置来源 unknown 本身不触发
+  # （新机器本来就 unknown，不能因此把新机当未知业务机）
+  local reasons=""
+  [ "$D_HAS_3XUI" = "yes" ] && reasons="${reasons:+$reasons,}has-3xui"
+  [ "$D_HAS_DOCKER" = "yes" ] && reasons="${reasons:+$reasons,}has-docker"
+  [ "$D_HAS_NGINX" = "yes" ] && reasons="${reasons:+$reasons,}has-nginx"
+  case "$D_UNKNOWN_LISTENERS" in
+    ''|none|unknown) ;;
+    *) reasons="${reasons:+$reasons,}unknown-listeners" ;;
+  esac
+  case "$D_FW_RULES" in
+    ''|*[!0-9]*) ;;
+    *) [ "$D_FW_RULES" -gt 0 ] && reasons="${reasons:+$reasons,}firewall-rules" ;;
+  esac
+  case "$D_DOCKER_PUBLISHED" in
+    ''|none|unknown) ;;
+    *) reasons="${reasons:+$reasons,}docker-published" ;;
+  esac
+  [ "$_detect_non_system_service" = "yes" ] && reasons="${reasons:+$reasons,}non-system-service"
+  if [ -n "$reasons" ]; then
+    D_PROTECT_REASONS="$reasons"; D_PROTECT_MODE="yes"
+  else
+    D_PROTECT_REASONS="none"; D_PROTECT_MODE="no"
+  fi
 }
 
 detect_from_system() {
-  local v
-  if [ -r /etc/os-release ]; then
+  detect_basic
+  detect_identity
+  detect_listeners
+  detect_ssh
+  detect_unknown_listeners
+  detect_firewall
+  detect_ipv6
+  detect_docker_published
+  detect_misc
+  detect_config_source
+  detect_protect_mode
+}
+
+detect_basic() {
+  local v p
+  p=$(detect_sys_path /etc/os-release)
+  if [ -r "$p" ]; then
     # 只解析需要的字段，不 source 整个文件
-    D_OS_ID=$(ro sed -n 's/^ID=//p' /etc/os-release | tr -d '"' | head -n1)
-    D_OS_VERSION=$(ro sed -n 's/^VERSION_ID=//p' /etc/os-release | tr -d '"' | head -n1)
-    D_OS_PRETTY=$(ro sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"' | head -n1)
+    D_OS_ID=$(ro sed -n 's/^ID=//p' "$p" | tr -d '"' | head -n1)
+    D_OS_VERSION=$(ro sed -n 's/^VERSION_ID=//p' "$p" | tr -d '"' | head -n1)
+    D_OS_PRETTY=$(ro sed -n 's/^PRETTY_NAME=//p' "$p" | tr -d '"' | head -n1)
     [ -n "$D_OS_ID" ] || D_OS_ID="unknown"
     [ -n "$D_OS_VERSION" ] || D_OS_VERSION="unknown"
     [ -n "$D_OS_PRETTY" ] || D_OS_PRETTY="未知系统"
@@ -103,91 +287,621 @@ detect_from_system() {
     D_VIRT=$(ro systemd-detect-virt); [ -n "$D_VIRT" ] || D_VIRT="unknown"
   fi
   D_CPU=$(ro nproc); [ -n "$D_CPU" ] || D_CPU="unknown"
-  if [ -r /proc/meminfo ]; then
-    v=$(ro awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo); [ -n "$v" ] && D_MEM_MB="$v"
-    v=$(ro awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo); [ -n "$v" ] && D_MEM_AVAIL_MB="$v"
-    v=$(ro awk '/^SwapTotal:/{print int($2/1024)}' /proc/meminfo); [ -n "$v" ] && D_SWAP_MB="$v"
+  p=$(detect_sys_path /proc/meminfo)
+  if [ -r "$p" ]; then
+    v=$(ro awk '/^MemTotal:/{print int($2/1024)}' "$p"); [ -n "$v" ] && D_MEM_MB="$v"
+    v=$(ro awk '/^MemAvailable:/{print int($2/1024)}' "$p"); [ -n "$v" ] && D_MEM_AVAIL_MB="$v"
+    v=$(ro awk '/^SwapTotal:/{print int($2/1024)}' "$p"); [ -n "$v" ] && D_SWAP_MB="$v"
   fi
-  if [ -r /proc/swaps ] && grep -q zram /proc/swaps 2>/dev/null; then D_ZRAM="yes"; fi
-  v=$(ro df -h / | awk 'NR==2{print $2}'); [ -n "$v" ] && D_DISK_TOTAL="$v"
-  v=$(ro df / | awk 'NR==2{gsub(/%/,"",$5); print $5}'); case "$v" in ''|*[!0-9]*) ;; *) D_DISK_USED_PCT="$v" ;; esac
-  v=$(ro df -i / | awk 'NR==2{gsub(/%/,"",$5); print $5}'); case "$v" in ''|*[!0-9]*) ;; *) D_INODE_USED_PCT="$v" ;; esac
-  v=$(ro cut -d' ' -f1-3 /proc/loadavg); [ -n "$v" ] && D_LOAD="$v"
-
-  # SSH 实际监听端口（只读查看监听表，不改配置）
-  if command -v ss >/dev/null 2>&1; then
-    v=$(ro ss -tlnp 2>/dev/null | awk '/sshd/{print $4}' | sed 's/.*://' | sort -un | paste -sd, -)
-    if [ -z "$v" ]; then
-      v=$(ro ss -tln 2>/dev/null | awk 'NR>1{print $4}' | sed -n 's/.*:\(22\)$/\1/p' | sort -un | paste -sd, -)
-    fi
-    [ -n "$v" ] && D_SSH_PORTS="$v"
-  fi
-  # SSH 认证方式：能读到有效配置才判断，读不到就说无法确认
-  if command -v sshd >/dev/null 2>&1; then
-    v=$(ro sshd -T 2>/dev/null | awk '/^passwordauthentication/{print $2}')
-    [ -n "$v" ] && D_SSH_PASSWORD="$v"
-    v=$(ro sshd -T 2>/dev/null | awk '/^pubkeyauthentication/{print $2}')
-    [ -n "$v" ] && D_SSH_PUBKEY="$v"
-  fi
-
-  # 防火墙：只判断装了什么、在不在运行，不读改规则细节
-  if command -v ufw >/dev/null 2>&1; then
-    v=$(ro ufw status 2>/dev/null | head -n1)
-    case "$v" in *active*) D_FW="ufw-active" ;; *inactive*) D_FW="ufw-inactive" ;; *) D_FW="ufw-unknown" ;; esac
-  elif command -v nft >/dev/null 2>&1; then
-    D_FW="nftables"
-  elif command -v iptables >/dev/null 2>&1; then
-    D_FW="iptables"
-  else
-    D_FW="none-detected"
-  fi
-  if [ -r /proc/net/if_inet6 ] && [ -s /proc/net/if_inet6 ]; then D_IPV6="yes"; else D_IPV6="no"; fi
+  detect_swap_detail
+  p=$(detect_sys_path /)
+  v=$(ro df -h "$p" | awk 'NR==2{print $2}'); [ -n "$v" ] && D_DISK_TOTAL="$v"
+  v=$(ro df "$p" | awk 'NR==2{gsub(/%/,"",$5); print $5}'); case "$v" in ''|*[!0-9]*) ;; *) D_DISK_USED_PCT="$v" ;; esac
+  v=$(ro df -i "$p" | awk 'NR==2{gsub(/%/,"",$5); print $5}'); case "$v" in ''|*[!0-9]*) ;; *) D_INODE_USED_PCT="$v" ;; esac
+  # 可用空间 GB：df -Pk 的 Available 是 KB，向下取整到 GiB
+  v=$(ro df -Pk "$p" | awk 'NR==2 && $4 ~ /^[0-9]+$/{print int($4/1048576)}')
+  case "$v" in ''|*[!0-9]*) ;; *) D_DISK_FREE_GB="$v" ;; esac
+  p=$(detect_sys_path /proc/loadavg)
+  v=$(ro cut -d' ' -f1-3 "$p"); [ -n "$v" ] && D_LOAD="$v"
 
   v=$(ro sysctl -n net.ipv4.tcp_congestion_control); [ -n "$v" ] && D_BBR="$v"
   v=$(ro sysctl -n net.core.default_qdisc); [ -n "$v" ] && D_QDISC="$v"
-  if [ -r /etc/resolv.conf ]; then
-    v=$(ro awk '/^nameserver/{print $2}' /etc/resolv.conf | paste -sd, -)
+  p=$(detect_sys_path /etc/resolv.conf)
+  if [ -r "$p" ]; then
+    v=$(ro awk '/^nameserver/{print $2}' "$p" | paste -sd, -)
     [ -n "$v" ] && D_DNS="$v"
   fi
   if command -v timedatectl >/dev/null 2>&1; then
     v=$(ro timedatectl show -p Timezone --value); [ -n "$v" ] && D_TIMEZONE="$v"
     v=$(ro timedatectl show -p NTPSynchronized --value); [ -n "$v" ] && D_TIMESYNC="$v"
-  elif [ -L /etc/localtime ]; then
-    v=$(ro readlink /etc/localtime | sed 's|.*/zoneinfo/||'); [ -n "$v" ] && D_TIMEZONE="$v"
+  else
+    p=$(detect_sys_path /etc/localtime)
+    if [ -L "$p" ]; then
+      v=$(ro readlink "$p" | sed 's|.*/zoneinfo/||'); [ -n "$v" ] && D_TIMEZONE="$v"
+    fi
   fi
   if command -v systemctl >/dev/null 2>&1; then
-    v=$(ro systemctl --failed --no-legend --plain 2>/dev/null | wc -l | tr -d ' ')
+    v=$(ro systemctl --failed --no-legend --plain | wc -l | tr -d ' ')
     [ -n "$v" ] && D_FAILED_SERVICES="$v"
   fi
-  if [ -e /var/run/reboot-required ]; then D_REBOOT_REQUIRED="yes"; else D_REBOOT_REQUIRED="no"; fi
+  if [ -e "$(detect_sys_path /var/run/reboot-required)" ]; then
+    D_REBOOT_REQUIRED="yes"
+  else
+    D_REBOOT_REQUIRED="no"
+  fi
 
   command -v x-ui >/dev/null 2>&1 && D_HAS_3XUI="yes"
-  [ -d /usr/local/x-ui ] && D_HAS_3XUI="yes"
+  [ -d "$(detect_sys_path /usr/local/x-ui)" ] && D_HAS_3XUI="yes"
   command -v docker >/dev/null 2>&1 && D_HAS_DOCKER="yes"
   command -v nginx >/dev/null 2>&1 && D_HAS_NGINX="yes"
 
-  if command -v ss >/dev/null 2>&1; then
-    v=$(ro ss -tln 2>/dev/null | awk 'NR>1{print $4}' | sed 's/.*://' | sort -un | paste -sd, -)
-    [ -n "$v" ] && D_LISTENERS="$v"
-  fi
   if command -v journalctl >/dev/null 2>&1; then
-    v=$(ro journalctl --disk-usage 2>/dev/null | sed -n 's/.*take up \([0-9.]*\)M.*/\1/p')
+    v=$(ro journalctl --disk-usage | sed -n 's/.*take up \([0-9.]*\)M.*/\1/p')
     [ -n "$v" ] && D_JOURNAL_MB="$v"
-  fi
-  # OOM 记录：只数最近日志里有没有，不下结论
-  if command -v journalctl >/dev/null 2>&1; then
-    v=$(ro journalctl -k --no-pager -n 2000 2>/dev/null | grep -ci 'out of memory' || true)
+    # OOM 记录：只数最近日志里有没有，不下结论
+    v=$(ro journalctl -k --no-pager -n 2000 | grep -ci 'out of memory' || true)
     [ -n "$v" ] && D_OOM_COUNT="$v"
   fi
-  # 配置来源归属：能确认才写，确认不了就是 unknown
-  if [ -d /etc/vpsdazi ] || [ -f "${VPSDAZI_STATE_DIR:-/nonexistent}/history.log" ]; then
-    D_CONFIG_SOURCE="vpsdazi"
-  elif [ -d /var/lib/cloud ]; then
-    D_CONFIG_SOURCE="cloud-init"
-  else
-    D_CONFIG_SOURCE="unknown"
+}
+
+# Swap 形态：读 /proc/swaps 的类型列；zram 设备名优先判 zram，混合写 mixed
+detect_swap_detail() {
+  local p kinds
+  p=$(detect_sys_path /proc/swaps)
+  if [ ! -r "$p" ]; then D_SWAP_DETAIL="unknown"; return 0; fi
+  kinds=$(ro awk 'NR>1 && NF>=2 {
+    if ($1 ~ /zram/) print "zram"
+    else if ($2 == "file") print "file"
+    else if ($2 == "partition") print "partition"
+    else print "unknown"
+  }' "$p" | sort -u | paste -sd, -)
+  case "$kinds" in
+    '') D_SWAP_DETAIL="none" ;;
+    file|partition|zram) D_SWAP_DETAIL="$kinds" ;;
+    unknown) D_SWAP_DETAIL="unknown" ;;
+    *) D_SWAP_DETAIL="mixed" ;;
+  esac
+  case ",$kinds," in *,zram,*) D_ZRAM="yes" ;; esac
+}
+
+detect_identity() {
+  local uid
+  uid=$(ro id -u)
+  case "$uid" in
+    ''|*[!0-9]*) uid="${EUID:-}" ;;
+  esac
+  if [ "$uid" = "0" ]; then D_IS_ROOT="yes"; else D_IS_ROOT="no"; fi
+  # 只看 sudo 在不在，不试运行（试运行可能要密码或写日志）
+  if command -v sudo >/dev/null 2>&1; then D_HAS_SUDO="yes"; else D_HAS_SUDO="no"; fi
+}
+
+# 监听表：ss -tlnp / -ulnp；带进程读不到就退到不带进程（进程写 unknown）
+detect_listeners() {
+  local tcp_out udp_out rc
+  if ! command -v ss >/dev/null 2>&1; then
+    D_LISTENERS="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
+    return 0
   fi
-  detect_protect_mode
+  tcp_out=$(ss -tlnp 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ]; then tcp_out=$(ss -tln 2>/dev/null); rc=$?; fi
+  if [ "$rc" -ne 0 ]; then
+    D_LISTENERS="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
+    return 0
+  fi
+  _detect_ss_tcp="$tcp_out"; _detect_ss_ok="yes"
+  udp_out=$(ss -ulnp 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ]; then udp_out=$(ss -uln 2>/dev/null) || udp_out=""; fi
+  detect_parse_listeners "$tcp_out" tcp
+  local tcp_ports="$_detect_listener_ports" detail="$_detect_listener_detail"
+  local unknown_candidates="$_detect_unknown_candidates"
+  detect_parse_listeners "$udp_out" udp
+  detail="${detail:+$detail
+}$_detect_listener_detail"
+  detail=$(printf '%s\n' "$detail" | sed '/^$/d')
+  unknown_candidates="$unknown_candidates $_detect_unknown_candidates"
+  _detect_unknown_candidates="$unknown_candidates"
+  if [ -n "$tcp_ports" ]; then
+    D_LISTENERS=$(printf '%s' "$tcp_ports" | detect_ports_normalize)
+    [ -n "$D_LISTENERS" ] || D_LISTENERS="unknown"
+  else
+    D_LISTENERS="none"
+  fi
+  if [ -n "$detail" ]; then D_LISTENER_DETAIL="$detail"; else D_LISTENER_DETAIL="none"; fi
+}
+
+# 解析一份 ss 输出：填 _detect_listener_ports/_detail/_unknown_candidates
+detect_parse_listeners() {
+  local output="$1" proto="$2"
+  local netid state recv send local_addr peer rest proc port
+  _detect_listener_ports=""; _detect_listener_detail=""; _detect_unknown_candidates=""
+  [ -n "$output" ] || return 0
+  while read -r netid state recv send local_addr peer rest; do
+    [ -n "${netid:-}" ] || continue
+    [ "$netid" = "Netid" ] && continue
+    case "$state" in LISTEN|UNCONN) ;; *) continue ;; esac
+    [ -n "${local_addr:-}" ] || continue
+    port="${local_addr##*:}"
+    case "$port" in ''|*[!0-9]*) continue ;; esac
+    proc=$(printf '%s' "${rest:-}" | sed -n 's/.*(("\([^"]*\)".*/\1/p')
+    [ -n "$proc" ] || proc="unknown"
+    _detect_listener_ports="$_detect_listener_ports $port"
+    _detect_listener_detail="${_detect_listener_detail:+$_detect_listener_detail
+}$proto $local_addr $proc"
+    [ "$proc" = "unknown" ] && _detect_unknown_candidates="$_detect_unknown_candidates $port"
+  done <<< "$output"
+  # recv/send/peer 只为对齐 ss 列位，明确不用
+  : "$recv" "$send" "$peer"
+}
+
+# 未知监听：进程无法识别且不在 {SSH 端口,80,443,53} 的监听端口
+# （53 是 DNS 常见端口，算已知；面板常见端口不算已知）
+detect_unknown_listeners() {
+  local known="80,443,53" p result=""
+  if [ "$_detect_ss_ok" != "yes" ]; then
+    D_UNKNOWN_LISTENERS="unknown"; return 0
+  fi
+  [ "$D_SSH_PORTS" != "unknown" ] && known="$known,$D_SSH_PORTS"
+  # shellcheck disable=SC2086 # 候选端口是空格分隔串，故意分词
+  for p in $_detect_unknown_candidates; do
+    if ! detect_ports_intersect "$p" "$known"; then
+      result="$result $p"
+    fi
+  done
+  if [ -n "$result" ]; then
+    D_UNKNOWN_LISTENERS=$(printf '%s' "$result" | detect_ports_normalize)
+    [ -n "$D_UNKNOWN_LISTENERS" ] || D_UNKNOWN_LISTENERS="none"
+  else
+    D_UNKNOWN_LISTENERS="none"
+  fi
+}
+
+# SSH 端口四类证据合并：sshd -T / ss 监听 sshd 进程 /
+# systemd ssh.socket|sshd.socket 的 Listen（仅 unit active 时算）/
+# SSH_CONNECTION 第 4 字段（当前会话服务端端口）
+detect_ssh() {
+  local sshd_t="" ev_config="" ev_listen="" ev_socket="" ev_session=""
+  local classes=0 union="" conflict="no" unit state listen_out
+
+  if command -v sshd >/dev/null 2>&1; then
+    sshd_t=$(ro sshd -T)
+    if [ -n "$sshd_t" ]; then
+      ev_config=$(printf '%s\n' "$sshd_t" | awk '$1=="port"{print $2}' | detect_ports_normalize)
+      local v
+      v=$(printf '%s\n' "$sshd_t" | awk '$1=="passwordauthentication"{print $2}')
+      [ -n "$v" ] && D_SSH_PASSWORD="$v"
+      v=$(printf '%s\n' "$sshd_t" | awk '$1=="pubkeyauthentication"{print $2}')
+      [ -n "$v" ] && D_SSH_PUBKEY="$v"
+    fi
+  fi
+
+  if [ "$_detect_ss_ok" = "yes" ]; then
+    ev_listen=$(printf '%s\n' "$_detect_ss_tcp" \
+      | awk '$0 ~ /"sshd"/ {print $5}' \
+      | sed 's/.*://' | detect_ports_normalize)
+  fi
+
+  D_SSH_SOCKET="unknown"
+  if command -v systemctl >/dev/null 2>&1; then
+    local socket_known="no"
+    for unit in ssh.socket sshd.socket; do
+      state=$(ro systemctl is-active "$unit" | head -n1 | tr -d ' \r')
+      case "$state" in
+        active)
+          D_SSH_SOCKET="yes"; socket_known="yes"
+          listen_out=$(ro systemctl show -p Listen --value "$unit")
+          if [ -n "$listen_out" ]; then
+            local ports
+            ports=$(printf '%s\n' "$listen_out" | awk '{print $1}' \
+              | sed 's/.*://' | detect_ports_normalize)
+            [ -n "$ports" ] && ev_socket=$(printf '%s,%s' "$ev_socket" "$ports" | detect_ports_normalize)
+          fi
+          ;;
+        inactive|failed|activating|deactivating|reloading)
+          socket_known="yes" ;;
+      esac
+    done
+    if [ "$D_SSH_SOCKET" != "yes" ] && [ "$socket_known" = "yes" ]; then
+      D_SSH_SOCKET="no"
+    fi
+  fi
+
+  # 当前会话证据：SSH_CONNECTION="客户端IP 客户端端口 服务端IP 服务端端口"
+  if [ -n "${SSH_CONNECTION:-}" ]; then
+    local session_port
+    session_port=$(printf '%s' "$SSH_CONNECTION" | awk '{print $4}')
+    ev_session=$(printf '%s' "$session_port" | detect_ports_normalize)
+    if [ -n "$ev_session" ]; then D_SSH_SESSION_PORT="$ev_session"; fi
+  fi
+
+  # 合并：任两类证据完全无交集 = 冲突，整体 unknown，绝不猜；
+  # 有交集则取并集（双端口过渡期配置与监听不完全一致也安全放行并集）
+  local ev
+  for ev in "$ev_config" "$ev_listen" "$ev_socket" "$ev_session"; do
+    [ -n "$ev" ] || continue
+    classes=$((classes + 1))
+    if [ -n "$union" ] && ! detect_ports_intersect "$ev" "$union"; then
+      conflict="yes"
+    fi
+    union=$(printf '%s,%s' "$union" "$ev" | detect_ports_normalize)
+  done
+  if [ "$classes" -eq 0 ] || [ "$conflict" = "yes" ] || [ -z "$union" ]; then
+    D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
+  elif [ "$classes" -ge 2 ]; then
+    D_SSH_PORTS="$union"; D_SSH_PORTS_CONFIDENCE="confirmed"
+  else
+    D_SSH_PORTS="$union"; D_SSH_PORTS_CONFIDENCE="partial"
+  fi
+}
+
+# 防火墙：真读规则集计数。UFW 精确匹配 Status 行（先判 inactive，
+# 避免 "inactive" 含 "active" 子串被误判）；nft/iptables 读不到写 unknown。
+detect_firewall() {
+  local ufw_state="absent" ufw_rules="unknown" ufw_default="unknown"
+  local nft_state="absent" nft_rules="unknown" nft_default="unknown"
+  local ipt_state="absent" ipt_rules="unknown" ipt_default="unknown"
+  local out rc line v
+
+  if command -v ufw >/dev/null 2>&1; then
+    out=$(ufw status 2>/dev/null); rc=$?
+    line=$(printf '%s\n' "$out" | head -n1 | tr -d '\r')
+    if [ "$rc" -ne 0 ]; then
+      ufw_state="unknown"
+    else
+      case "$line" in
+        "Status: inactive") ufw_state="inactive" ;;
+        "Status: active") ufw_state="active" ;;
+        *) ufw_state="unknown" ;;
+      esac
+    fi
+    if [ "$ufw_state" = "active" ] || [ "$ufw_state" = "inactive" ]; then
+      out=$(ufw status numbered 2>/dev/null); rc=$?
+      if [ "$rc" -eq 0 ]; then
+        ufw_rules=$(printf '%s\n' "$out" | grep -c '^\[[[:space:]]*[0-9][0-9]*\]' || true)
+        case "$ufw_rules" in ''|*[!0-9]*) ufw_rules="unknown" ;; esac
+      fi
+      out=$(ufw status verbose 2>/dev/null); rc=$?
+      if [ "$rc" -eq 0 ]; then
+        v=$(printf '%s\n' "$out" | sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' | head -n1)
+        case "$v" in
+          deny|reject) ufw_default="deny" ;;
+          allow) ufw_default="allow" ;;
+        esac
+      fi
+    fi
+  fi
+
+  if [ "$ufw_state" = "active" ]; then
+    D_FW="ufw-active"; D_FW_RULES="$ufw_rules"; D_FW_DEFAULT_IN="$ufw_default"
+    return 0
+  fi
+
+  # UFW 未启用时再看 nft/iptables 是否真有规则在生效
+  if command -v nft >/dev/null 2>&1; then
+    out=$(nft list ruleset 2>/dev/null); rc=$?
+    if [ "$rc" -eq 0 ]; then
+      nft_state="ok"
+      # 数 chain 块（深度>=2）里的规则行，排除 type/policy 等声明行；
+      # set 元素等多行结构是近似计数，够判断「有没有现有规则」
+      nft_rules=$(printf '%s\n' "$out" | awk '
+        {
+          line = $0
+          gsub(/^[ \t]+|[ \t]+$/, "", line)
+          if (line == "" || line ~ /^#/) next
+          if (line == "}") { depth--; next }
+          if (depth >= 2 && line !~ /^(type|policy|comment|elements|flags|auto-merge|size|timeout|gc-interval)([ \t;]|$)/ && line !~ /\{$/) count++
+          tmp = line; opens = gsub(/\{/, "{", tmp)
+          tmp = line; closes = gsub(/\}/, "}", tmp)
+          depth += opens - closes
+        }
+        END { print count + 0 }')
+      v=$(printf '%s\n' "$out" | grep 'hook input' \
+        | sed -n 's/.*policy \([a-z]*\);.*/\1/p' | head -n1)
+      case "$v" in
+        drop|reject) nft_default="deny" ;;
+        accept) nft_default="allow" ;;
+      esac
+    else
+      nft_state="fail"
+    fi
+  fi
+  if [ "$nft_rules" = "unknown" ] || [ "$nft_rules" = "0" ]; then
+    if command -v iptables >/dev/null 2>&1; then
+      out=$(iptables -S 2>/dev/null); rc=$?
+      if [ "$rc" -eq 0 ]; then
+        ipt_state="ok"
+        ipt_rules=$(printf '%s\n' "$out" | grep -c '^-A ' || true)
+        case "$ipt_rules" in ''|*[!0-9]*) ipt_rules="unknown" ;; esac
+        v=$(printf '%s\n' "$out" | sed -n 's/^-P INPUT \([A-Z]*\).*/\1/p' | head -n1)
+        case "$v" in
+          DROP|REJECT) ipt_default="deny" ;;
+          ACCEPT) ipt_default="allow" ;;
+        esac
+      else
+        ipt_state="fail"
+      fi
+    fi
+  fi
+
+  if [ "$nft_state" = "ok" ] && [ "$nft_rules" != "0" ] && [ "$nft_rules" != "unknown" ]; then
+    D_FW="nftables"; D_FW_RULES="$nft_rules"; D_FW_DEFAULT_IN="$nft_default"
+  elif [ "$ipt_state" = "ok" ] && [ "$ipt_rules" != "0" ] && [ "$ipt_rules" != "unknown" ]; then
+    D_FW="iptables"; D_FW_RULES="$ipt_rules"; D_FW_DEFAULT_IN="$ipt_default"
+  elif [ "$ufw_state" = "inactive" ]; then
+    D_FW="ufw-inactive"; D_FW_RULES="$ufw_rules"; D_FW_DEFAULT_IN="$ufw_default"
+    # 别的防火墙读不到时，规则条数不能断言为 0
+    if [ "$D_FW_RULES" = "0" ] && { [ "$nft_state" = "fail" ] || [ "$ipt_state" = "fail" ]; }; then
+      D_FW_RULES="unknown"
+    fi
+  elif [ "$ufw_state" = "unknown" ]; then
+    D_FW="ufw-unknown"; D_FW_RULES="unknown"; D_FW_DEFAULT_IN="unknown"
+  elif [ "$nft_state" = "fail" ] || [ "$ipt_state" = "fail" ]; then
+    # 命令在但读不到规则集（多半没权限）：写 unknown，不许只看命令存在下结论
+    D_FW="unknown"; D_FW_RULES="unknown"; D_FW_DEFAULT_IN="unknown"
+  elif [ "$nft_state" = "ok" ] || [ "$ipt_state" = "ok" ]; then
+    D_FW="none-detected"; D_FW_RULES="0"
+    if [ "$ipt_default" != "unknown" ]; then
+      D_FW_DEFAULT_IN="$ipt_default"
+    else
+      D_FW_DEFAULT_IN="allow"
+    fi
+  else
+    D_FW="none-detected"; D_FW_RULES="0"; D_FW_DEFAULT_IN="unknown"
+  fi
+}
+
+# IPv6 分开看：全局地址与默认路由是两回事（有地址没路由也连不出去）
+detect_ipv6() {
+  local out rc v
+  if command -v ip >/dev/null 2>&1; then
+    out=$(ip -6 addr show scope global 2>/dev/null); rc=$?
+    if [ "$rc" -eq 0 ]; then
+      # 只认非回环、非链路本地的全局地址
+      v=$(printf '%s\n' "$out" | awk '$1=="inet6"{split($2,a,"/"); print a[1]}' \
+        | grep -v -e '^::1$' -e '^fe[89ab]' || true)
+      if [ -n "$v" ]; then D_IPV6_GLOBAL="yes"; else D_IPV6_GLOBAL="no"; fi
+    else
+      D_IPV6_GLOBAL="unknown"
+    fi
+    out=$(ip -6 route show default 2>/dev/null); rc=$?
+    if [ "$rc" -eq 0 ]; then
+      if [ -n "$(printf '%s' "$out" | tr -d ' \n\r\t')" ]; then
+        D_IPV6_ROUTE="yes"
+      else
+        D_IPV6_ROUTE="no"
+      fi
+    else
+      D_IPV6_ROUTE="unknown"
+    fi
+  else
+    # 没有 ip 命令时退到 /proc：scope 字段 00 是全局，地址全零尾 1 是回环
+    local p
+    p=$(detect_sys_path /proc/net/if_inet6)
+    if [ -r "$p" ]; then
+      v=$(ro awk '$4=="00" && $1!="00000000000000000000000000000001"{print $1}' "$p")
+      if [ -n "$v" ]; then D_IPV6_GLOBAL="yes"; else D_IPV6_GLOBAL="no"; fi
+    else
+      D_IPV6_GLOBAL="unknown"
+    fi
+    D_IPV6_ROUTE="unknown"
+  fi
+  case "$D_IPV6_GLOBAL" in
+    yes) D_IPV6="yes" ;;
+    no) D_IPV6="no" ;;
+    *) D_IPV6="unknown" ;;
+  esac
+}
+
+# Docker 发布端口：docker ps 本机查询；按契约，docker 不在或
+# 查不到（守护进程没跑/没权限）都写 unknown，不冒充 none
+detect_docker_published() {
+  local out rc list
+  if ! command -v docker >/dev/null 2>&1; then
+    D_DOCKER_PUBLISHED="unknown"; return 0
+  fi
+  out=$(docker ps --format '{{.Ports}}' 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    D_DOCKER_PUBLISHED="unknown"; return 0
+  fi
+  # Ports 形如 0.0.0.0:8080->80/tcp, :::8080->80/tcp, 80/tcp（未发布）
+  list=$(printf '%s\n' "$out" | tr ',' '\n' \
+    | sed -n 's/^[[:space:]]*\([^[:space:]]*\)->.*/\1/p' \
+    | sed 's/^:::/[::]:/' | sort -u | paste -sd, -)
+  if [ -n "$list" ]; then D_DOCKER_PUBLISHED="$list"; else D_DOCKER_PUBLISHED="none"; fi
+}
+
+detect_misc() {
+  local v out rc p f
+
+  # cloud-init：存在只写 D_CLOUD_INIT；运行中单独判
+  if command -v cloud-init >/dev/null 2>&1; then
+    D_CLOUD_INIT="yes"
+    out=$(cloud-init status 2>/dev/null); rc=$?
+    v=$(printf '%s\n' "$out" | sed -n 's/^status:[[:space:]]*//p' | head -n1 | tr -d ' \r')
+    if [ "$rc" -ne 0 ] && [ -z "$v" ]; then
+      D_CLOUD_INIT_RUNNING="unknown"
+    else
+      case "$v" in
+        running) D_CLOUD_INIT_RUNNING="yes" ;;
+        done|error|disabled|not*run*) D_CLOUD_INIT_RUNNING="no" ;;
+        *) D_CLOUD_INIT_RUNNING="unknown" ;;
+      esac
+    fi
+  elif [ -d "$(detect_sys_path /var/lib/cloud)" ]; then
+    D_CLOUD_INIT="yes"; D_CLOUD_INIT_RUNNING="unknown"
+  else
+    D_CLOUD_INIT="no"; D_CLOUD_INIT_RUNNING="no"
+  fi
+
+  # apt/dpkg 是否被占：锁文件存在且 fuser 查到占用才算 busy
+  local locks="" lock
+  for lock in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock; do
+    p=$(detect_sys_path "$lock")
+    [ -e "$p" ] && locks="$locks $p"
+  done
+  if [ -z "$locks" ]; then
+    D_APT_BUSY="no"
+  elif command -v fuser >/dev/null 2>&1; then
+    # shellcheck disable=SC2086 # locks 是空格分隔的路径串，故意分词
+    fuser $locks >/dev/null 2>&1; rc=$?
+    case "$rc" in
+      0) D_APT_BUSY="yes" ;;
+      1) D_APT_BUSY="no" ;;
+      *) D_APT_BUSY="unknown" ;;
+    esac
+  else
+    D_APT_BUSY="unknown"
+  fi
+
+  # 基础包缺失：dpkg -s 逐个查，Status 必须是 install ok installed
+  # （removed 只剩配置文件的包 dpkg -s 也返回 0，不能算装好）
+  if command -v dpkg >/dev/null 2>&1; then
+    local pkg missing=""
+    for pkg in curl wget vim htop mtr-tiny ca-certificates gnupg tmux; do
+      if ! dpkg -s "$pkg" 2>/dev/null | grep -q '^Status: install ok installed'; then
+        missing="${missing:+$missing,}$pkg"
+      fi
+    done
+    if [ -n "$missing" ]; then D_PKG_MISSING="$missing"; else D_PKG_MISSING="none"; fi
+  else
+    D_PKG_MISSING="unknown"
+  fi
+
+  detect_fail2ban
+
+  # BBR 是否可用（内核支持列表含 bbr），与当前是否已启用分开
+  if command -v sysctl >/dev/null 2>&1; then
+    out=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null); rc=$?
+    if [ "$rc" -eq 0 ] && [ -n "$out" ]; then
+      case " $out " in
+        *" bbr "*) D_BBR_AVAILABLE="yes" ;;
+        *) D_BBR_AVAILABLE="no" ;;
+      esac
+    else
+      D_BBR_AVAILABLE="unknown"
+    fi
+  else
+    p=$(detect_sys_path /proc/sys/net/ipv4/tcp_available_congestion_control)
+    if [ -r "$p" ]; then
+      out=$(ro cat "$p")
+      case " $out " in
+        *" bbr "*) D_BBR_AVAILABLE="yes" ;;
+        *) D_BBR_AVAILABLE="no" ;;
+      esac
+    else
+      D_BBR_AVAILABLE="unknown"
+    fi
+  fi
+
+  # journald 当前限额：drop-in 后写覆盖先写，最后看主配置；没写是 unset
+  local journal_limit=""
+  for f in "$(detect_sys_path /etc/systemd/journald.conf.d)"/*.conf; do
+    [ -r "$f" ] || continue
+    v=$(ro sed -n 's/^[[:space:]]*SystemMaxUse[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$f" | tail -n1)
+    [ -n "$v" ] && journal_limit="$v"
+  done
+  if [ -z "$journal_limit" ]; then
+    p=$(detect_sys_path /etc/systemd/journald.conf)
+    if [ -r "$p" ]; then
+      journal_limit=$(ro sed -n 's/^[[:space:]]*SystemMaxUse[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$p" | tail -n1)
+    fi
+  fi
+  if [ -n "$journal_limit" ]; then
+    D_JOURNAL_LIMIT="$journal_limit"
+  elif command -v journalctl >/dev/null 2>&1 || [ -d "$(detect_sys_path /etc/systemd)" ]; then
+    D_JOURNAL_LIMIT="unset"
+  else
+    D_JOURNAL_LIMIT="unknown"
+  fi
+
+  detect_timesync_service
+  detect_non_system_service
+}
+
+detect_fail2ban() {
+  local load="" state=""
+  if command -v systemctl >/dev/null 2>&1; then
+    load=$(ro systemctl show -p LoadState --value fail2ban | head -n1 | tr -d ' \r')
+    state=$(ro systemctl is-active fail2ban | head -n1 | tr -d ' \r')
+  fi
+  if [ "$state" = "active" ]; then
+    D_FAIL2BAN="active"
+  elif [ "$load" = "not-found" ] && ! command -v fail2ban-client >/dev/null 2>&1 \
+       && [ ! -d "$(detect_sys_path /etc/fail2ban)" ]; then
+    D_FAIL2BAN="absent"
+  elif [ "$state" = "inactive" ] || [ "$state" = "failed" ]; then
+    D_FAIL2BAN="inactive"
+  elif command -v fail2ban-client >/dev/null 2>&1 \
+       || [ -d "$(detect_sys_path /etc/fail2ban)" ] || [ "$load" = "loaded" ]; then
+    D_FAIL2BAN="unknown"
+  elif [ -n "$load" ] || [ -n "$state" ]; then
+    D_FAIL2BAN="absent"
+  else
+    D_FAIL2BAN="unknown"
+  fi
+}
+
+# 时间同步服务：只认正在运行的；systemctl 能答且都没运行写 none
+detect_timesync_service() {
+  local unit state known="no"
+  if ! command -v systemctl >/dev/null 2>&1; then
+    D_TIMESYNC_SERVICE="unknown"; return 0
+  fi
+  for unit in systemd-timesyncd chrony chronyd ntpd ntp; do
+    state=$(ro systemctl is-active "$unit" | head -n1 | tr -d ' \r')
+    case "$state" in
+      active)
+        case "$unit" in
+          chronyd) D_TIMESYNC_SERVICE="chrony" ;;
+          ntp) D_TIMESYNC_SERVICE="ntpd" ;;
+          *) D_TIMESYNC_SERVICE="$unit" ;;
+        esac
+        return 0
+        ;;
+      inactive|failed|activating|deactivating|reloading) known="yes" ;;
+    esac
+  done
+  if [ "$known" = "yes" ]; then
+    D_TIMESYNC_SERVICE="none"
+  else
+    D_TIMESYNC_SERVICE="unknown"
+  fi
+}
+
+# 运行中的非系统服务：只认明确的业务服务名，拿不准不算（避免新机误报）
+detect_non_system_service() {
+  local out
+  _detect_non_system_service="no"
+  command -v systemctl >/dev/null 2>&1 || return 0
+  out=$(ro systemctl list-units --type=service --state=running --no-legend --plain)
+  [ -n "$out" ] || return 0
+  if printf '%s\n' "$out" | awk '{print $1}' | grep -Eq \
+    '^(xray|sing-box|v2ray|hysteria|trojan|caddy|apache2|httpd|mysql|mariadb|postgresql|redis|mongod|openvpn|wg-quick|frps|frpc|tailscaled|zerotier-one|cloudflared|qbittorrent|transmission|plexmediaserver|jellyfin|emby|gitea|gitlab|jenkins)([@.-]|$)'; then
+    _detect_non_system_service="yes"
+  fi
+}
+
+# 配置来源：只有搭子自己的状态记录能证明是搭子配的，其余 unknown
+detect_config_source() {
+  D_CONFIG_SOURCE="unknown"
+  if declare -F state_has_records >/dev/null 2>&1; then
+    if state_has_records; then D_CONFIG_SOURCE="vpsdazi"; fi
+    return 0
+  fi
+  # state.sh 还没 source 时按同一约定直接看状态目录
+  # （与 state.sh 契约保持一致：环境变量 > root 的 /var/lib > XDG/家目录）
+  local dir
+  if [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+    dir="$VPSDAZI_STATE_DIR"
+  elif [ "$D_IS_ROOT" = "yes" ]; then
+    dir="/var/lib/vpsdazi"
+  elif [ -n "${XDG_STATE_HOME:-}" ]; then
+    dir="$XDG_STATE_HOME/vpsdazi"
+  else
+    dir="${HOME:-/nonexistent}/.local/state/vpsdazi"
+  fi
+  if [ -s "$dir/history.log" ] || [ -s "$dir/managed.tsv" ]; then
+    D_CONFIG_SOURCE="vpsdazi"
+  fi
 }
 
 # 支持等级：debian12/13 优先，ubuntu 待测，其他只体检
