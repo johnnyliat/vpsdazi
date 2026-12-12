@@ -358,7 +358,7 @@ ui_home() {
   ui_menu_item 0 '退出' ''
   echo ""
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
-    ui_notice '需要管理员的操作请先 sudo -i 切管理员，再运行 vpsdazi。'
+    ui_paint '1;33' '需要管理员的操作请先 sudo -i 切管理员，再运行 vpsdazi。' 2
   fi
 }
 # 输入 h 时由 bin 调用的详细说明
