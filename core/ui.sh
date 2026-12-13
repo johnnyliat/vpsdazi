@@ -322,7 +322,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-4.0.0}"
+  echo "${VPSDAZI_VERSION:-4.0.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -656,7 +656,7 @@ ui_home() {
   ui_home_menu_items
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
     echo ""
-    ui_paint '1;33' '需要管理员的操作请先 sudo -i 切管理员，再运行 vpsdazi。' 2
+    ui_paint '1;33' '需要管理员时先 sudo -i 切管理员，再运行 vpsdazi。' 2
   fi
 }
 # 输入 h 时由 bin 调用的详细说明
