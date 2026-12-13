@@ -916,7 +916,7 @@ if grep -q -- '-s install' "$ROOT/core/toolbox.sh" && grep -q '断开 SSH 就会
 if grep -q '首次使用 acme.sh' "$ROOT/core/toolbox.sh" && grep -q '泛域名必须选 Cloudflare DNS' "$ROOT/core/toolbox.sh"; then ok "acme首次确认与泛域名提示"; else bad "acme首次确认与泛域名提示"; fi
 
 
-# shellcheck disable=SC2015,SC2181
+# shellcheck disable=SC2015,SC2181,SC2329 # 子 shell 内定义的桩函数由 tool_args_confirm 间接调用
 # --- 3.0.1 回归 ---
 out=$(printf 'y\n' | { confirm_yes() { return 0; }; confirm_danger() { return 0; }; tool_require_fn() { return 0; }; tool_args_confirm restic "$(printf 'forget\t--keep-daily 7 *')" forget prune; printf '%s|' "${TOOL_USER_ARGS[@]}"; })
 case "$out" in *"forget|--keep-daily|7|*|"*) ok "参数Tab归一+通配不展开" ;; *) bad "参数Tab归一+通配不展开" ;; esac

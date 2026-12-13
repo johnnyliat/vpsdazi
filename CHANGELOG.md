@@ -1,5 +1,9 @@
 # 更新记录
 
+## 3.0.2
+
+- 首页美观改版：斜体线条字 VPSDAZI 渐变 Logo、副标题「陪您从新机开箱到日常使用，让 VPS 使用更省心」、顶部信息区六行标签对齐（系统/内核与 BBR/CPU/内存/磁盘/SSH 与 UFW/仓库与 Telegram，真实数据、无法确认不猜、公网 IP 不启动查询）；急救行不在首页展示，diagnose/history/doctor/wizard 在 README 说明；窄终端与无颜色模式适配。
+
 ## 3.0.1
 
 - 五批外部审阅成立项合并修复：UFW 裸规则/双栈与 IPV6 开关、UDP 监听、Fail2ban、SSH 安全网状态机与早期失败清理、PermitRootLogin 拦截、NAT Docker 误报、工具箱门禁与参数防护、首页 d 诊断入口、脚本合集 [19] 任务向导、分类常用可重复、删除 release 工作流（只推 main）。

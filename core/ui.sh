@@ -107,10 +107,9 @@ ui_section() { # 小节标题
 ui_clear() { # 仅交互终端清屏；非交互/哑终端不清，失败不报错
   if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then clear 2>/dev/null || true; fi
 }
-# VPSDAZI 线条字 Logo：保留原版斜杠/下划线/反斜杠线条字形与渐变配色，
-# 七个字母同为 5 行高，顶线与底线对齐；A 改平顶，不再向上突出。
-# 完整版宽 56 列，>=60 列终端显示；更窄时降级为纯文本 VPSDAZI。
-# 渐变青蓝->蓝紫->粉红->橙->金黄，按字母分 7 段；24bit/256/16/无色降级。
+# VPSDAZI 斜体线条字 Logo（原创字形）：七字母等高 5 行、每字母 8 列，
+# 逐行左移形成斜体感；渐变青蓝->紫->粉->橙->黄，按字母分 7 段。
+# 完整版宽约 60 列，>=60 列终端显示；更窄降级纯文本，不溢出。
 ui_logo_paint() { # $1=文本 $2=段号0-6
   if ! ui_color_ok; then printf '%s' "$1"; return 0; fi
   case "${COLORTERM:-}" in
@@ -156,22 +155,47 @@ ui_logo_line() { # 七段（每字母一段）渐变拼一行，$1=左缩进
   ui_logo_paint "$4" 3; ui_logo_paint "$5" 4; ui_logo_paint "$6" 5
   ui_logo_paint "$7" 6; printf '\n'
 }
-# Original seven-letter outline; fixed glyph cell widths and upright aligned.
 ui_logo() {
   local w
   w=$(ui_width)
-  if [ "$w" -ge 60 ]; then
-    ui_logo_line '  ' '__   __ ' ' ____   ' ' ____   ' ' ____   ' '  ___   ' ' _____  ' ' ___  '
-    ui_logo_line '  ' '\ \ / / ' '|  _ \  ' '/ ___|  ' '|  _ \  ' ' /   \  ' '|__  /  ' '|_ _| '
-    ui_logo_line '  ' ' \ V /  ' '| |_) | ' '\___ \  ' '| | | | ' '/_____\ ' '  / /   ' ' | |  '
+  if [ "$w" -ge 52 ]; then
+    # li 定稿字形（逐字母段等宽补齐：7/7/7/7/8/6/5，共 47 列）
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' '  \ /   ' '|  __/  ' ' ___) | ' '| |_| | ' '/     \ ' ' / /__  ' ' | |  '
-    ui_logo_line '  ' '   V    ' '|_|     ' '|____/  ' '|____/  ' '/     \ ' '/_____| ' '|___| '
+    ui_logo_line '  ' ' _     ' '______ ' ' _____ ' '____   ' '___     ' '_____ ' '____ '
+    # shellcheck disable=SC1003
+    ui_logo_line '  ' '| |  / ' '/ __ \ ' '/ ___/ ' '/ __ \ ' '/   |   ' '/__  /' '/  _/'
+    # shellcheck disable=SC1003
+    ui_logo_line '  ' '| | / /' ' /_/ / ' '\__ \  ' '/ / / /' ' /| |   ' '  / / ' '/ /  '
+    # shellcheck disable=SC1003
+    ui_logo_line '  ' '| |/ / ' '____/  ' '___/ / ' ' /_/ / ' ' ___ |  ' ' / /_/' ' /   '
+    ui_logo_line '  ' '|___/  ' '/_/    ' '/____/ ' '_____/ ' '/_/  |_|' '/____/' '___/ '
   else
     ui_paint '1;36' 'VPSDAZI' 2
   fi
-  echo ""
-  ui_paint '1;36' "VPS 搭子 · vpsdazi · v$(ui_version)" 2
+  # 副标题：名字青色、简介灰色、版本黄色；窄终端分两行不乱
+  if [ "$w" -ge 64 ]; then
+    if ui_color_ok; then
+      printf '  \033[1;36mVPS 搭子\033[0m \033[2m· 陪您从新机开箱到日常使用，让 VPS 使用更省心 ·\033[0m \033[1;33mv%s\033[0m\n' "$(ui_version)"
+    else
+      printf '  VPS 搭子 · 陪您从新机开箱到日常使用，让 VPS 使用更省心 · v%s\n' "$(ui_version)"
+    fi
+  else
+    ui_paint '1;36' 'VPS 搭子' 2
+    if [ "$w" -ge 54 ]; then
+      if ui_color_ok; then
+        printf '  \033[2m陪您从新机开箱到日常使用，让 VPS 使用更省心\033[0m \033[1;33mv%s\033[0m\n' "$(ui_version)"
+      else
+        printf '  陪您从新机开箱到日常使用，让 VPS 使用更省心 v%s\n' "$(ui_version)"
+      fi
+    else
+      ui_paint '2' '陪您从新机开箱到日常使用，' 2
+      if ui_color_ok; then
+        printf '  \033[2m让 VPS 使用更省心 ·\033[0m \033[1;33mv%s\033[0m\n' "$(ui_version)"
+      else
+        printf '  让 VPS 使用更省心 · v%s\n' "$(ui_version)"
+      fi
+    fi
+  fi
   ui_rule
 }
 # Render wrapped text with colour applied after wrapping; ANSI never counts as width.
@@ -228,7 +252,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-3.0.1}"
+  echo "${VPSDAZI_VERSION:-3.0.2}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -352,26 +376,144 @@ ui_home_recommend_short() {
   esac
 }
 
+# 首页信息行：标签左对齐青色、值默认色；窄终端值折行续排不溢出。
+ui_pad_display() { # $1=文本 $2=目标显示宽，超宽原样顺延不截断
+  local text="$1" width="$2" cur pad=""
+  cur=$(ui_text_width "$text")
+  if [ "$cur" -lt "$width" ]; then printf -v pad '%*s' $((width-cur)) ''; fi
+  printf '%s%s' "$text" "$pad"
+}
+ui_home_info_row() { # $1=标签 $2=值
+  local label="$1" value="$2" w line first=1
+  w=$(ui_width)
+  while IFS= read -r line; do
+    if [ "$first" = 1 ]; then
+      if [ -z "$label" ]; then printf '           %s\n' "${line#           }"
+      elif ui_color_ok; then printf '  \033[1;36m%-8s\033[0m: %s\n' "$label" "${line#           }"
+      else printf '  %-8s: %s\n' "$label" "${line#           }"; fi
+      first=0
+    else
+      printf '%s\n' "$line"
+    fi
+  done < <(ui_wrap_text "$value" 11)
+  : "$w"
+}
+
 ui_home() {
-  # No firewall, SSH, package or business probing on the home screen.
-  D_OS_PRETTY="未知系统"; D_CPU="?"; D_MEM_MB="unknown"; D_ARCH="unknown"
+  # 首页信息区：真实数据轻量读取，任一项失败显示无法确认、不崩首页；
+  # SSH 端口/密码用 detect_ssh 多类证据，UFW 只读 Status 行，不猜。
+  local os_pretty="未知系统" arch="无法确认" kernel="无法确认" bbr="无法确认"
+  local cpu="无法确认" mem_mb="unknown" disk_total="无法确认" disk_pct="unknown"
+  local ssh_ports="unknown" ssh_pw="unknown" ufw_state="unknown" v
   if [ "${VPSDAZI_TEST_MODE:-}" = 1 ] && [ -n "${VPSDAZI_FIXTURE_DIR:-}" ]; then
-    D_OS_PRETTY=$(fixture_get os_pretty || echo 未知系统)
-    D_CPU=$(fixture_get cpu || echo '?')
-    D_MEM_MB=$(fixture_get mem_mb || echo unknown)
-    D_ARCH=$(fixture_get arch || echo unknown)
+    os_pretty=$(fixture_get os_pretty || echo 未知系统)
+    arch=$(fixture_get arch || echo 无法确认)
+    kernel=$(fixture_get kernel || echo 无法确认)
+    bbr=$(fixture_get bbr || echo 无法确认)
+    cpu=$(fixture_get cpu || echo 无法确认)
+    mem_mb=$(fixture_get mem_mb || echo unknown)
+    disk_total=$(fixture_get disk_total || echo 无法确认)
+    disk_pct=$(fixture_get disk_used_pct || echo unknown)
+    ssh_ports=$(fixture_get ssh_ports || echo unknown)
+    ssh_pw=$(fixture_get ssh_password || echo unknown)
+    case "$(fixture_get firewall || echo unknown)" in
+      ufw-active) ufw_state="已启用" ;;
+      ufw-inactive) ufw_state="未启用" ;;
+      none-detected) ufw_state="未安装" ;;
+      *) ufw_state="无法确认" ;;
+    esac
   else
-    D_OS_PRETTY=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | head -n1 | tr -d '"')
-    D_CPU=$(nproc 2>/dev/null || echo '?')
-    D_MEM_MB=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
-    D_ARCH=$(uname -m 2>/dev/null || echo unknown)
+    v=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | head -n1 | tr -d '"')
+    [ -n "$v" ] && os_pretty="$v"
+    v=$(uname -m 2>/dev/null); [ -n "$v" ] && arch="$v"
+    v=$(uname -r 2>/dev/null); [ -n "$v" ] && kernel="$v"
+    v=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null); [ -n "$v" ] && bbr="$v"
+    v=$(nproc 2>/dev/null); case "$v" in ''|*[!0-9]*) ;; *) cpu="$v" ;; esac
+    v=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
+    case "$v" in ''|*[!0-9]*) ;; *) mem_mb="$v" ;; esac
+    v=$(LC_ALL=C df -Ph / 2>/dev/null | awk 'NR==2{print $2}')
+    [ -n "$v" ] && disk_total="$v"
+    v=$(LC_ALL=C df -P / 2>/dev/null | awk 'NR==2{gsub(/%/,"",$5); print $5}')
+    case "$v" in ''|*[!0-9]*) ;; *) disk_pct="$v" ;; esac
+    # SSH 证据：监听 + 配置 + socket + 会话，冲突/无证据为 unknown
+    D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
+    D_SSH_SESSION_PORT="unknown"; D_SSH_SOCKET="unknown"
+    D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
+    _detect_ss_tcp=""; _detect_ss_ok="no"
+    if command -v detect_listeners >/dev/null 2>&1; then detect_listeners >/dev/null 2>&1 || true; fi
+    if command -v detect_ssh >/dev/null 2>&1; then detect_ssh >/dev/null 2>&1 || true; fi
+    ssh_ports="${D_SSH_PORTS:-unknown}"; ssh_pw="${D_SSH_PASSWORD:-unknown}"
+    if command -v ufw >/dev/null 2>&1; then
+      v=$(LC_ALL=C ufw status 2>/dev/null | head -n1 | tr -d '\r')
+      case "$v" in
+        "Status: active") ufw_state="已启用" ;;
+        "Status: inactive") ufw_state="未启用" ;;
+        *) ufw_state="无法确认" ;;
+      esac
+    else
+      ufw_state="未安装"
+    fi
   fi
-  local mem_gb="未知"
-  [[ "$D_MEM_MB" =~ ^[0-9]+$ ]] && mem_gb=$(awk -v m="$D_MEM_MB" 'BEGIN{printf "%.1f GB",m/1024}')
+  local mem_text="无法确认" disk_text cpu_text ssh_text pw_text
+  if [[ "$mem_mb" =~ ^[0-9]+$ ]]; then
+    if [ "$mem_mb" -ge 1024 ]; then
+      mem_text=$(awk -v m="$mem_mb" 'BEGIN{printf "%.1f GB",m/1024}')
+    else
+      mem_text="${mem_mb} MB"
+    fi
+  fi
+  case "$disk_total" in
+    *G) disk_text="${disk_total%G} GB" ;;
+    *M) disk_text="${disk_total%M} MB" ;;
+    *T) disk_text="${disk_total%T} TB" ;;
+    *) disk_text="$disk_total" ;;
+  esac
+  if [[ "$disk_pct" =~ ^[0-9]+$ ]]; then disk_text="$disk_text（已用 ${disk_pct}%）"; fi
+  if [[ "$cpu" =~ ^[0-9]+$ ]]; then cpu_text="${cpu} 核"; else cpu_text="无法确认"; fi
+  if [ -n "$ssh_ports" ] && [ "$ssh_ports" != "unknown" ]; then
+    ssh_text="端口 ${ssh_ports}"
+  else
+    ssh_text="端口无法确认"
+  fi
+  case "$ssh_pw" in
+    no) pw_text="已关" ;;
+    yes) pw_text="已开" ;;
+    *) pw_text="无法确认" ;;
+  esac
   ui_logo
+  ui_home_info_row "OS" "$os_pretty  $arch"
+  # 动态最小列宽：每段标签/冒号/值三列上下对齐，中文双宽，最小空格
+  local kernel_short="${kernel%%[-+]*}" col1 col2v w1
+  col1=0; col2v=0
+  for v in "$kernel_short" "$mem_text" "$ssh_text"; do
+    w1=$(ui_text_width "$v"); [ "$w1" -gt "$col1" ] && col1="$w1"
+  done
+  for v in "$bbr" "$pw_text"; do
+    w1=$(ui_text_width "$v"); [ "$w1" -gt "$col2v" ] && col2v="$w1"
+  done
+  if [ "$(ui_width)" -lt 50 ]; then col1=$((col1+1)); col2v=$((col2v+1)); else col1=$((col1+2)); col2v=$((col2v+2)); fi
+  # 第二段标签等宽 4 列（BBR 补 1 空格，Disk/密码 4 列），冒号同列
   if [ "$(ui_width)" -lt 50 ]; then
-    ui_paint '2' "${D_OS_PRETTY:-未知系统} · ${D_CPU} 核 / ${mem_gb}" 2
-    echo ""
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR : $bbr"
+    ui_home_info_row "" "CPU: $cpu_text"
+    ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk: $disk_text"
+    ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $pw_text"
+    ui_home_info_row "" "UFW: $ufw_state"
+  else
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR : $(ui_pad_display "$bbr" "$col2v")CPU: $cpu_text"
+    ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk: $disk_text"
+    ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $(ui_pad_display "$pw_text" "$col2v")UFW: $ufw_state"
+  fi
+  if [ "$(ui_width)" -ge 50 ]; then
+    ui_home_info_row "GitHub" "https://github.com/johnnyliat/vpsdazi"
+    ui_home_info_row "TG" "https://t.me/JohnnyMsgBot"
+  else
+    ui_home_info_row "GitHub" "johnnyliat/vpsdazi"
+    ui_home_info_row "TG" "t.me/JohnnyMsgBot"
+  fi
+  ui_rule
+  echo ""
+  if [ "$(ui_width)" -lt 50 ]; then
     ui_menu_item 1 'VPS新开机一条龙优化' '新机先选这个，配好安全与性能'
     echo ""
     ui_menu_item 2 '精选常用VPS脚本合集' '测线路、跑分、装面板，选编号运行'
@@ -379,12 +521,7 @@ ui_home() {
     ui_menu_item 3 '精选VPS常用命令合集' '看状态、管服务端口防火墙和日志'
     echo ""
     ui_menu_item 0 '退出' ''
-    echo ""
-    ui_paint '2' '急救：按 d 排查（慢/磁盘/面板/SSH/OOM）· doctor' 2
-    ui_paint '2' '恢复：vpsdazi history（备份）' 2
   else
-    ui_paint '2' "${D_OS_PRETTY:-未知系统} · ${D_ARCH} · ${D_CPU} 核 / ${mem_gb}" 2
-    echo ""
     ui_menu_item 1 'VPS新开机一条龙优化' '刚买的 VPS 先选这个，配好更新、防火墙、时间和安全'
     echo ""
     ui_menu_item 2 '精选常用VPS脚本合集' '查 IP、测线路、跑分、装面板和证书，选编号直接运行'
@@ -392,10 +529,9 @@ ui_home() {
     ui_menu_item 3 '精选VPS常用命令合集' '查看服务器状态、管理服务、端口、防火墙和系统日志'
     echo ""
     ui_menu_item 0 '退出' ''
-    echo ""
-    ui_paint '2' '急救：按 d 按症状排查（慢/磁盘满/面板/SSH 连不上/OOM）· history 恢复 · doctor' 2
   fi
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
+    echo ""
     ui_paint '1;33' '需要管理员的操作请先 sudo -i 切管理员，再运行 vpsdazi。' 2
   fi
 }
