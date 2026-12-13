@@ -320,7 +320,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-4.0.2}"
+  echo "${VPSDAZI_VERSION:-4.0.3}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出

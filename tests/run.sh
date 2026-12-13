@@ -312,8 +312,8 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（4.0.2：一行安装、三功能、常用十个、八大分类、命令合集七分类）
-for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
+# 13 README 正式版一致（4.0.3：新手表述、一行安装、三功能、一条龙1-9、常用十个、八大分类11-18、命令合集七分类）
+for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi commands" "vpsdazi run" "vpsdazi wizard" "vpsdazi diagnose" "vpsdazi history" "vpsdazi doctor" "vpsdazi uninstall" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
 if grep -qF "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)" README.md; then ok "README 一行安装命令"; else bad "README 一行安装命令"; fi
@@ -322,18 +322,18 @@ if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
 for absent in "只读预览" "公共预览" "待验收" "预留" "未验收"; do
   if grep -qF "$absent" README.md; then bad "README 无旧表述 $absent"; else ok "README 无旧表述 $absent"; fi
 done
-for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "01 服务管理" "07 SSH、安全与时间" "必须 root" "3x-ui" "Speedtest CLI" "acme.sh" "常用精选里的工具在分类里也会重复出现" "危险操作" "单独确认"; do
+for name in "让新手像有个老手在旁边一样" "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "**1/9**" "**8/9**" "**9/9**" "01 服务管理" "07 SSH、安全与时间" "必须 root" "3x-ui" "Speedtest CLI" "acme.sh" "常用精选里的工具在分类里也会重复出现" "危险操作" "单独确认" "Fork"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
 for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明"; do
   if grep -qF "$absent" README.md; then bad "README无旧入口 $absent"; else ok "README无旧入口 $absent"; fi
 done
 # README 结构：一键运行在怎么用之前，常用命令在说明之前
-install_line=$(grep -n '^## 一键运行' README.md | head -n1 | cut -d: -f1)
-usage_line=$(grep -n '^## 怎么用' README.md | head -n1 | cut -d: -f1)
-cmds_line=$(grep -n '^## 常用命令' README.md | head -n1 | cut -d: -f1)
-if [ -n "$install_line" ] && [ -n "$usage_line" ] && [ -n "$cmds_line" ] && [ "$install_line" -lt "$usage_line" ] && [ "$usage_line" -lt "$cmds_line" ]; then ok "README 结构一键运行→怎么用→常用命令"; else bad "README 结构顺序（$install_line/$usage_line/$cmds_line）"; fi
-for row in '| 11 | 系统状态与磁盘 |' '| 12 | 网络检测与测速 |' '| 18 | 备份与数据迁移 |' '| 10 | acme.sh | 申请和自动续期 HTTPS 证书 |' '| 8 | NextTrace | 看数据包经过哪些节点 |'; do
+install_line=$(grep -n '^## 一、快速开始' README.md | head -n1 | cut -d: -f1)
+usage_line=$(grep -n '^## 二、主菜单与使用顺序建议' README.md | head -n1 | cut -d: -f1)
+cmds_line=$(grep -n '^## 四、命令行快捷用法' README.md | head -n1 | cut -d: -f1)
+if [ -n "$install_line" ] && [ -n "$usage_line" ] && [ -n "$cmds_line" ] && [ "$install_line" -lt "$usage_line" ] && [ "$usage_line" -lt "$cmds_line" ]; then ok "README 结构快速开始→主菜单→命令行"; else bad "README 结构顺序（$install_line/$usage_line/$cmds_line）"; fi
+for row in '| `11` | **系统状态与磁盘** |' '| `12` | **网络检测与测速** |' '| `18` | **备份与数据迁移** |' '| `10` | **acme.sh** | 申请和自动续期 HTTPS 证书' '| `8` | **NextTrace** | 路由追踪'; do
   if grep -qF "$row" README.md; then ok "README编号表含 $row"; else bad "README编号表含 $row"; fi
 done
 if grep -q "MIT License" LICENSE; then ok "LICENSE MIT"; else bad "LICENSE MIT"; fi
@@ -356,11 +356,11 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "4.0.2" ]; then ok "正式版版本 4.0.2"; else bad "正式版版本 4.0.2（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "4.0.3" ]; then ok "正式版版本 4.0.3"; else bad "正式版版本 4.0.3（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
-# UI Logo 宽度降级与无色（4.0.2 参考源码字形）
+# UI Logo 宽度降级与无色（参考源码字形）
 for w in 80 60 40; do
   out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
   assert_contains "Logo ${w}列含品牌" "$out" "VPS   搭子"
@@ -479,7 +479,7 @@ assert_not_contains "主菜单空回车不刷提醒" "$out" "输入 1 VPS新开�
 out=$(printf '2\n\n0\n0\n' | VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" "${BIN[@]}")
 assert_not_contains "脚本合集空回车不刷提醒" "$out" "请输入列表中的数字"
 if grep -qF '[19]' README.md docs/beginner-guide.md; then bad "文档无向导[19]残留"; else ok "文档无向导[19]残留"; fi
-if grep -qF 'wizard' README.md docs/beginner-guide.md; then bad "文档无向导残留"; else ok "文档无向导残留"; fi
+if grep -qF '向导只走命令行' README.md && ! grep -qF '| `19` |' README.md; then ok "文档向导只走命令行无19菜单"; else bad "文档向导口径"; fi
 # shellcheck disable=SC2016 # 字面匹配源码
 if grep -q 'cmd_uninstall()' bin/vpsdazi && awk '/^cmd_uninstall\(\)/,/^}/' bin/vpsdazi | grep -q '必须以 root 用户运行此脚本' && awk '/^cmd_uninstall\(\)/,/^}/' bin/vpsdazi | grep -q 'state_mutation_lock'; then ok "卸载root门禁+全局锁"; else bad "卸载root门禁+全局锁"; fi
 # shellcheck disable=SC2016 # 字面匹配源码
