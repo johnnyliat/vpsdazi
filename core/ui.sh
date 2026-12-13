@@ -239,7 +239,7 @@ ui_gradient_line() { # $1=文本 $2=左缩进空格数
 ui_logo() {
   local w subtitle
   w=$(ui_width)
-  subtitle="VPS   搭子   ·   陪您从新机开箱到日常使用让VPS使用更省心   ·   v$(ui_version)"
+  subtitle="VPS搭子  ·  从新机开箱到日常运维， 陪你把  VPS  用得更省心  ·  v$(ui_version)"
   if [ "$w" -ge 71 ]; then
     # li 参考源码字形：七字母等高 5 行、共 69 列，
     # 与副标题/分隔线等宽；柔和蓝紫粉橙黄渐变按字母分段。
@@ -320,7 +320,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-4.0.3}"
+  echo "${VPSDAZI_VERSION:-4.0.4}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
