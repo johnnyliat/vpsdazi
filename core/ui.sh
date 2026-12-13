@@ -103,7 +103,7 @@ ui_text_width() {
   done
   printf '%s\n' "$total"
 }
-ui_rule() { # [宽度] [缩进]；默认全宽，首页与 Logo/副标题等宽对齐时传 64 2
+ui_rule() { # [宽度] [缩进]；默认全宽，首页与 Logo/副标题等宽对齐时传 69 2
   local w line pad=""
   w="${1:-$(ui_width)}"
   [ -n "${2:-}" ] && printf -v pad '%*s' "$2" ''
@@ -138,13 +138,13 @@ ui_logo_paint() { # $1=文本 $2=段号0-6
   case "${COLORTERM:-}" in
     truecolor|24bit)
       case "$2" in
-        0) printf '\033[1;38;2;104;166;238m%s\033[0m' "$1" ;;
-        1) printf '\033[1;38;2;119;139;238m%s\033[0m' "$1" ;;
-        2) printf '\033[1;38;2;164;123;234m%s\033[0m' "$1" ;;
-        3) printf '\033[1;38;2;237;110;184m%s\033[0m' "$1" ;;
-        4) printf '\033[1;38;2;239;130;97m%s\033[0m' "$1" ;;
-        5) printf '\033[1;38;2;243;169;73m%s\033[0m' "$1" ;;
-        *) printf '\033[1;38;2;245;199;61m%s\033[0m' "$1" ;;
+        0) printf '\033[1;38;2;64;156;255m%s\033[0m' "$1" ;;
+        1) printf '\033[1;38;2;110;110;255m%s\033[0m' "$1" ;;
+        2) printf '\033[1;38;2;180;90;255m%s\033[0m' "$1" ;;
+        3) printf '\033[1;38;2;255;80;180m%s\033[0m' "$1" ;;
+        4) printf '\033[1;38;2;255;130;50m%s\033[0m' "$1" ;;
+        5) printf '\033[1;38;2;255;180;30m%s\033[0m' "$1" ;;
+        *) printf '\033[1;38;2;255;220;40m%s\033[0m' "$1" ;;
       esac ;;
     *)
       case "${TERM:-}" in
@@ -219,7 +219,7 @@ ui_gradient_line() { # $1=文本 $2=左缩进空格数
     }
     if (total <= 0) total = 1
     # 五个色标等距插值（位置取字符中心）
-    split("104 166 238|164 123 234|237 110 184|241 148 85|245 199 61", st, "|")
+    split("64 156 255|180 90 255|255 80 180|255 140 40|255 220 40", st, "|")
     for (k = 1; k <= count; k++) {
       x = (starts[k] + widths[k] / 2) / total; if (x > 1) x = 1
       seg = int(x * 4); if (seg > 3) seg = 3; f = x * 4 - seg
@@ -239,19 +239,17 @@ ui_gradient_line() { # $1=文本 $2=左缩进空格数
 ui_logo() {
   local w subtitle
   w=$(ui_width)
-  subtitle="VPS  搭子  ·  陪您从新机开箱到日常使用，让VPS使用更省心 · v$(ui_version)"
-  if [ "$w" -ge 67 ]; then
-    # 截图字形结构（描边斜体）：每字母 9-10 列（I 为 6 列），共 64 列，
-    # 与副标题等宽；V/Z/I 斜向逐行左移对齐。线条保持加粗（ui_logo_paint 的 1;）。
+  subtitle="VPS   搭子   ·   陪您从新机开箱到日常使用让VPS使用更省心   ·   v$(ui_version)"
+  if [ "$w" -ge 71 ]; then
+    # li 参考源码字形：七字母等高 5 行、共 69 列，
+    # 与副标题/分隔线等宽；柔和蓝紫粉橙黄渐变按字母分段。
+    # shellcheck disable=SC1003 # 字形反斜杠为单引号字面量
+    ui_logo_line '  ' ' _    __' '    _____ ' '    _____ ' '    ____  ' '    _____ ' '    _____ ' '     _____ '
+    ui_logo_line '  ' '| |  / /' '   / __  /' '   / ___/ ' '   / __ \ ' '   / __  /' '   /__  / ' '    /_  _/ '
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' '--      --' '    ----  ' '    ----- ' '    ----  ' '    ---  ' '   ----- ' '   ---'
-    # shellcheck disable=SC1003
-    ui_logo_line '  ' '\ \    / /' '   / __\  ' '   / ___/ ' '   / __\  ' '   /   | ' '  /__  / ' '  /_/ '
-    # shellcheck disable=SC1003
-    ui_logo_line '  ' ' \ \  / / ' '  / /_/   ' '  \__\  \ ' '  / / / / ' '  / /| | ' '    / /  ' ' / /  '
-    # shellcheck disable=SC1003
-    ui_logo_line '  ' '  \ \/ /  ' ' / ____/  ' '   ___/ / ' ' / /_/ /  ' ' / ___|  ' '  / / __ ' '/ /   '
-    ui_logo_line '  ' '   \_/    ' '/_/       ' ' /____/   ' '/_____/   ' '/_/  |_| ' ' /____/  ' '___/  '
+    ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '     / /  ' '     / /   '
+    ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '    / /__ ' '   _/ /_   '
+    ui_logo_line '  ' '|___/   ' '/_/       ' ' /____/   ' '/_____/   ' '/_/ /_/   ' '   /____/ ' '  /____/   '
     ui_gradient_line "$subtitle" 2
   else
     ui_paint '1;36' 'VPSDAZI' 2
@@ -260,16 +258,16 @@ ui_logo() {
       ui_gradient_line "${_line#  }" 2
     done < <(ui_wrap_text "$subtitle" 2)
   fi
-  if [ "$w" -ge 67 ]; then ui_rule 64 2; else ui_rule; fi
+  if [ "$w" -ge 71 ]; then ui_rule 69 2; else ui_rule; fi
 }
 # Render wrapped text with colour applied after wrapping; ANSI never counts as width.
 ui_paint() {
   local style="$1" value="$2" indent="${3:-0}" line
   # 3.0.4 柔和统一：标题柔和青（与首页信息标签同色）、简介灰蓝（truecolor/256 近似，16 色保留原码）
   case "$style" in
-    '1;36') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;64;205;200' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;80' ;; esac ;; esac ;;
-    '1;33') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;245;199;61' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;221' ;; esac ;; esac ;;
-    '2') case "${COLORTERM:-}" in truecolor|24bit) style='38;2;150;170;200' ;; *) case "${TERM:-}" in *256color*) style='38;5;245' ;; esac ;; esac ;;
+    '1;36') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;0;220;210' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;80' ;; esac ;; esac ;;
+    '1;33') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;255;220;40' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;221' ;; esac ;; esac ;;
+    '2') case "${COLORTERM:-}" in truecolor|24bit) style='38;2;185;205;230' ;; *) case "${TERM:-}" in *256color*) style='38;5;245' ;; esac ;; esac ;;
   esac
   while IFS= read -r line; do
     if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
@@ -280,7 +278,7 @@ ui_menu_item() {
   local n="$1" label="$2" desc="${3:-}" line first=1
   while IFS= read -r line; do
     if [ "$first" = 1 ] && ui_color_ok; then
-      printf '  \033[1;48;2;0;70;45;38;2;0;255;140m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$n" "${line#"  [$n] "}"
+      printf '  \033[1;38;2;255;210;40m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$n" "${line#"  [$n] "}"
     else printf '%s\n' "$line"; fi
     first=0
   done < <(ui_wrap_text "[$n] $label" 2)
@@ -294,13 +292,13 @@ ui_tool_item() {
   local n="$1" name="$2" desc="$3" line first=1
   while IFS= read -r line; do
     if [ "$first" = 1 ] && ui_color_ok; then
-      printf '  \033[1;48;2;0;70;45;38;2;0;255;140m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$n" "${line#"  [$n] "}"
+      printf '  \033[1;38;2;255;210;40m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$n" "${line#"  [$n] "}"
     else printf '%s\n' "$line"; fi
     first=0
   done < <(ui_wrap_text "[$n] $name — $desc" 2)
 }
 ui_notice() { # 黄提醒
-  if ui_color_ok; then printf '\033[1;38;2;245;199;61m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
+  if ui_color_ok; then printf '\033[1;38;2;255;220;40m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
 }
 ui_error() { # 红错误（stderr）
   if ui_color_ok; then printf '\033[1;38;2;238;99;108m错误：%s\033[0m\n' "$1" >&2; else printf '错误：%s\n' "$1" >&2; fi
@@ -309,7 +307,7 @@ ui_success() { # 绿成功
   if ui_color_ok; then printf '\033[1;38;2;84;212;148m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
 }
 ui_dim() { # 灰说明
-  if ui_color_ok; then printf '\033[38;2;150;170;200m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
+  if ui_color_ok; then printf '\033[38;2;185;205;230m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
 }
 ui_prompt() { if ui_color_ok; then printf '\033[1;38;2;255;230;0m%s\033[0m' "$1"; else printf '%s' "$1"; fi; }
 ui_pause() { # 结果看完按回车再返回（仅交互终端）
@@ -322,7 +320,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-4.0.1}"
+  echo "${VPSDAZI_VERSION:-4.0.2}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -486,7 +484,7 @@ ui_home_info_row() { # $1=标签 $2=值
     if [ "$first" = 1 ]; then
       if [ -z "$label" ] && ui_color_ok; then printf '           \033[1;38;2;240;248;255m%s\033[0m\n' "${line#           }"
       elif [ -z "$label" ]; then printf '           %s\n' "${line#           }"
-      elif ui_color_ok; then printf '  \033[1;38;2;64;205;200m%-8s\033[0m\033[38;2;150;170;200m:\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$label" "${line#           }"
+      elif ui_color_ok; then printf '  \033[1;38;2;0;220;210m%-8s\033[0m\033[38;2;185;205;230m:\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$label" "${line#           }"
       else printf '  %-8s: %s\n' "$label" "${line#           }"; fi
       first=0
     elif ui_color_ok; then
@@ -530,7 +528,7 @@ ui_home_menu_items() {
     echo ""
     ui_menu_item U '卸载' '不再需要时删除程序与记录'
   elif ui_color_ok; then
-    printf '  \033[1;48;2;0;70;45;38;2;0;255;140m[0]\033[0m \033[1;38;2;240;248;255m退出\033[0m       \033[1;48;2;0;70;45;38;2;0;255;140m[U]\033[0m \033[1;38;2;240;248;255m卸载\033[0m\n'
+    printf '  \033[1;38;2;255;210;40m[0]\033[0m \033[1;38;2;240;248;255m退出\033[0m       \033[1;38;2;255;210;40m[U]\033[0m \033[1;38;2;240;248;255m卸载\033[0m\n'
   else
     printf '  [0] 退出       [U] 卸载\n'
   fi
@@ -633,14 +631,14 @@ ui_home() {
   if [ "$(ui_width)" -lt 50 ]; then col1=$((col1+1)); col2v=$((col2v+1)); else col1=$((col1+2)); col2v=$((col2v+2)); fi
   # 第二段标签等宽 8 列（BBR/Disk/密码），冒号同列
   if [ "$(ui_width)" -lt 50 ]; then
-    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR: $accel_text"
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR : $accel_text"
     ui_home_info_row "" "CPU: $cpu_text"
     ui_home_info_row "Memory" "$mem_text"
     ui_home_info_row "" "Disk: $disk_text"
     ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $pw_text"
     ui_home_info_row "" "UFW: $ufw_state"
   else
-    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR: $(ui_pad_display "$accel_text" "$col2v")CPU: $cpu_text"
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR : $(ui_pad_display "$accel_text" "$col2v")CPU: $cpu_text"
     ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk: $disk_text"
     ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $(ui_pad_display "$pw_text" "$col2v")UFW: $ufw_state"
   fi
@@ -651,7 +649,7 @@ ui_home() {
     ui_home_info_row "TG" "t.me/JohnnyMsgBot"
     ui_home_info_row "GitHub" "johnnyliat/vpsdazi"
   fi
-  if [ "$(ui_width)" -ge 67 ]; then ui_rule 64 2; else ui_rule; fi
+  if [ "$(ui_width)" -ge 71 ]; then ui_rule 69 2; else ui_rule; fi
   echo ""
   ui_home_menu_items
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then

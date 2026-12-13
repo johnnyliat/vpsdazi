@@ -235,7 +235,7 @@ out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示
 out=$(printf 'h\n\n0\n' | "${BIN[@]}"); assert_contains "菜单h详细说明入口" "$out" "详细说明（vpsdazi"
 out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、U 卸载、h 详细说明、0 退出"
 out=$(printf '0\n' | "${BIN[@]}"); assert_contains "菜单退出" "$out" "再见"
-out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS  搭子"
+out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS   搭子"
 unset VPSDAZI_FIXTURE_DIR
 
 # 9b 首页 v2：只 1 一条龙 / 2 工具箱 / 0 退出，一行系统，无状态/提醒/推荐
@@ -246,7 +246,7 @@ out=$(printf '0\n' | COLUMNS=80 NO_COLOR=1 "${BIN[@]}")
 for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "[0] 退出" "[U] 卸载" "Debian GNU/Linux 13"; do
   assert_contains "首页含 $name" "$out" "$name"
 done
-for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     BBR: 未开" "Memory  : 2.0 GB   Disk: 40 GB（已用 20%）" "SSH     : 端口 22" "GitHub  : https://github.com/johnnyliat/vpsdazi" "TG      : https://t.me/JohnnyMsgBot" "陪您从新机开箱到日常使用"; do
+for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     BBR : 未开" "Memory  : 2.0 GB   Disk: 40 GB（已用 20%）" "SSH     : 端口 22" "GitHub  : https://github.com/johnnyliat/vpsdazi" "TG      : https://t.me/JohnnyMsgBot" "陪您从新机开箱到日常使用"; do
   assert_contains "首页信息区 $info" "$out" "$info"
 done
 assert_not_contains "首页无急救行" "$out" "急救"
@@ -260,7 +260,7 @@ done
 case "$out" in *$'\033'*) bad "首页无颜色转义（NO_COLOR）" ;; *) ok "首页无颜色转义（NO_COLOR）" ;; esac
 # 顺序：名称版本 → 一行系统 → [1] → [2] → [3] → [0]
 order=$(printf '%s\n' "$out" | awk '
-  /VPS  搭子/ && !a {a=NR}
+  /VPS   搭子/ && !a {a=NR}
   /Debian GNU\/Linux 13/ && !b {b=NR}
   /^  \[1\] VPS新开机一条龙优化/ && !c {c=NR}
   /^  \[2\] 精选常用VPS脚本合集/ && !d {d=NR}
@@ -312,7 +312,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（4.0.1：一行安装、三功能、常用十个、八大分类、命令合集七分类）
+# 13 README 正式版一致（4.0.2：一行安装、三功能、常用十个、八大分类、命令合集七分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -356,14 +356,14 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "4.0.1" ]; then ok "正式版版本 4.0.1"; else bad "正式版版本 4.0.1（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "4.0.2" ]; then ok "正式版版本 4.0.2"; else bad "正式版版本 4.0.2（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
-# UI Logo 宽度降级与无色（4.0.1 粗线条斜体字）
+# UI Logo 宽度降级与无色（4.0.2 参考源码字形）
 for w in 80 60 40; do
   out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
-  assert_contains "Logo ${w}列含品牌" "$out" "VPS  搭子"
+  assert_contains "Logo ${w}列含品牌" "$out" "VPS   搭子"
 done
 out=$(COLUMNS=30 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
 assert_contains "Logo 窄屏纯文本" "$out" "VPSDAZI"
@@ -373,9 +373,12 @@ for w in 80 60 52 51 40; do
   if [ "$over" = "0" ]; then ok "Logo ${w}列不溢出"; else bad "Logo ${w}列不溢出（$over 行超宽）"; fi
 done
 out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
-assert_contains "Logo 副标题一行含版本" "$out" "VPS  搭子  ·  陪您从新机开箱到日常使用，让VPS使用更省心 · v$bin_ver"
+assert_contains "Logo 副标题一行含版本" "$out" "VPS   搭子   ·   陪您从新机开箱到日常使用让VPS使用更省心   ·   v$bin_ver"
 assert_not_contains "Logo 版本不单独一行" "$out" "$(printf '\n  v%s\n' "$bin_ver")"
 assert_not_contains "Logo 无公共预览" "$out" "公共预览"
+assert_not_contains "副标题无逗号旧文案" "$out" "日常使用，让"
+if grep -q '48;2;0;70;45' core/ui.sh bin/vpsdazi; then bad "菜单编号无方框背景"; else ok "菜单编号无方框背景"; fi
+if grep -q '1;38;2;255;210;40' core/ui.sh; then ok "菜单编号黄色无背景"; else bad "菜单编号黄色无背景"; fi
 
 rm -rf "$TMP"
 unset VPSDAZI_STATE_DIR
@@ -476,7 +479,7 @@ assert_not_contains "主菜单空回车不刷提醒" "$out" "输入 1 VPS新开�
 out=$(printf '2\n\n0\n0\n' | VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" "${BIN[@]}")
 assert_not_contains "脚本合集空回车不刷提醒" "$out" "请输入列表中的数字"
 if grep -qF '[19]' README.md docs/beginner-guide.md; then bad "文档无向导[19]残留"; else ok "文档无向导[19]残留"; fi
-if grep -qF '任务向导不在交互菜单里，只走命令行' README.md && grep -qF '任务向导不在交互菜单里，只走命令行' docs/beginner-guide.md; then ok "向导仅命令行文档明说"; else bad "向导仅命令行文档"; fi
+if grep -qF 'wizard' README.md docs/beginner-guide.md; then bad "文档无向导残留"; else ok "文档无向导残留"; fi
 # shellcheck disable=SC2016 # 字面匹配源码
 if grep -q 'cmd_uninstall()' bin/vpsdazi && awk '/^cmd_uninstall\(\)/,/^}/' bin/vpsdazi | grep -q '必须以 root 用户运行此脚本' && awk '/^cmd_uninstall\(\)/,/^}/' bin/vpsdazi | grep -q 'state_mutation_lock'; then ok "卸载root门禁+全局锁"; else bad "卸载root门禁+全局锁"; fi
 # shellcheck disable=SC2016 # 字面匹配源码

@@ -21,7 +21,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/inst
 
 ## 选 2：精选常用VPS脚本合集
 
-常用 01–10 固定：3x-ui、IPQuality、TcpQuality、NodeQuality、tcpfit、Cloudflare WARP、RegionRestrictionCheck、NextTrace、Speedtest CLI、acme.sh。更多工具按 11–18 八大分类。每个工具都有详细简介：做什么、适合什么时候用。选编号直接运行，缺依赖自动补装；改系统、耗流量或二次下载未完整审核的工具运行前会单独确认并说明。任务向导不在交互菜单里，只走命令行：`vpsdazi wizard new|network|xui`（逐步确认，可跳过）。
+常用 01–10 固定：3x-ui、IPQuality、TcpQuality、NodeQuality、tcpfit、Cloudflare WARP、RegionRestrictionCheck、NextTrace、Speedtest CLI、acme.sh。更多工具按 11–18 八大分类。每个工具都有详细简介：做什么、适合什么时候用。选编号直接运行，缺依赖自动补装；改系统、耗流量或二次下载未完整审核的工具运行前会单独确认并说明。
 
 ## 术语白话
 

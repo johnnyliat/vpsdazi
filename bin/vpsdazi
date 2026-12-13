@@ -1,6 +1,6 @@
 #!/bin/bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 4.0.1 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 4.0.2 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行；
 # 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="4.0.1"
+VPSDAZI_VERSION="4.0.2"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -181,7 +181,7 @@ menu_toolbox_home() {
       b=$((a+1)); left="[$a] $(menu_group_title "$a")"
       nwide=$(ui_text_width "$left")
       printf -v pad '%*s' "$((33-nwide))" ''
-      if ui_color_ok; then printf '  \033[1;48;2;0;70;45;38;2;0;255;140m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m%s\033[1;48;2;0;70;45;38;2;0;255;140m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$a" "$(menu_group_title "$a")" "$pad" "$b" "$(menu_group_title "$b")"; else printf '  %s%s[%s] %s\n' "$left" "$pad" "$b" "$(menu_group_title "$b")"; fi
+      if ui_color_ok; then printf '  \033[1;38;2;255;210;40m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m%s\033[1;38;2;255;210;40m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$a" "$(menu_group_title "$a")" "$pad" "$b" "$(menu_group_title "$b")"; else printf '  %s%s[%s] %s\n' "$left" "$pad" "$b" "$(menu_group_title "$b")"; fi
     done
   else
     for i in 11 12 13 14 15 16 17 18; do ui_menu_item "$i" "$(menu_group_title "$i")" ''; done
