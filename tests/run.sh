@@ -309,7 +309,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（3.0.3：一行安装、三功能、常用十个、八大分类、命令合集七分类）
+# 13 README 正式版一致（3.0.4：一行安装、三功能、常用十个、八大分类、命令合集七分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -353,11 +353,11 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "3.0.3" ]; then ok "正式版版本 3.0.3"; else bad "正式版版本 3.0.3（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "3.0.4" ]; then ok "正式版版本 3.0.4"; else bad "正式版版本 3.0.4（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
-# UI Logo 宽度降级与无色（3.0.3 斜体线条字）
+# UI Logo 宽度降级与无色（3.0.4 斜体线条字）
 for w in 80 60 40; do
   out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
   assert_contains "Logo ${w}列含品牌" "$out" "VPS 搭子"

@@ -3112,7 +3112,7 @@ step_ufw() {
 # python3-systemd；banaction 按防火墙选 ufw / nftables-multiport /
 # iptables-multiport。ignoreip 只含回环，动态 IP 不永久白名单。
 step_fail2ban() {
-  local jail_ours=0 jail_maxretry="" jail_findtime="" jail_bantime=""
+  local jail_ours=0 jail_maxretry="" jail_findtime="" jail_bantime="" jail_port="" was_active=0 installed_now=0 ports="" p="" port_csv="" conf="" banaction="" backup="" content="" session_ip=""
   ports=$(_d D_SSH_PORTS unknown)
   if ! exec_test_mode && [ "$(_d D_SSH_PORTS_CONFIDENCE unknown)" != confirmed ]; then
     _EXEC_STEP_STATE=blocked; _exec_detail 'SSH 入口证据不足，不配置 Fail2ban。'; return 2
