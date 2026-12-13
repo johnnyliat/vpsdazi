@@ -1,5 +1,5 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 3.0.6 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 4.0.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -23,36 +23,36 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="3.0.6"
+VPSDAZI_RELEASE_VERSION="4.0.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="5b3a76410dde961fafc36d89b68eeb9912707c05"
+VPSDAZI_PIN_COMMIT="6334eda2a0b94d8a549f831400524d3848c28914"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md 6115b9503123b1edda1129459b3fa6da7a6a7a59314f8639e3d79a38070fbcc0
-bin/vpsdazi c6c65f764719c7bd6fe44c57297a07ea4315578e4971a7fcb5eb1f39a2aae754
+README.md 3096d2b079a8265b6831ca7fee475100f921e10468b24a8609c6e56762bd4b41
+bin/vpsdazi 35eb4145ee9b27f7e289391bca1764b4eb89b72d0276205f44cede7d9de66446
 catalog/locks.tsv 9da74a80718883c1b2c6f3b9727fac645055e1764a66587a45a8654a40659c5f
-catalog/tools.tsv b2b0826fd8afa393391f45d3ca7d35d265070bc8f698bfbb380dd93f815e8c77
-core/commands.sh 97c2670d7ca072570c5fe1a06d6a927624744ef6dce79aae6f77ed764bb63e0a
-core/detect.sh e787884ae21512e218d6f93a8b6285c351de3c25370f907e6cb00e4187764546
+catalog/tools.tsv 8feb1a97002ca026edd4355076a7924010c3e09cc476fd3a7727ea796bbd1ad8
+core/commands.sh 09483553bbdd23db08c65e05e6ff6cecf72ebc3d1f1d8708a7e368ee722b1451
+core/detect.sh c33a5c59228d7b349236afcf294933b51823cb3631fa0dea79e2a4f151fb7063
 core/diagnostics.sh f10984a8d0be72f8527ccc447fd4cf4de6179f5887ca766711828251ff554034
-core/exec.sh 32d41b90e3447f15a150066eb8aeae7e478a6401875b9c64b2aaafcce095b2e6
-core/rules.sh 9a6304e5e6f50a937fc7d182be12544fb46f82b8d0f0783ab0a426cb4cc4d516
-core/state.sh ff215798e8edea616a05231e222a8c4cc7b3f5acea62eeb805b2b62067b9c175
-core/toolbox.sh e55cbf3b77e6d1915da73914dd2fe5b20902f3a9567819996db33b7056c83fbd
-core/ui.sh 3bc68c0a4d503dfe4ad8ceb2a17190eb6f93717480e2bf816a708441c7905ff4
-docs/beginner-guide.md d9d990ee15f941f94d5a8b2a992283145e98ad90a5cccfeb9f999b84d643ff60
+core/exec.sh cc2f19cfb300492ca3751112e2c12e0f56715eb2aa5254b41583a56e6f7d68f3
+core/rules.sh ab5403e15d1298ef484831ad3b3c205bd68c541834a51af90ceb736ab225626e
+core/state.sh b804fab519b56632d957b22659d37248f3ef2d4507897e146b169bb14d517198
+core/toolbox.sh d0321c9758305a7e6e98cb032d7eede2c3ca9f97f1f33be04b1ef6b030075f25
+core/ui.sh 36c7fa9fd3a8b05cbd11db15def90d996a47675edb320bd795c509315b905b44
+docs/beginner-guide.md 739b2a537574889d869ccaf0560e2e3e3a5cb96e4184277e0190cd1b3ec74ff3
 docs/history/audit-v201.md e245237a8ebeb8de9bf7b578789a37fcc101436834c4e85ef420cd8bafb21a86
 docs/history/handoff.md 5907fd3c971ed54b218b67bd0f46b25c38854d682d8a098b416279e0e69d4ef3
 docs/history/roadmap.md 487b9570c122c683504dc189c2ad4e8a399b33c07ed9e8d7f8deb8b3ccd9d99f
 docs/history/security-model.md 94ce544c338a0e1cd36264e25de0f38c86b1d5824884c6b10a7d0c458427090f
 docs/history/tool-selection.md ba389e07fa4e9d371567fbfee31946a22fa8fe45e74e89283d2bf7711de62c97
 docs/history/tool-source-audit.md 588612548bf27079a19a6920c7c3895da66ef716edb89ea330fe4ffaf17687fb
-docs/recovery-guide.md c8750551436a661aa5b3bdeb38e4a08353a967e5027c46d16f67f992168a3332
-scripts/check-release.sh e282fa4973f6e3868d3b426dc084d39ab2a29d54f55dcd8ed9aaedc8752cee30
+docs/recovery-guide.md 50a3a6df936516fd3fd55f74766e957178081780aaf59f8dc6bc31d7f2d12656
+scripts/check-release.sh a3ef8d9061dd6c2376b15a272a6920dbf28faf38386fa4b5d222abf7f3535367
 scripts/check-upstreams.sh 7da3ec95a06c89852dadf5cbbeb80afde4b837ff0a7bc60584f67e5d411d90be
 scripts/gen-manifest.sh 40dd56d58e66e3f01f7ce795251880fb7bc24a609c280eadea05cf5dbad129ae
 __MANIFEST_END__
@@ -286,6 +286,13 @@ check_root_install_dirs() {
     if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(stat -c %u "$d")" != 0 ] || [ -n "$(find "$d" -maxdepth 0 -perm /002 -print)" ] || { [ -n "$(find "$d" -maxdepth 0 -perm /020 -print)" ] && [ "$(stat -c %g "$d")" != 50 ]; }; then die "不安全的安装目录：$d"; fi
   done
 }
+# 安装锁全程持有：先建最小 LIB_DIR 抢锁，再做目录检查/下载/切换，
+# 防两个安装器并发改 current/previous；打开菜单前释放（菜单不是安装）。
+command -v flock >/dev/null || die "缺少 flock，停止安装"
+(umask 022; mkdir -p "$LIB_DIR") || die "无法创建安装目录"
+[ ! -L "$LIB_DIR/.install.lock" ] || die "安装锁路径异常"
+exec 9>"$LIB_DIR/.install.lock"
+flock -n 9 || die "另一安装正在进行，请等它完成再重跑"
 if [ "$TEST_MODE" -eq 0 ] && [ "$(id -u)" -eq 0 ]; then
   check_root_install_dirs existing
   (umask 022; mkdir -p "$LIB_DIR/versions" "$BIN_DIR") || die "无法创建安装目录"
@@ -293,10 +300,6 @@ if [ "$TEST_MODE" -eq 0 ] && [ "$(id -u)" -eq 0 ]; then
 else
   mkdir -p "$LIB_DIR/versions" "$BIN_DIR" || die "无法创建安装目录"
 fi
-command -v flock >/dev/null || die "缺少 flock，停止安装"
-[ ! -L "$LIB_DIR/.install.lock" ] || die "安装锁路径异常"
-exec 9>"$LIB_DIR/.install.lock"
-flock -n 9 || die "另一安装正在进行"
 OLD_CURRENT_REL=""
 OLD_PREVIOUS_REL=""
 OLD_LABEL="未安装"
@@ -598,6 +601,7 @@ fi
 
 # 装完有终端才打开菜单；没有终端就只报告，不硬闯。
 print_daily_command
+exec 9>&-  # 安装结束释放安装锁，菜单运行期间不占锁
 if [ -t 0 ]; then
   "$BIN_LINK"
 elif (exec </dev/tty) 2>/dev/null; then
