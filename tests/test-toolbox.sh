@@ -935,6 +935,14 @@ if tool_release_gate no-such-tool-xyz; then bad "未知工具门禁拒绝"; else
 if tool_release_gate xui; then ok "已开放工具不封禁"; else bad "已开放工具不封禁"; fi
 if grep -q 'masked' "$ROOT/core/toolbox.sh" && grep -q '9876 端口已被占用' "$ROOT/core/toolbox.sh"; then ok "ddns mask/9876出口"; else bad "ddns mask/9876出口"; fi
 
+
+# --- 4.0.0 深挖回归 ---
+if grep -q 'tool_unit_execstart_path' "$ROOT/core/toolbox.sh" && ! grep -q "ExecStart=\.\*/usr/local/bin" "$ROOT/core/toolbox.sh"; then ok "ExecStart用systemctl show精确解析"; else bad "ExecStart用systemctl show精确解析"; fi
+if grep -q '现有容器不继承新日志' "$ROOT/core/toolbox.sh" && grep -q '现在重启 Docker' "$ROOT/core/toolbox.sh"; then ok "daemon.json重启确认+容器说明"; else bad "daemon.json重启确认+容器说明"; fi
+if grep -q 'IP 端口' "$ROOT/core/toolbox.sh"; then ok "iperf空格分隔地址"; else bad "iperf空格分隔地址"; fi
+if grep -q 'vnstat 刚启用时历史为空' "$ROOT/core/toolbox.sh"; then ok "vnstat首次提示"; else bad "vnstat首次提示"; fi
+out=$(tool_acme_home 2>&1); case "$out" in *"必须以 root"*|*"/root/.acme.sh"*|*"acme"*) ok "acme root定版文案" ;; *) bad "acme root定版文案" ;; esac
+
 echo ""
 echo "test-toolbox：通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

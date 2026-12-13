@@ -49,7 +49,44 @@ fixture_get_all() {
 }
 
 # 安全运行只读命令，失败输出空
-ro() { LC_ALL=C "$@" 2>/dev/null || true; }
+ro() {
+  # 检测超时：外部命令挂住不能拖死整轮检测；超时按读不到（unknown）
+  local _t="${VPSDAZI_DETECT_TIMEOUT:-5}"
+  case "$_t" in ''|*[!0-9]*) _t=5 ;; esac
+  if command -v timeout >/dev/null 2>&1; then
+    LC_ALL=C timeout -k 2 "$_t" "$@" 2>/dev/null || true
+  else LC_ALL=C "$@" 2>/dev/null || true; fi
+}
+detect_os_release_value() { # file key：双/单/无引号，只剥成对引号不 source
+  local _v; _v=$(sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n1)
+  case "$_v" in \"*\") _v=${_v#\"}; _v=${_v%\"} ;; \'*\') _v=${_v#\'}; _v=${_v%\'} ;; esac
+  printf '%s' "$_v"
+}
+detect_is_container_virt() { # 容器 virt 统一清单，各处共用
+  case "${1:-}" in lxc|lxc-libvirt|docker|podman|openvz|systemd-nspawn|container|container-other|wsl) return 0 ;; *) return 1 ;; esac
+}
+detect_swap_reasonable_mb() { local _r=$(( ${1:-0} / 2 )); [ "$_r" -gt 1024 ] && _r=1024; [ "$_r" -lt 512 ] && _r=512; printf '%s' "$_r"; }
+detect_ufw_ipv6_cfg() { # file -> yes/no/unknown；最后赋值胜出，认引号/空格/注释
+  local _v
+  [ -f "$1" ] || { echo unknown; return 0; }
+  _v=$(sed -n 's/^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*//p' "$1" 2>/dev/null | tail -n1)
+  _v=$(printf '%s' "$_v" | sed 's/[[:space:]]*#.*$//;s/^[[:space:]]*//;s/[[:space:]]*$//')
+  case "$_v" in \"*\") _v=${_v#\"}; _v=${_v%\"} ;; \'*\') _v=${_v#\'}; _v=${_v%\'} ;; esac
+  case "$(printf '%s' "$_v" | tr '[:upper:]' '[:lower:]')" in yes) echo yes ;; no) echo no ;; *) echo unknown ;; esac
+}
+detect_has_global_ipv6() { # ULA/link-local/回环不算全球单播
+  ip -6 addr show scope global 2>/dev/null | awk '$1=="inet6"{split($2,a,"/"); print a[1]}' \
+    | grep -v -e '^::1$' -e '^fe[89ab]' -e '^f[cd]' | grep -q .
+}
+detect_timezone_fallback() { # timedatectl 无输出时读 localtime 链接/etc/timezone
+  local _p _v; _p=$(detect_sys_path /etc/localtime)
+  if [ -L "$_p" ]; then _v=$(readlink "$_p" 2>/dev/null | sed 's|.*/zoneinfo/||')
+    case "$_v" in ''|/*|*..*) ;; *) printf '%s' "$_v"; return 0 ;; esac; fi
+  _p=$(detect_sys_path /etc/timezone)
+  if [ -r "$_p" ]; then _v=$(head -n1 "$_p" 2>/dev/null | tr -d ' \r\t')
+    case "$_v" in ''|/*|*..*) ;; *) printf '%s' "$_v"; return 0 ;; esac; fi
+  return 1
+}
 # systemd 三分判定（canonical）：命令存在 / 已 boot（/run/systemd/system）
 # / 可用（boot 且 systemctl 能答）。各处不要再各写一套。
 detect_has_systemd_cmd() { command -v systemctl >/dev/null 2>&1; }
@@ -163,7 +200,7 @@ detect_collect() {
   D_JOURNAL_MB="unknown"; D_JOURNAL_LIMIT="unknown"; D_LOAD="unknown"
   D_NAT_STATE="unknown"; D_ROOT_FS="unknown"; D_FSTAB_SWAP="unknown"
   # 内部状态（非对外字段）：ss 原始输出、非系统服务证据、fixture 显式保护原因
-  _detect_ss_tcp=""; _detect_ss_ok="no"
+  _detect_ss_tcp=""; _detect_ss_ok="no"; _detect_ss_proc_ok="no"
   _detect_non_system_service="no"; _detect_protect_explicit="no"
 
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_FIXTURE_DIR:-}" ]; then
@@ -232,6 +269,7 @@ detect_from_fixture() {
   detect_fixture_assign D_HAS_DOCKER has_docker || true
   detect_fixture_assign D_HAS_NGINX has_nginx || true
   detect_fixture_assign D_TCPFIT tcpfit || true
+  detect_fixture_assign D_TCPFIT_MANAGED tcpfit_managed || true
   detect_fixture_assign D_DOCKER_PUBLISHED docker_published || true
   detect_fixture_assign D_LISTENERS listeners || true
   if v=$(fixture_get_all listener_detail); then D_LISTENER_DETAIL="$v"; fi
@@ -427,10 +465,10 @@ detect_basic() {
   p=$(detect_sys_path /etc/os-release)
   if [ -r "$p" ]; then
     # 只解析需要的字段，不 source 整个文件
-    D_OS_ID=$(ro sed -n 's/^ID=//p' "$p" | tr -d '"' | head -n1)
-    D_OS_ID_LIKE=$(ro sed -n 's/^ID_LIKE=//p' "$p" | tr -d '"' | head -n1)
-    D_OS_VERSION=$(ro sed -n 's/^VERSION_ID=//p' "$p" | tr -d '"' | head -n1)
-    D_OS_PRETTY=$(ro sed -n 's/^PRETTY_NAME=//p' "$p" | tr -d '"' | head -n1)
+    D_OS_ID=$(detect_os_release_value "$p" ID)
+    D_OS_ID_LIKE=$(detect_os_release_value "$p" ID_LIKE)
+    D_OS_VERSION=$(detect_os_release_value "$p" VERSION_ID)
+    D_OS_PRETTY=$(detect_os_release_value "$p" PRETTY_NAME)
     [ -n "$D_OS_ID" ] || D_OS_ID="unknown"
     [ -n "$D_OS_ID_LIKE" ] || D_OS_ID_LIKE="unknown"
     [ -n "$D_OS_VERSION" ] || D_OS_VERSION="unknown"
@@ -482,7 +520,7 @@ detect_basic() {
     [ -n "$v" ] && D_DNS="$v"
   fi
   if command -v timedatectl >/dev/null 2>&1; then
-    v=$(ro timedatectl show -p Timezone --value); [ -n "$v" ] && D_TIMEZONE="$v"
+    v=$(ro timedatectl show -p Timezone --value); [ -n "$v" ] || v=$(detect_timezone_fallback || true); [ -n "$v" ] && D_TIMEZONE="$v"
     # 同步判定两件齐：NTP 开关开着 且 已对准。只看 NTPSynchronized 会把
     # NTP 已关、残留旧同步标记误报已同步（AWS 实机证实）。
     local _ntp_on _ntp_sync
@@ -496,10 +534,7 @@ detect_basic() {
       D_TIMESYNC="unknown"
     fi
   else
-    p=$(detect_sys_path /etc/localtime)
-    if [ -L "$p" ]; then
-      v=$(ro readlink "$p" | sed 's|.*/zoneinfo/||'); [ -n "$v" ] && D_TIMEZONE="$v"
-    fi
+    v=$(detect_timezone_fallback || true); [ -n "$v" ] && D_TIMEZONE="$v"
   fi
   if command -v systemctl >/dev/null 2>&1; then
     local _fs_out _fs_rc
@@ -599,8 +634,9 @@ detect_listeners() {
     D_LISTENERS="unknown"; D_LISTENERS_TCP="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
     return 0
   fi
+  _detect_ss_proc_ok="yes"
   tcp_out=$(ss -tlnp 2>/dev/null); rc=$?
-  if [ "$rc" -ne 0 ]; then tcp_out=$(ss -tln 2>/dev/null); rc=$?; fi
+  if [ "$rc" -ne 0 ]; then tcp_out=$(ss -tln 2>/dev/null); rc=$?; _detect_ss_proc_ok="no"; fi
   if [ "$rc" -ne 0 ]; then
     D_LISTENERS="unknown"; D_LISTENERS_TCP="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
     return 0
@@ -609,7 +645,7 @@ detect_listeners() {
   udp_out=$(ss -ulnp 2>/dev/null); rc=$?
   _detect_udp_ok="yes"
   if [ "$rc" -ne 0 ]; then
-    udp_out=$(ss -uln 2>/dev/null); rc=$?
+    udp_out=$(ss -uln 2>/dev/null); rc=$?; _detect_ss_proc_ok="no"
     if [ "$rc" -ne 0 ]; then udp_out=""; _detect_udp_ok="no"; fi
   fi
   detect_parse_listeners "$tcp_out" tcp
@@ -646,7 +682,7 @@ detect_parse_listeners() {
     [ -n "$local_addr" ] || continue
     port="${local_addr##*:}"
     case "$port" in ''|*[!0-9]*) continue ;; esac
-    proc=$(printf '%s' "$line" | sed -n 's/.*(("\([^"]*\)".*/\1/p')
+    proc=$(printf '%s' "$line" | awk '{ i=index($0,"((\""); if(i){ s=substr($0,i+3); j=index(s,"\""); if(j) print substr(s,1,j-1) } }')
     [ -n "$proc" ] || proc="unknown"
     _detect_listener_ports="$_detect_listener_ports $port"
     # 非回环才进 D_LISTENERS：127.0.0.0/8、::1 纯本机监听不算对外业务
@@ -677,8 +713,15 @@ detect_unknown_listeners() {
     fi
   done
   if [ -n "$result" ]; then
-    D_UNKNOWN_LISTENERS=$(printf '%s' "$result" | detect_ports_normalize)
-    [ -n "$D_UNKNOWN_LISTENERS" ] || D_UNKNOWN_LISTENERS="none"
+    # 非 root 时 ss -p 看不到别人进程、退到无 -p 时全看不到：
+    # 认不出进程是证据不完整，标 unknown，不把端口清单当已确认的
+    # 未知业务（保护模式据此走 unknown 默认跳过，见 exec/rules）。
+    if [ "${D_IS_ROOT:-unknown}" != "yes" ] || [ "${_detect_ss_proc_ok:-no}" != "yes" ]; then
+      D_UNKNOWN_LISTENERS="unknown"
+    else
+      D_UNKNOWN_LISTENERS=$(printf '%s' "$result" | detect_ports_normalize)
+      [ -n "$D_UNKNOWN_LISTENERS" ] || D_UNKNOWN_LISTENERS="none"
+    fi
   else
     D_UNKNOWN_LISTENERS="none"
   fi
@@ -698,10 +741,11 @@ detect_ssh() {
       local v
       v=$(printf '%s\n' "$sshd_t" | awk '$1=="passwordauthentication"{print $2}')
       local _kbd
-      _kbd=$(printf '%s\n' "$sshd_t" | awk '$1=="kbdinteractiveauthentication"||$1=="challengeresponseauthentication"{print $2}' | tail -n1)
-      # 统一计算：两种都关才算关，任一开/未知不算关
-      if [ "$v" = "no" ] && [ "$_kbd" = "no" ]; then D_SSH_PASSWORD="no";
-      elif [ "$v" = "yes" ] || [ "$_kbd" = "yes" ]; then D_SSH_PASSWORD="yes";
+      # kbd/challenge 两别名任一 yes 即密码类登录开着（不取最后一行）；
+      # 全部出现的值都 no 且至少一个，才算关。
+      _kbd=$(printf '%s\n' "$sshd_t" | awk '$1=="kbdinteractiveauthentication"||$1=="challengeresponseauthentication"{print $2}')
+      if [ "$v" = "no" ] && [ -n "$_kbd" ] && ! printf '%s\n' "$_kbd" | grep -qvx 'no'; then D_SSH_PASSWORD="no";
+      elif [ "$v" = "yes" ] || printf '%s\n' "$_kbd" | grep -qx 'yes'; then D_SSH_PASSWORD="yes";
       elif [ -n "$v" ]; then D_SSH_PASSWORD="unknown"; fi
       v=$(printf '%s\n' "$sshd_t" | awk '$1=="pubkeyauthentication"{print $2}')
       [ -n "$v" ] && D_SSH_PUBKEY="$v"
@@ -713,21 +757,31 @@ detect_ssh() {
   # Match 块内出现认证指令 -> D_SSH_MATCH=yes 且密码/公钥标 unknown；
   # 有 Match 但无认证指令 -> match-noauth；读不到配置 -> unknown。
   D_SSH_MATCH="unknown"
-  local _ssh_conf _ssh_files="" _match_auth="no" _match_any="no" _readable="no"
+  local _ssh_conf _match_auth="no" _match_any="no" _readable="no" _include_unknown="no"
+  local -a _ssh_files=()
   for _ssh_conf in "$(detect_sys_path /etc/ssh/sshd_config)" "$(detect_sys_path /etc/ssh/sshd_config.d)"/*.conf; do
-    [ -f "$_ssh_conf" ] && _ssh_files="$_ssh_files $_ssh_conf"
+    [ -f "$_ssh_conf" ] && _ssh_files+=("$_ssh_conf")
   done
-  if [ -n "$_ssh_files" ]; then
+  # 主配置 Include 指向 sshd_config.d 之外时，那些文件没扫到，
+  # 不能报 no（假阴性会放行关密码），标 unknown。
+  if [ -f "$(detect_sys_path /etc/ssh/sshd_config)" ] && \
+     awk 'tolower($0) ~ /^[[:space:]]*include[[:space:]=]/ && tolower($0) !~ /sshd_config\.d\// { found=1 } END { exit !found }' \
+       "$(detect_sys_path /etc/ssh/sshd_config)" 2>/dev/null; then
+    _include_unknown="yes"
+  fi
+  if [ "${#_ssh_files[@]}" -gt 0 ]; then
     local _match_out
-    # shellcheck disable=SC2086
+    # 指令可用空白或 = 分隔（PasswordAuthentication=no 也算）；Match 内
+    # 认证相关指令取宽口径（PermitRootLogin/AllowUsers/AuthorizedKeysFile
+    # 等都会改变实际登录方式），宁可标 unknown 也不假报无 Match 影响。
     if _match_out=$(awk '
       FNR==1 { inmatch=0 }
       { low=tolower($0) }
-      low ~ /^[[:space:]]*match[[:space:]]+all([[:space:]]|$)/ { inmatch=0; next }
-      low ~ /^[[:space:]]*match[[:space:]]/ { inmatch=1; any=1; next }
-      inmatch && low ~ /^[[:space:]]*(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|authenticationmethods)[[:space:]]/ { auth=1 }
+      low ~ /^[[:space:]]*match[[:space:]=]+all([[:space:]]|$)/ { inmatch=0; next }
+      low ~ /^[[:space:]]*match[[:space:]=]/ { inmatch=1; any=1; next }
+      inmatch && low ~ /^[[:space:]]*(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|authenticationmethods|permitrootlogin|permitemptypasswords|allowusers|denyusers|allowgroups|denygroups|authorizedkeysfile|authorizedprincipalsfile|trustedusercakeys|hostbasedauthentication|gssapiauthentication|kerberosauthentication|pubkeyacceptedalgorithms|authorizedkeyscommand)[[:space:]=]/ { auth=1 }
       END { printf "%s %s", (any?"yes":"no"), (auth?"yes":"no") }
-    ' $_ssh_files 2>/dev/null); then
+    ' "${_ssh_files[@]}" 2>/dev/null); then
       _readable="yes"
       read -r _match_any _match_auth <<<"$_match_out"
     fi
@@ -736,6 +790,8 @@ detect_ssh() {
     if [ "$_match_auth" = "yes" ]; then
       D_SSH_MATCH="yes"
       D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
+    elif [ "$_include_unknown" = "yes" ]; then
+      D_SSH_MATCH="unknown"
     elif [ "$_match_any" = "yes" ]; then
       D_SSH_MATCH="match-noauth"
     else
@@ -760,7 +816,8 @@ detect_ssh() {
           listen_out=$(ro systemctl show -p Listen --value "$unit")
           if [ -n "$listen_out" ]; then
             local ports
-            ports=$(printf '%s\n' "$listen_out" | awk '{print $1}' \
+            # Listen 多端口可能同行空格分隔（[::]:22 (Stream) 0.0.0.0:2222 (Stream)），逐 token 取
+            ports=$(printf '%s\n' "$listen_out" | awk '{for(i=1;i<=NF;i++) if($i ~ /:[0-9]+$/) print $i}' \
               | sed 's/.*://' | detect_ports_normalize)
             [ -n "$ports" ] && ev_socket=$(printf '%s,%s' "$ev_socket" "$ports" | detect_ports_normalize)
           fi
@@ -1015,7 +1072,7 @@ detect_docker_published() {
   # Ports 形如 0.0.0.0:8080->80/tcp, :::8080->80/tcp, 80/tcp（未发布）
   list=$(printf '%s\n' "$out" | tr ',' '\n' \
     | sed -n 's/^[[:space:]]*\([^[:space:]]*\)->.*/\1/p' \
-    | sed 's/^:::/[::]:/' | sort -u | paste -sd, -)
+    | sed 's/^:::/[::]:/' | awk '{ if ($0 ~ /:[0-9]+-[0-9]+$/) print $0"（端口范围，整段对外）"; else print }' | sort -u | paste -sd, -)
   if [ -n "$list" ]; then D_DOCKER_PUBLISHED="$list"; else D_DOCKER_PUBLISHED="none"; fi
 }
 
@@ -1112,19 +1169,32 @@ detect_misc() {
     fi
   fi
 
-  # journald 当前限额：drop-in 后写覆盖先写，最后看主配置；没写是 unset
-  local journal_limit=""
-  for f in "$(detect_sys_path /etc/systemd/journald.conf.d)"/*.conf; do
-    [ -r "$f" ] || continue
-    v=$(ro sed -n 's/^[[:space:]]*SystemMaxUse[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$f" | tail -n1)
-    [ -n "$v" ] && journal_limit="$v"
-  done
-  if [ -z "$journal_limit" ]; then
-    p=$(detect_sys_path /etc/systemd/journald.conf)
-    if [ -r "$p" ]; then
-      journal_limit=$(ro sed -n 's/^[[:space:]]*SystemMaxUse[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$p" | tail -n1)
-    fi
+  # journald 限额：主配置先读，drop-in 按文件名序覆盖（同名 etc>run>usr/lib
+  # 遮蔽）；空赋值=重置默认 unset。只看 etc 会漏 run/usr/lib 的覆盖。
+  local journal_limit="" _jseen="" _jlist="" _jd _jf _jb
+  p=$(detect_sys_path /etc/systemd/journald.conf)
+  if [ -r "$p" ] && grep -Eq '^[[:space:]]*SystemMaxUse[[:space:]]*=' "$p" 2>/dev/null; then
+    journal_limit=$(ro sed -n 's/^[[:space:]]*SystemMaxUse[[:space:]]*=\([^#]*\).*/\1/p' "$p" | tail -n1 | tr -d ' \t'); _jseen=1
   fi
+  for _jd in /usr/lib/systemd/journald.conf.d /run/systemd/journald.conf.d /etc/systemd/journald.conf.d; do
+    for _jf in "$(detect_sys_path "$_jd")"/*.conf; do
+      [ -r "$_jf" ] || continue; _jb=$(basename "$_jf")
+      _jlist=$(printf '%s\n' "$_jlist" | awk -F'\t' -v b="$_jb" '$1!=b')
+      _jlist="${_jlist:+$_jlist
+}$_jb	$_jf"
+    done
+  done
+  if [ -n "$_jlist" ]; then
+    while IFS="$(printf '\t')" read -r _jb _jf; do
+      [ -n "$_jf" ] || continue
+      if grep -Eq '^[[:space:]]*SystemMaxUse[[:space:]]*=' "$_jf" 2>/dev/null; then
+        journal_limit=$(ro sed -n 's/^[[:space:]]*SystemMaxUse[[:space:]]*=\([^#]*\).*/\1/p' "$_jf" | tail -n1 | tr -d ' \t'); _jseen=1
+      fi
+    done <<EOF
+$(printf '%s\n' "$_jlist" | LC_ALL=C sort)
+EOF
+  fi
+  [ "$_jseen" = "1" ] && [ -z "$journal_limit" ] && journal_limit="unset"
   if [ -n "$journal_limit" ]; then
     D_JOURNAL_LIMIT="$journal_limit"
   elif command -v journalctl >/dev/null 2>&1 || [ -d "$(detect_sys_path /etc/systemd)" ]; then

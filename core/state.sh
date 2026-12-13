@@ -289,26 +289,29 @@ backup_file() {
   fi
   chmod 700 "$dir/backups" "$bdir" 2>/dev/null
   sha=$(_state_sha256 "$path")
-  # 哈希去重：同一路径同一内容已有备份则复用，不重复占盘
+  # 类型指纹：软链接/普通文件、链接目标、权限、属主都参与去重，
+  # 同内容不同类型（链接 vs 文件）绝不复用同一份备份。
+  local link_target="" _type="file" _meta=""
+  if [ -L "$path" ]; then _type="symlink"; link_target=$(readlink "$path" 2>/dev/null || echo unknown); fi
+  _meta="$_type|$(stat -c '%a:%u:%g' "$path" 2>/dev/null || echo unknown)|$link_target"
   if [ "$sha" != "none" ] && [ -f "$dir/backups/manifest.tsv" ]; then
     local _exist
-    _exist=$(awk -F'\t' -v p="$path" -v h="$sha" '$1==p && $3==h {d=$2} END{print d}' "$dir/backups/manifest.tsv")
-    if [ -n "$_exist" ] && [ -f "$_exist" ] && [ "$(_state_sha256 "$_exist")" = "$sha" ]; then
+    _exist=$(awk -F'\t' -v p="$path" -v h="$sha" -v m="$_meta" '$1==p && $3==h && $6==m {d=$2} END{print d}' "$dir/backups/manifest.tsv")
+    if [ -n "$_exist" ] && { [ -f "$_exist" ] || [ -L "$_exist" ]; } && [ "$(_state_sha256 "$_exist")" = "$sha" ] \
+       && { [ "$_type" != "symlink" ] || [ "$(readlink "$_exist" 2>/dev/null)" = "$link_target" ]; }; then
       _state_unlock; echo "$_exist"; return 0
     fi
   fi
-  # 软链接：解引用备份真实内容并在 manifest 记录链接目标
-  local link_target=""
-  [ -L "$path" ] && link_target=$(readlink "$path" 2>/dev/null || echo unknown)
-  if [ -L "$path" ] && [ ! -e "$path" ]; then
-    # 悬空软链接：记录链接目标本身，备份为同目标软链接，不假装有内容
+  if [ -L "$path" ]; then
+    # 软链接原样备份为同目标链接（含悬空），恢复时重建链接本身，
+    # 不解引用成普通文件丢掉链接语义。
     ln -s "$link_target" "$dest" 2>/dev/null || { _state_unlock; return 1; }
-    sha="none"
-  elif ! cp -aL "$path" "$dest" 2>/dev/null; then
+    [ ! -e "$path" ] && sha="none"
+  elif ! cp -a "$path" "$dest" 2>/dev/null; then
     _state_unlock
     return 1
   fi
-  manifest_line=$(printf '%s\t%s\t%s\t%s\t%s' "$path" "$dest" "$sha" "$(_state_now)" "${link_target:-}")
+  manifest_line=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$path" "$dest" "$sha" "$(_state_now)" "${link_target:-}" "$_meta")
   if ! printf '%s\n' "$manifest_line" >> "$bdir/manifest.tsv" \
      || ! printf '%s\n' "$manifest_line" >> "$dir/backups/manifest.tsv"; then
     echo "备份清单写入失败，备份未完整登记：$dest" >&2

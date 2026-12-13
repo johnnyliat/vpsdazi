@@ -2,7 +2,7 @@
 
 **VPS新开机一条龙优化，精选常用VPS脚本合集，精选VPS常用命令合集。**
 
-简洁好用的中文 VPS 新开机一条龙优化、精选常用脚本合集与常用命令合集。当前版本 3.0.6。Debian/Ubuntu 全版本可用（衍生发行版未实测、放行并标注）。实测：Debian 13 真机一条龙，Debian 12/13 与 Ubuntu 22.04/24.04 容器测试；其余版本未实测，太老版本包名差异会如实报错。
+简洁好用的中文 VPS 新开机一条龙优化、精选常用脚本合集与常用命令合集。当前版本 4.0.0。Debian/Ubuntu 全版本可用（衍生发行版未实测、放行并标注）。实测：Debian 13 真机一条龙，Debian 12/13 与 Ubuntu 22.04/24.04 容器测试；其余版本未实测，太老版本包名差异会如实报错。
 
 基础已经打好：一条龙、脚本合集、命令合集、安全保护与实机测试都在。欢迎 Fork 本仓库，根据自己的需求改，或让 AI 帮你改成更符合自己使用习惯的版本。
 
@@ -86,7 +86,7 @@ vpsdazi
 | 17 | 域名与 TLS 证书 | 域名与证书检查、ddns-go |
 | 18 | 备份与数据迁移 | 本机配置备份、restic、rclone、rsync |
 
-常用精选里的工具在分类里也会重复出现，两处都能选。选数字直接运行，依赖自动补齐，跑完停住看结果，按回车返回。任务向导在脚本合集页 [19]（也可 `vpsdazi wizard new|network|xui`）；候选库/高风险说明、搜索、收藏、最近使用只走命令行（`vpsdazi toolbox 20|21`、`toolbox search <词>`、`toolbox fav`、`toolbox recent`），不进交互菜单。
+常用精选里的工具在分类里也会重复出现，两处都能选。选数字直接运行，依赖自动补齐，跑完停住看结果，按回车返回。任务向导不在交互菜单里，只走命令行 `vpsdazi wizard new|network|xui`；候选库/高风险说明、搜索、收藏、最近使用同样只走命令行（`vpsdazi toolbox 20|21`、`toolbox search <词>`、`toolbox fav`、`toolbox recent`），不进交互菜单。
 
 ### 3 · 精选VPS常用命令合集
 
@@ -115,7 +115,7 @@ vpsdazi run ipquality   # 直接运行某个工具
 vpsdazi doctor          # 程序自检
 vpsdazi history         # 查看/恢复备份
 vpsdazi diagnose slow   # 按症状排查（slow|disk|panel|line|ssh|ipv6|reboot|oom）
-vpsdazi wizard new      # 任务向导（new|network|xui，逐步确认）
+vpsdazi wizard new      # 任务向导（仅命令行，不进交互菜单；new|network|xui，逐步确认）
 vpsdazi uninstall       # 卸载 VPS 搭子（只删搭子本身，已优化安装的其他东西保留）
 vpsdazi --version       # 查看版本
 ```

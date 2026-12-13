@@ -415,6 +415,18 @@ assert_eq "--help 退出码 0" "0" "$RC"
 assert_contains "--help 说明 --local" "$OUT" "--local"
 assert_contains "--help 说明 --no-run" "$OUT" "--no-run"
 
+
+# 安装锁并发：持锁时第二安装器应被拒（flock 全程）
+LOCK_TMP=$(mktemp -d)
+mkdir -p "$LOCK_TMP/lib/vpsdazi"
+( exec 9>"$LOCK_TMP/lib/vpsdazi/.install.lock"; flock -n 9; sleep 3 ) &
+LOCK_PID=$!
+sleep 1
+OUT=$(VPSDAZI_TEST_MODE=1 VPSDAZI_INSTALL_PREFIX="$LOCK_TMP" bash "$REPO_DIR/install.sh" --local --no-run 2>&1); RC=$?
+if [ "$RC" -ne 0 ]; then assert_contains "安装锁并发拒绝" "$OUT" "另一安装正在进行"; else bad "安装锁并发拒绝"; fi
+wait "$LOCK_PID" 2>/dev/null || true
+rm -rf "$LOCK_TMP"
+
 echo "----------------------------------------"
 echo "test-install：通过 $PASS，失败 $FAIL"
 if [ "$FAIL" -eq 0 ]; then

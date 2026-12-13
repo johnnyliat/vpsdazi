@@ -32,11 +32,23 @@ ui_locale_ok() {
   [ "$_UI_LOCALE_OK" = "yes" ]
 }
 ui_wrap_text() {
-  # locale 无 C.UTF-8 时不劈中文：退回不折行整行输出
-  if ! ui_locale_ok; then printf '%s%s\n' "$(printf '%*s' "${2:-0}" '')" "$1"; return 0; fi
+  local text="${1:-}" indent="${2:-0}"
+  case "$indent" in ''|*[!0-9]*) indent=0 ;; esac
+  # locale 无 C.UTF-8 时不劈中文：退回不折行整行输出，但与有 locale
+  # 路径一致展开字面 \n（调用方用 \n 分段）和真换行，每段带缩进，
+  # 不能把 \n 原样打到屏幕上。
+  if ! ui_locale_ok; then
+    local _pad="" _seg
+    printf -v _pad '%*s' "$indent" ''
+    text=${text//\\n/$'\n'}
+    printf '%s\n' "$text" | while IFS= read -r _seg; do
+      printf '%s%s\n' "$_pad" "$_seg"
+    done
+    return 0
+  fi
   local LC_ALL=C.UTF-8
-  local text="$1" indent="${2:-0}" w line="" lw=0 i ch cw cp pad=""
-  local break_at=-1 break_lw=0 j
+  local w line="" lw=0 i ch cw cp pad=""
+  local break_at=-1 break_lw=0 j punct_at=-1 punct_lw=0
   w=$(ui_width)
   [ "$indent" -ge "$w" ] && indent=0
   printf -v pad '%*s' "$indent" ''
@@ -44,12 +56,18 @@ ui_wrap_text() {
     ch=${text:i:1}
     if [[ "$ch" == $'\n' ]] || { [ "$ch" = $'\\' ] && [ "${text:i+1:1}" = 'n' ]; }; then
       [ "$ch" = $'\\' ] && i=$((i+1))
-      printf '%s%s\n' "$pad" "$line"; line=""; lw=0; break_at=-1; continue
+      printf '%s%s\n' "$pad" "$line"; line=""; lw=0; break_at=-1; punct_at=-1; continue
     fi
     printf -v cp '%d' "'$ch"
     if ((cp<32 || cp==127)); then continue; fi
     if ((cp<128 || (cp>=9472 && cp<=9599))); then cw=1; else cw=2; fi
+    case "$ch" in '）'|'」'|'】'|'，'|'。'|'；'|'、') : ;; *)
     if ((indent+lw+cw>w)) && [ -n "$line" ]; then
+      # 语义换行：优先在最近标点处断（距行尾 16 列内），避免孤字/断词；
+      # 闭合标点不孤行到下一行开头。
+      case "$ch" in '）'|'」'|'】'|'，'|'。'|'；'|'：'|'、') : ;; *)
+        if ((punct_at>0 && lw-punct_lw<=16)); then break_at=$punct_at; fi ;;
+      esac
       if ((break_at>0)); then
         # 在最近的断点（空格或中文后）折行，不切断英文单词
         printf '%s%s\n' "$pad" "${line:0:break_at}"
@@ -59,16 +77,18 @@ ui_wrap_text() {
           printf -v cp '%d' "'${line:j:1}"
           if ((cp<128 || (cp>=9472 && cp<=9599))); then lw=$((lw+1)); else lw=$((lw+2)); fi
         done
-        break_at=-1
+        break_at=-1; punct_at=-1
         if ((indent+lw+cw>w)); then printf '%s%s\n' "$pad" "$line"; line=""; lw=0; fi
       else
         printf '%s%s\n' "$pad" "$line"; line=""; lw=0
       fi
       [ "$ch" = ' ' ] && continue
-    fi
+    fi ;;
+    esac
     line+=$ch; lw=$((lw+cw))
     # 断点：空格之后、或中文字符之后（英文单词内部不设断点）
     if [ "$ch" = ' ' ] || ((cw==2)); then break_at=${#line}; break_lw=$lw; fi
+    case "$ch" in '，'|'。'|'；'|'、'|'：'|'）') punct_at=${#line}; punct_lw=$lw ;; esac
     : "$break_lw"
   done
   printf '%s%s\n' "$pad" "$line"
@@ -83,12 +103,13 @@ ui_text_width() {
   done
   printf '%s\n' "$total"
 }
-ui_rule() {
-  local w line
-  w=$(ui_width)
+ui_rule() { # [宽度] [缩进]；默认全宽，首页与 Logo/副标题等宽对齐时传 64 2
+  local w line pad=""
+  w="${1:-$(ui_width)}"
+  [ -n "${2:-}" ] && printf -v pad '%*s' "$2" ''
   printf -v line '%*s' "$w" ''
   line=${line// /─}
-  if ui_color_ok; then printf '\033[38;2;0;120;160m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
+  if ui_color_ok; then printf '%s\033[38;2;56;120;140m%s\033[0m\n' "$pad" "$line"; else printf '%s%s\n' "$pad" "$line"; fi
 }
 ui_title() {
   echo ""
@@ -109,32 +130,33 @@ ui_clear() { # 仅交互终端清屏；非交互/哑终端不清，失败不报�
   if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then clear 2>/dev/null || true; fi
 }
 # VPSDAZI 斜体线条字 Logo（原创字形）：七字母等高 5 行、每字母 8 列，
-# 逐行左移形成斜体感；渐变青蓝->紫->粉->橙->黄，按字母分 7 段。
+# 逐行左移形成斜体感；渐变柔和蓝->紫->粉->橙->黄（3.0.4 体系精修：
+# 各段饱和/明度统一、暖色明度略降抵感知亮度），按字母分 7 段。
 # 完整版宽约 60 列，>=60 列终端显示；更窄降级纯文本，不溢出。
 ui_logo_paint() { # $1=文本 $2=段号0-6
   if ! ui_color_ok; then printf '%s' "$1"; return 0; fi
   case "${COLORTERM:-}" in
     truecolor|24bit)
       case "$2" in
-        0) printf '\033[1;38;2;0;229;255m%s\033[0m' "$1" ;;
-        1) printf '\033[1;38;2;80;120;255m%s\033[0m' "$1" ;;
-        2) printf '\033[1;38;2;170;0;255m%s\033[0m' "$1" ;;
-        3) printf '\033[1;38;2;255;0;200m%s\033[0m' "$1" ;;
-        4) printf '\033[1;38;2;255;70;120m%s\033[0m' "$1" ;;
-        5) printf '\033[1;38;2;255;140;0m%s\033[0m' "$1" ;;
-        *) printf '\033[1;38;2;255;230;0m%s\033[0m' "$1" ;;
+        0) printf '\033[1;38;2;104;166;238m%s\033[0m' "$1" ;;
+        1) printf '\033[1;38;2;119;139;238m%s\033[0m' "$1" ;;
+        2) printf '\033[1;38;2;164;123;234m%s\033[0m' "$1" ;;
+        3) printf '\033[1;38;2;237;110;184m%s\033[0m' "$1" ;;
+        4) printf '\033[1;38;2;239;130;97m%s\033[0m' "$1" ;;
+        5) printf '\033[1;38;2;243;169;73m%s\033[0m' "$1" ;;
+        *) printf '\033[1;38;2;245;199;61m%s\033[0m' "$1" ;;
       esac ;;
     *)
       case "${TERM:-}" in
         *256color*)
           case "$2" in
-            0) printf '\033[1;38;5;51m%s\033[0m' "$1" ;;
-            1) printf '\033[1;38;5;69m%s\033[0m' "$1" ;;
-            2) printf '\033[1;38;5;129m%s\033[0m' "$1" ;;
-            3) printf '\033[1;38;5;201m%s\033[0m' "$1" ;;
-            4) printf '\033[1;38;5;208m%s\033[0m' "$1" ;;
-            5) printf '\033[1;38;5;208m%s\033[0m' "$1" ;;
-            *) printf '\033[1;38;5;226m%s\033[0m' "$1" ;;
+            0) printf '\033[1;38;5;75m%s\033[0m' "$1" ;;
+            1) printf '\033[1;38;5;105m%s\033[0m' "$1" ;;
+            2) printf '\033[1;38;5;141m%s\033[0m' "$1" ;;
+            3) printf '\033[1;38;5;211m%s\033[0m' "$1" ;;
+            4) printf '\033[1;38;5;209m%s\033[0m' "$1" ;;
+            5) printf '\033[1;38;5;215m%s\033[0m' "$1" ;;
+            *) printf '\033[1;38;5;221m%s\033[0m' "$1" ;;
           esac ;;
         *)
           case "$2" in
@@ -156,7 +178,7 @@ ui_logo_line() { # 七段（每字母一段）渐变拼一行，$1=左缩进
   ui_logo_paint "$4" 3; ui_logo_paint "$5" 4; ui_logo_paint "$6" 5
   ui_logo_paint "$7" 6; printf '\n'
 }
-# 副标题逐字渐变：青蓝->紫->粉->橙->黄，按显示宽度插值；
+# 副标题逐字渐变：柔和蓝->紫->粉->橙->黄（与 Logo 同色标），按显示宽度插值；
 # 256 色终端按位置分段近似，无颜色原样输出。ANSI 不计宽度。
 ui_gradient_line() { # $1=文本 $2=左缩进空格数
   local text="$1" indent="${2:-0}" pad=""
@@ -170,56 +192,67 @@ ui_gradient_line() { # $1=文本 $2=左缩进空格数
         *) printf '%s%s\n' "$pad" "$text"; return 0 ;;
       esac ;;
   esac
-  local LC_ALL=C.UTF-8
-  local total i ch cp cw pos=0 r g b seg
-  total=$(ui_text_width "$text")
-  [ "$total" -gt 0 ] || total=1
+  # 单个 awk 算完整行（旧版逐字起一个 awk，副标题一行几十个进程）。
+  # LC_ALL=C 让 mawk/gawk 都按字节切，awk 内手动按 UTF-8 首字节
+  # 分字：ASCII 宽 1、其余宽 2，与旧版逐字插值公式完全一致；
+  # 文本走环境变量传入，不怕空格/引号/前导横线。awk 只跑 BEGIN，
+  # 不读 stdin，不会吃掉菜单输入。
+  local mode=256
+  case "${COLORTERM:-}" in truecolor|24bit) mode=truecolor ;; esac
   printf '%s' "$pad"
-  for ((i=0;i<${#text};i++)); do
-    ch=${text:i:1}
-    printf -v cp '%d' "'$ch"
-    if ((cp<128)); then cw=1; else cw=2; fi
+  UI_GRADIENT_TEXT="$text" LC_ALL=C awk -v mode="$mode" 'BEGIN{
+    text = ENVIRON["UI_GRADIENT_TEXT"]
+    for (i = 0; i < 256; i++) byteval[sprintf("%c", i)] = i
+    n = length(text); pos = 1; count = 0; total = 0
+    while (pos <= n) {
+      b = byteval[substr(text, pos, 1)]
+      if (b < 128) { len = 1; cw = 1 }
+      else if (b >= 240) { len = 4; cw = 2 }
+      else if (b >= 224) { len = 3; cw = 2 }
+      else if (b >= 192) { len = 2; cw = 2 }
+      else { len = 1; cw = 2 }
+      if (pos + len - 1 > n) len = n - pos + 1
+      count++
+      chars[count] = substr(text, pos, len)
+      widths[count] = cw; starts[count] = total
+      total += cw; pos += len
+    }
+    if (total <= 0) total = 1
     # 五个色标等距插值（位置取字符中心）
-    read -r r g b seg <<EOF
-$(awk -v p="$pos" -v w="$cw" -v t="$total" 'BEGIN{
-  x=(p+w/2)/t; if(x>1)x=1
-  split("0 229 255|170 0 255|255 0 200|255 70 120|255 230 0",st,"|")
-  seg=int(x*4); if(seg>3)seg=3; f=x*4-seg
-  split(st[seg+1],a," "); split(st[seg+2],b," ")
-  printf "%d %d %d %d", a[1]+(b[1]-a[1])*f, a[2]+(b[2]-a[2])*f, a[3]+(b[3]-a[3])*f, seg
-}')
-EOF
-    case "${COLORTERM:-}" in
-      truecolor|24bit) printf '\033[1;38;2;%s;%s;%sm%s' "$r" "$g" "$b" "$ch" ;;
-      *)
-        case "$seg" in
-          0) printf '\033[1;38;5;51m%s' "$ch" ;;
-          1) printf '\033[1;38;5;129m%s' "$ch" ;;
-          2) printf '\033[1;38;5;201m%s' "$ch" ;;
-          *) printf '\033[1;38;5;208m%s' "$ch" ;;
-        esac ;;
-    esac
-    pos=$((pos+cw))
-  done
-  printf '\033[0m\n'
+    split("104 166 238|164 123 234|237 110 184|241 148 85|245 199 61", st, "|")
+    for (k = 1; k <= count; k++) {
+      x = (starts[k] + widths[k] / 2) / total; if (x > 1) x = 1
+      seg = int(x * 4); if (seg > 3) seg = 3; f = x * 4 - seg
+      if (mode == "truecolor") {
+        split(st[seg + 1], a, " "); split(st[seg + 2], c, " ")
+        printf "\033[1;38;2;%d;%d;%dm%s", \
+          a[1] + (c[1] - a[1]) * f, a[2] + (c[2] - a[2]) * f, \
+          a[3] + (c[3] - a[3]) * f, chars[k]
+      } else {
+        code = (seg == 0) ? 75 : (seg == 1) ? 175 : (seg == 2) ? 209 : 221
+        printf "\033[1;38;5;%dm%s", code, chars[k]
+      }
+    }
+    printf "\033[0m\n"
+  }'
 }
 ui_logo() {
   local w subtitle
   w=$(ui_width)
-  subtitle="VPS  搭子  ·  陪您从新机开箱到日常使用让VPS使用更省心  ·  v$(ui_version)"
+  subtitle="VPS  搭子  ·  陪您从新机开箱到日常使用，让VPS使用更省心 · v$(ui_version)"
   if [ "$w" -ge 67 ]; then
-    # slant 字形：每字母 10 列（I 为 5 列），共 65 列，与副标题等宽；
-    # 段间空格均匀，逐列核对过宽度。
+    # 截图字形结构（描边斜体）：每字母 9-10 列（I 为 6 列），共 64 列，
+    # 与副标题等宽；V/Z/I 斜向逐行左移对齐。线条保持加粗（ui_logo_paint 的 1;）。
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' ' __     __' '  ____    ' '  _____   ' '  ____    ' '    _     ' '  _____   ' ' ___ '
+    ui_logo_line '  ' '--      --' '    ----  ' '    ----- ' '    ----  ' '    ---  ' '   ----- ' '   ---'
     # shellcheck disable=SC1003
-    ui_logo_line '  ' ' \ \   / /' ' |  _ \   ' ' / ____|  ' ' |  _ \   ' '   / \    ' ' |__  /   ' '|_ _|'
+    ui_logo_line '  ' '\ \    / /' '   / __\  ' '   / ___/ ' '   / __\  ' '   /   | ' '  /__  / ' '  /_/ '
     # shellcheck disable=SC1003
-    ui_logo_line '  ' '  \ \ / / ' ' | |_) |  ' '| (___    ' ' | | | |  ' '  / _ \   ' '   / /    ' ' | | '
+    ui_logo_line '  ' ' \ \  / / ' '  / /_/   ' '  \__\  \ ' '  / / / / ' '  / /| | ' '    / /  ' ' / /  '
     # shellcheck disable=SC1003
-    ui_logo_line '  ' '   \ V /  ' ' |  __/   ' ' \___ \   ' ' | |_| |  ' ' / ___ \  ' '  / /_    ' ' | | '
-    ui_logo_line '  ' '    \_/   ' ' |_|      ' ' _____) | ' ' |____/   ' '/_/   \_\ ' ' /____|   ' '|___|'
-    ui_gradient_line "$subtitle" 3
+    ui_logo_line '  ' '  \ \/ /  ' ' / ____/  ' '   ___/ / ' ' / /_/ /  ' ' / ___|  ' '  / / __ ' '/ /   '
+    ui_logo_line '  ' '   \_/    ' '/_/       ' ' /____/   ' '/_____/   ' '/_/  |_| ' ' /____/  ' '___/  '
+    ui_gradient_line "$subtitle" 2
   else
     ui_paint '1;36' 'VPSDAZI' 2
     local _line
@@ -227,15 +260,15 @@ ui_logo() {
       ui_gradient_line "${_line#  }" 2
     done < <(ui_wrap_text "$subtitle" 2)
   fi
-  ui_rule
+  if [ "$w" -ge 67 ]; then ui_rule 64 2; else ui_rule; fi
 }
 # Render wrapped text with colour applied after wrapping; ANSI never counts as width.
 ui_paint() {
   local style="$1" value="$2" indent="${3:-0}" line
-  # 赛博朋克：标题霓虹青、简介灰蓝（truecolor/256 近似，16 色保留原码）
+  # 3.0.4 柔和统一：标题柔和青（与首页信息标签同色）、简介灰蓝（truecolor/256 近似，16 色保留原码）
   case "$style" in
-    '1;36') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;0;229;255' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;51' ;; esac ;; esac ;;
-    '1;33') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;255;230;0' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;226' ;; esac ;; esac ;;
+    '1;36') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;64;205;200' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;80' ;; esac ;; esac ;;
+    '1;33') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;245;199;61' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;221' ;; esac ;; esac ;;
     '2') case "${COLORTERM:-}" in truecolor|24bit) style='38;2;150;170;200' ;; *) case "${TERM:-}" in *256color*) style='38;5;245' ;; esac ;; esac ;;
   esac
   while IFS= read -r line; do
@@ -267,13 +300,13 @@ ui_tool_item() {
   done < <(ui_wrap_text "[$n] $name — $desc" 2)
 }
 ui_notice() { # 黄提醒
-  if ui_color_ok; then printf '\033[1;38;2;255;230;0m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
+  if ui_color_ok; then printf '\033[1;38;2;245;199;61m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
 }
 ui_error() { # 红错误（stderr）
-  if ui_color_ok; then printf '\033[1;38;2;255;60;80m错误：%s\033[0m\n' "$1" >&2; else printf '错误：%s\n' "$1" >&2; fi
+  if ui_color_ok; then printf '\033[1;38;2;238;99;108m错误：%s\033[0m\n' "$1" >&2; else printf '错误：%s\n' "$1" >&2; fi
 }
 ui_success() { # 绿成功
-  if ui_color_ok; then printf '\033[1;38;2;0;255;140m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
+  if ui_color_ok; then printf '\033[1;38;2;84;212;148m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
 }
 ui_dim() { # 灰说明
   if ui_color_ok; then printf '\033[38;2;150;170;200m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
@@ -289,7 +322,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-3.0.6}"
+  echo "${VPSDAZI_VERSION:-4.0.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -308,6 +341,32 @@ ui_zh_on_off() {
     yes) echo "开" ;;
     no) echo "关" ;;
     *) echo "无法确认" ;;
+  esac
+}
+
+# detect 的英文状态值转白话（status/ports/report 共用，避免满屏
+# unknown/none/active）；数字、端口、服务名等真实值原样输出。
+ui_zh_value() {
+  case "${1:-unknown}" in
+    unknown|"") echo "无法确认" ;;
+    none) echo "无" ;;
+    unset) echo "未设置" ;;
+    absent) echo "未安装" ;;
+    active) echo "运行中" ;;
+    inactive) echo "未运行" ;;
+    deny) echo "拒绝" ;;
+    allow) echo "放行" ;;
+    mixed) echo "混合" ;;
+    file) echo "文件" ;;
+    partition) echo "分区" ;;
+    none-detected) echo "未检测到" ;;
+    ufw-active) echo "UFW 已启用" ;;
+    ufw-inactive) echo "UFW 未启用" ;;
+    ufw-unknown) echo "UFW 状态无法确认" ;;
+    unknown-evidence) echo "证据不完整" ;;
+    confirmed) echo "已确认" ;;
+    partial) echo "部分确认" ;;
+    *) echo "$1" ;;
   esac
 }
 
@@ -427,7 +486,7 @@ ui_home_info_row() { # $1=标签 $2=值
     if [ "$first" = 1 ]; then
       if [ -z "$label" ] && ui_color_ok; then printf '           \033[1;38;2;240;248;255m%s\033[0m\n' "${line#           }"
       elif [ -z "$label" ]; then printf '           %s\n' "${line#           }"
-      elif ui_color_ok; then printf '  \033[1;38;2;0;229;255m%-8s\033[0m\033[38;2;150;170;200m:\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$label" "${line#           }"
+      elif ui_color_ok; then printf '  \033[1;38;2;64;205;200m%-8s\033[0m\033[38;2;150;170;200m:\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$label" "${line#           }"
       else printf '  %-8s: %s\n' "$label" "${line#           }"; fi
       first=0
     elif ui_color_ok; then
@@ -501,7 +560,7 @@ ui_home() {
       *) ufw_state="无法确认" ;;
     esac
   else
-    v=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | head -n1 | tr -d '"')
+    v=$(detect_os_release_value /etc/os-release PRETTY_NAME 2>/dev/null)
     [ -n "$v" ] && os_pretty="$v"
     v=$(uname -m 2>/dev/null); [ -n "$v" ] && arch="$v"
     v=$(uname -r 2>/dev/null); [ -n "$v" ] && kernel="$v"
@@ -576,7 +635,8 @@ ui_home() {
   if [ "$(ui_width)" -lt 50 ]; then
     ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR: $accel_text"
     ui_home_info_row "" "CPU: $cpu_text"
-    ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk: $disk_text"
+    ui_home_info_row "Memory" "$mem_text"
+    ui_home_info_row "" "Disk: $disk_text"
     ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $pw_text"
     ui_home_info_row "" "UFW: $ufw_state"
   else
@@ -591,7 +651,7 @@ ui_home() {
     ui_home_info_row "TG" "t.me/JohnnyMsgBot"
     ui_home_info_row "GitHub" "johnnyliat/vpsdazi"
   fi
-  ui_rule
+  if [ "$(ui_width)" -ge 67 ]; then ui_rule 64 2; else ui_rule; fi
   echo ""
   ui_home_menu_items
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
@@ -639,11 +699,11 @@ ui_home_detail() {
   echo "    普通项仍须整体确认；已有软件包升级先预览、单独危险确认；SSH/防火墙危险项"
   echo "    逐个确认；Docker 已发布端口、未知监听或 SSH 入口未确认时，"
   echo "    防火墙不自动接管（只预览，先逐个确认业务端口）。"
-  echo "  PATH 设置（普通用户装到 ~/.local 且敲 vpsdazi 找不到时）"
-  echo "    先备份：cp ~/.bashrc ~/.bashrc.bak-vpsdazi（zsh 改 ~/.zshrc，fish 用 fish_add_path ~/.local/bin）"
-  echo "    把 export PATH=\"$HOME/.local/bin:\$PATH\" 加到 ~/.bashrc 末尾，新开终端敲 command -v vpsdazi 验证。"
-  echo "    搭子不替你改 shell 配置；不想改就一直敲完整路径 ~/.local/bin/vpsdazi，功能一样。"
-  echo "    需要管理员权限：用 root 重跑一行安装装到 /usr/local 后先 sudo -i 切管理员，再运行 vpsdazi；不要 sudo 家目录里的脚本。"
+  echo "  找不到 vpsdazi 命令时"
+  echo "    搭子必须 root 运行，安装版命令在 /usr/local/bin/vpsdazi。"
+  echo "    先 sudo -i 切管理员，再敲 command -v vpsdazi 验证；"
+  echo "    还是找不到说明没装好或被删了，重跑一行安装命令重新安装即可。"
+  echo "    不要把搭子装到普通用户家目录再 sudo 运行家目录里的脚本。"
   echo ""
   echo "原则：自动做该做的，不折腾已经好的；危险操作有保护，操作结束有解释。"
 }
@@ -651,25 +711,25 @@ ui_status() {
   detect_collect
   ui_title "本机状态（本命令只查看，不修改系统）"
   echo "版本：vpsdazi $(ui_version)"
-  echo "系统：${D_OS_PRETTY:-未知}（${D_OS_ID:-unknown} ${D_OS_VERSION:-unknown}，${D_ARCH:-unknown}，内核 ${D_KERNEL:-unknown}）"
-  echo "虚拟化：${D_VIRT:-unknown}（决定能不能改内核相关参数；容器里很多参数改不了）"
-  echo "CPU：${D_CPU:-unknown} 核，负载 ${D_LOAD:-unknown}"
-  echo "内存：${D_MEM_MB:-unknown} MB，可用 ${D_MEM_AVAIL_MB:-unknown} MB，Swap ${D_SWAP_MB:-unknown} MB（类型 ${D_SWAP_DETAIL:-unknown}），ZRAM $(ui_zh_yes_no "${D_ZRAM:-unknown}")，OOM 记录 ${D_OOM_COUNT:-unknown}"
-  echo "磁盘：${D_DISK_TOTAL:-unknown}，已用率 ${D_DISK_USED_PCT:-unknown}（%），可用约 ${D_DISK_FREE_GB:-unknown} GB，inode 已用率 ${D_INODE_USED_PCT:-unknown}（%）"
-  echo "基础包：缺失 ${D_PKG_MISSING:-unknown}（none 表示不缺，unknown 表示无法确认）"
-  echo "SSH：监听端口 ${D_SSH_PORTS:-unknown}，端口证据 $(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")，当前会话端口 ${D_SSH_SESSION_PORT:-unknown}，socket 激活 $(ui_zh_yes_no "${D_SSH_SOCKET:-unknown}")"
-  echo "SSH 认证：密码登录 $(ui_zh_on_off "${D_SSH_PASSWORD:-unknown}")，公钥登录 $(ui_zh_on_off "${D_SSH_PUBKEY:-unknown}")，Fail2ban ${D_FAIL2BAN:-unknown}"
-  echo "防火墙：${D_FW:-unknown}，规则 ${D_FW_RULES:-unknown} 条，入站默认 ${D_FW_DEFAULT_IN:-unknown}（deny 拒绝 / allow 放行）"
-  echo "Docker 发布端口：${D_DOCKER_PUBLISHED:-unknown}（none 表示无发布，unknown 表示无法确认）"
+  echo "系统：${D_OS_PRETTY:-未知}（$(ui_zh_value "${D_OS_ID:-unknown}") $(ui_zh_value "${D_OS_VERSION:-unknown}")，$(ui_zh_value "${D_ARCH:-unknown}")，内核 $(ui_zh_value "${D_KERNEL:-unknown}")）"
+  echo "虚拟化：$(ui_zh_value "${D_VIRT:-unknown}")（决定能不能改内核相关参数；容器里很多参数改不了）"
+  echo "CPU：$(ui_zh_value "${D_CPU:-unknown}") 核，负载 $(ui_zh_value "${D_LOAD:-unknown}")"
+  echo "内存：$(ui_zh_value "${D_MEM_MB:-unknown}") MB，可用 $(ui_zh_value "${D_MEM_AVAIL_MB:-unknown}") MB，Swap $(ui_zh_value "${D_SWAP_MB:-unknown}") MB（类型 $(ui_zh_value "${D_SWAP_DETAIL:-unknown}")），ZRAM $(ui_zh_yes_no "${D_ZRAM:-unknown}")，OOM 记录 $(ui_zh_value "${D_OOM_COUNT:-unknown}")"
+  echo "磁盘：$(ui_zh_value "${D_DISK_TOTAL:-unknown}")，已用率 $(ui_zh_value "${D_DISK_USED_PCT:-unknown}")（%），可用约 $(ui_zh_value "${D_DISK_FREE_GB:-unknown}") GB，inode 已用率 $(ui_zh_value "${D_INODE_USED_PCT:-unknown}")（%）"
+  echo "基础包：缺失 $(ui_zh_value "${D_PKG_MISSING:-unknown}")"
+  echo "SSH：监听端口 $(ui_zh_value "${D_SSH_PORTS:-unknown}")，端口证据 $(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")，当前会话端口 $(ui_zh_value "${D_SSH_SESSION_PORT:-unknown}")，套接字激活 $(ui_zh_yes_no "${D_SSH_SOCKET:-unknown}")"
+  echo "SSH 认证：密码登录 $(ui_zh_on_off "${D_SSH_PASSWORD:-unknown}")，公钥登录 $(ui_zh_on_off "${D_SSH_PUBKEY:-unknown}")，Fail2ban $(ui_zh_value "${D_FAIL2BAN:-unknown}")"
+  echo "防火墙：$(ui_zh_value "${D_FW:-unknown}")，规则 $(ui_zh_value "${D_FW_RULES:-unknown}") 条，入站默认 $(ui_zh_value "${D_FW_DEFAULT_IN:-unknown}")"
+  echo "Docker 发布端口：$(ui_zh_value "${D_DOCKER_PUBLISHED:-unknown}")"
   echo "IPv6：全局地址 $(ui_zh_yes_no "${D_IPV6_GLOBAL:-unknown}")，默认路由 $(ui_zh_yes_no "${D_IPV6_ROUTE:-unknown}")（有地址不等于能出网，两项分开看）"
-  echo "网络：拥塞控制 ${D_BBR:-unknown}（BBR 是让拥塞时更稳的算法，内核支持 $(ui_zh_yes_no "${D_BBR_AVAILABLE:-unknown}")），队列 ${D_QDISC:-unknown}，DNS ${D_DNS:-unknown}"
-  echo "时间：时区 ${D_TIMEZONE:-unknown}，同步 $(ui_zh_yes_no "${D_TIMESYNC:-unknown}")，同步服务 ${D_TIMESYNC_SERVICE:-unknown}"
-  echo "日志：journal 约 ${D_JOURNAL_MB:-unknown} MB，上限 ${D_JOURNAL_LIMIT:-unknown}（unset 表示没设上限）"
-  echo "服务：失败 ${D_FAILED_SERVICES:-unknown} 个，待重启 $(ui_zh_yes_no "${D_REBOOT_REQUIRED:-unknown}")，监听端口 ${D_LISTENERS:-unknown}，无法识别进程的监听 ${D_UNKNOWN_LISTENERS:-unknown}"
+  echo "网络：拥塞控制 $(ui_zh_value "${D_BBR:-unknown}")（BBR 是让拥塞时更稳的算法，内核支持 $(ui_zh_yes_no "${D_BBR_AVAILABLE:-unknown}")），队列 $(ui_zh_value "${D_QDISC:-unknown}")，DNS $(ui_zh_value "${D_DNS:-unknown}")"
+  echo "时间：时区 $(ui_zh_value "${D_TIMEZONE:-unknown}")，同步 $(ui_zh_yes_no "${D_TIMESYNC:-unknown}")，同步服务 $(ui_zh_value "${D_TIMESYNC_SERVICE:-unknown}")"
+  echo "日志：系统日志约 $(ui_zh_value "${D_JOURNAL_MB:-unknown}") MB，上限 $(ui_zh_value "${D_JOURNAL_LIMIT:-unknown}")"
+  echo "服务：失败 $(ui_zh_value "${D_FAILED_SERVICES:-unknown}") 个，待重启 $(ui_zh_yes_no "${D_REBOOT_REQUIRED:-unknown}")，监听端口 $(ui_zh_value "${D_LISTENERS:-unknown}")，无法识别进程的监听 $(ui_zh_value "${D_UNKNOWN_LISTENERS:-unknown}")"
   echo "已有业务：3x-ui $(ui_zh_yes_no "${D_HAS_3XUI:-unknown}")，Docker $(ui_zh_yes_no "${D_HAS_DOCKER:-unknown}")，Nginx $(ui_zh_yes_no "${D_HAS_NGINX:-unknown}")"
   echo "环境：cloud-init 存在 $(ui_zh_yes_no "${D_CLOUD_INIT:-unknown}")、运行中 $(ui_zh_yes_no "${D_CLOUD_INIT_RUNNING:-unknown}")，软件包管理器被占用 $(ui_zh_yes_no "${D_APT_BUSY:-unknown}")"
-  echo "配置来源：${D_CONFIG_SOURCE:-unknown}，已有业务需谨慎：$(ui_zh_yes_no "${D_PROTECT_MODE:-unknown}")（原因：${D_PROTECT_REASONS:-unknown}）"
-  echo "说明：无法确认的项会写 unknown 或「无法确认」，不猜。状态只代表已执行的检查，不等于绝对安全。"
+  echo "配置来源：$(ui_zh_value "${D_CONFIG_SOURCE:-unknown}")，已有业务需谨慎：$(ui_zh_yes_no "${D_PROTECT_MODE:-unknown}")（原因：$(ui_zh_value "${D_PROTECT_REASONS:-unknown}")）"
+  echo "说明：拿不准的项一律写「无法确认」，不猜。状态只代表已执行的检查，不等于绝对安全。"
 }
 
 # 方案预览：只展示 plan_generate 的结果，不执行。bin 负责在预览后问是否执行。
@@ -681,7 +741,7 @@ ui_plan_preview_legacy() {
   local plan counts n_suggest n_ok n_later managed
   plan=$(plan_generate)
   counts=$(printf '%s\n' "$plan" | awk -F'|' '{c[$1]++} END{printf "%d %d %d", c["suggest"], c["ok"], c["later"]}')
-  read -r n_suggest n_ok n_later <<<"$counts"
+  IFS=' ' read -r n_suggest n_ok n_later <<<"$counts"
   if [ "${D_CONFIG_SOURCE:-unknown}" = "vpsdazi" ]; then
     managed="是（有搭子记录）"
   else
@@ -730,8 +790,10 @@ ui_check() {
 
 # ---------- 工具箱：九大用途分类（01-09）+ 高风险（10） ----------
 # catalog 第 2 列 category 只存分类编号 01-10，不再有两段式旧格式。
-# 界面只显示中文分类名，不显示分类编号；菜单编号（常用 1-5、分类 11-19、
-# 候选 20、高风险 21、搜索 22、收藏 23、最近 24、任务向导 25-27）由 bin 负责。
+# 界面只显示中文分类名，不显示分类编号；交互菜单编号（常用 1-10、
+# 分类 11-18、0 返回）由 bin 负责。任务向导不在交互菜单里，
+# 只走命令行 vpsdazi wizard new|network|xui；候选库/高风险说明、
+# 搜索、收藏、最近同样只走命令行（toolbox 20|21、search、fav、recent）。
 
 # 分类编号归一化：1 -> 01，01 -> 01，10 -> 10；非法返回空
 ui_category_norm() {
@@ -773,9 +835,11 @@ ui_category_order() {
 
 # 按 display_order 输出分类编号（01-09，$1=all 时含 10 高风险）
 ui_categories_sorted() {
-  local cats="01 02 03 04 05 06 07 08 09" c
-  [ "${1:-}" = "all" ] && cats="$cats 10"
-  for c in $cats; do
+  # 数组遍历，不靠 IFS 分词（调用方 IFS 被改时也不碎）
+  local -a cats=(01 02 03 04 05 06 07 08 09)
+  local c
+  [ "${1:-}" = "all" ] && cats+=(10)
+  for c in "${cats[@]}"; do
     printf '%s\t%s\n' "$(ui_category_order "$c")" "$c"
   done | sort -n -k1,1 -k2,2 | cut -f2
 }
@@ -964,7 +1028,9 @@ ui_category_tool_ids() {
 ui_candidate_ids() {
   # 按类别 display_order、再按类内 priority 排序，不依赖 TSV 行序
   local mode="${1:-all}" order_map="" c
-  for c in $(ui_categories_sorted all); do
+  local -a _cats=()
+  mapfile -t _cats < <(ui_categories_sorted all)
+  for c in "${_cats[@]}"; do
     order_map="${order_map}${c}=$(ui_category_order "$c"),"
   done
   awk -F'\t' -v mode="$mode" -v om="$order_map" '
@@ -1672,9 +1738,9 @@ ui_hist_ssh_restore() {
     deadline=$(sed -n 's/^deadline_epoch=//p' "$f" | head -n1)
     now=$(date +%s); remain="无法确认"
     case "$deadline" in ''|*[!0-9]*) ;; *) remain="$((deadline - now)) 秒" ;; esac
-    echo "模块：${module:-无法确认}｜启动：${armed:-无法确认}｜剩余：$remain｜timer：${unit:-无法确认}.timer（状态文件 $f）"
+    echo "模块：${module:-无法确认}｜启动：${armed:-无法确认}｜剩余：$remain｜定时器：${unit:-无法确认}.timer（状态文件 $f）"
     if [ -n "$unit" ] && command -v systemctl >/dev/null 2>&1; then
-      echo "timer 实际状态：$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)"
+      echo "定时器实际状态：$(ui_zh_value "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)")"
     fi
     echo "确认新登录方式可用后可取消这一网；不取消则到时自动恢复旧配置。"
     printf '输入 1 取消这一网自动恢复（回车=保留）：'
@@ -1683,9 +1749,9 @@ ui_hist_ssh_restore() {
       if [ -n "$unit" ] && systemctl stop "${unit}.timer" >/dev/null 2>&1 \
          && [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" != "active" ]; then
         rm -f "$f"
-        echo "这一网自动恢复已取消并验证 timer 已停，新配置保留。"
+        echo "这一网自动恢复已取消并验证定时器已停，新配置保留。"
       else
-        echo "取消失败或验证未通过，timer 可能还在；手动 systemctl stop ${unit}.timer" >&2
+        echo "取消失败或验证未通过，定时器可能还在；手动 systemctl stop ${unit}.timer" >&2
       fi
     else
       echo "保留这一网自动恢复。"
@@ -1730,7 +1796,7 @@ ui_ports() {
   echo "== 服务与端口视图（只读）=="
   echo "先说清：本机监听不等于防火墙放行，更不等于公网一定能连上。外部可达性不扫描、不猜，标未知。"
   echo ""
-  echo "SSH：本机监听端口 ${D_SSH_PORTS:-unknown}（证据 $(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")）｜防火墙 ${D_FW:-unknown}，规则 ${D_FW_RULES:-unknown} 条，入站默认 ${D_FW_DEFAULT_IN:-unknown}｜外部可达 未知（需从你电脑实际连接验证）"
+  echo "SSH：本机监听端口 $(ui_zh_value "${D_SSH_PORTS:-unknown}")（证据 $(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")）｜防火墙 $(ui_zh_value "${D_FW:-unknown}")，规则 $(ui_zh_value "${D_FW_RULES:-unknown}") 条，入站默认 $(ui_zh_value "${D_FW_DEFAULT_IN:-unknown}")｜外部可达 未知（需从你电脑实际连接验证）"
   echo "IPv6：全局地址 $(ui_zh_yes_no "${D_IPV6_GLOBAL:-unknown}")，默认路由 $(ui_zh_yes_no "${D_IPV6_ROUTE:-unknown}")（IPv4 能通不代表 IPv6 能通）"
   echo ""
   echo "-- 本机监听详情（协议 地址:端口 进程）--"
@@ -1739,7 +1805,7 @@ ui_ports() {
     local line proto addr proc rest note
     while IFS= read -r line; do
       [ -n "$line" ] || continue
-      read -r proto addr proc rest <<<"$line"
+      IFS=$' \t' read -r proto addr proc rest <<<"$line"
       proc="${proc:-unknown}"
       note=""
       case "$proc" in
@@ -1752,10 +1818,10 @@ ui_ports() {
 $detail
 EOF
   else
-    echo "  拿不到进程关联的监听详情（可能需要 root，或系统工具缺失）。本机监听端口：${D_LISTENERS:-unknown}"
+    echo "  拿不到进程关联的监听详情（可能需要 root，或系统工具缺失）。本机监听端口：$(ui_zh_value "${D_LISTENERS:-unknown}")"
     echo "  进程看不到时不猜哪个是面板、哪个是业务端口。"
   fi
-  echo "无法识别进程的监听端口：${D_UNKNOWN_LISTENERS:-unknown}（none 表示没有；有的话先确认是什么业务，再动防火墙）"
+  echo "无法识别进程的监听端口：$(ui_zh_value "${D_UNKNOWN_LISTENERS:-unknown}")（有的话先确认是什么业务，再动防火墙）"
   echo ""
   echo "-- Docker 发布端口（单列）--"
   case "${D_DOCKER_PUBLISHED:-unknown}" in
@@ -1786,14 +1852,14 @@ ui_report() {
   echo "VPS 搭子 · 脱敏诊断报告（vpsdazi $(ui_version)）"
   echo "（只含下面允许字段；不含密码、私钥、令牌、订阅链接和完整配置，可复制去论坛求助）"
   echo ""
-  echo "系统：${D_OS_PRETTY:-未知}，架构 ${D_ARCH:-unknown}，虚拟化 ${D_VIRT:-unknown}"
-  echo "资源：${D_CPU:-unknown} 核，内存 ${D_MEM_MB:-unknown} MB，Swap ${D_SWAP_MB:-unknown} MB（${D_SWAP_DETAIL:-unknown}），磁盘已用 ${D_DISK_USED_PCT:-unknown}%，inode 已用 ${D_INODE_USED_PCT:-unknown}%"
-  echo "SSH：监听端口 ${D_SSH_PORTS:-unknown}（证据 ${D_SSH_PORTS_CONFIDENCE:-unknown}），密码登录 $(ui_zh_on_off "${D_SSH_PASSWORD:-unknown}")，公钥登录 $(ui_zh_on_off "${D_SSH_PUBKEY:-unknown}")，Fail2ban ${D_FAIL2BAN:-unknown}"
-  echo "防火墙：${D_FW:-unknown}，规则 ${D_FW_RULES:-unknown} 条，入站默认 ${D_FW_DEFAULT_IN:-unknown}，Docker 发布端口 ${docker_pub}"
-  echo "IPv6：全局地址 $(ui_zh_yes_no "${D_IPV6_GLOBAL:-unknown}")，默认路由 $(ui_zh_yes_no "${D_IPV6_ROUTE:-unknown}")，拥塞控制 ${D_BBR:-unknown}"
-  echo "时间：时区 ${D_TIMEZONE:-unknown}，同步 $(ui_zh_yes_no "${D_TIMESYNC:-unknown}")（${D_TIMESYNC_SERVICE:-unknown}）"
-  echo "服务：失败 ${D_FAILED_SERVICES:-unknown} 个，待重启 $(ui_zh_yes_no "${D_REBOOT_REQUIRED:-unknown}")，已有 3x-ui $(ui_zh_yes_no "${D_HAS_3XUI:-unknown}") / Docker $(ui_zh_yes_no "${D_HAS_DOCKER:-unknown}") / Nginx $(ui_zh_yes_no "${D_HAS_NGINX:-unknown}")"
-  echo "已有业务需谨慎：$(ui_zh_yes_no "${D_PROTECT_MODE:-unknown}")，配置来源：${D_CONFIG_SOURCE:-unknown}"
+  echo "系统：${D_OS_PRETTY:-未知}，架构 $(ui_zh_value "${D_ARCH:-unknown}")，虚拟化 $(ui_zh_value "${D_VIRT:-unknown}")"
+  echo "资源：$(ui_zh_value "${D_CPU:-unknown}") 核，内存 $(ui_zh_value "${D_MEM_MB:-unknown}") MB，Swap $(ui_zh_value "${D_SWAP_MB:-unknown}") MB（$(ui_zh_value "${D_SWAP_DETAIL:-unknown}")），磁盘已用 $(ui_zh_value "${D_DISK_USED_PCT:-unknown}")%，inode 已用 $(ui_zh_value "${D_INODE_USED_PCT:-unknown}")%"
+  echo "SSH：监听端口 $(ui_zh_value "${D_SSH_PORTS:-unknown}")（证据 $(ui_zh_value "${D_SSH_PORTS_CONFIDENCE:-unknown}")），密码登录 $(ui_zh_on_off "${D_SSH_PASSWORD:-unknown}")，公钥登录 $(ui_zh_on_off "${D_SSH_PUBKEY:-unknown}")，Fail2ban $(ui_zh_value "${D_FAIL2BAN:-unknown}")"
+  echo "防火墙：$(ui_zh_value "${D_FW:-unknown}")，规则 $(ui_zh_value "${D_FW_RULES:-unknown}") 条，入站默认 $(ui_zh_value "${D_FW_DEFAULT_IN:-unknown}")，Docker 发布端口 ${docker_pub}"
+  echo "IPv6：全局地址 $(ui_zh_yes_no "${D_IPV6_GLOBAL:-unknown}")，默认路由 $(ui_zh_yes_no "${D_IPV6_ROUTE:-unknown}")，拥塞控制 $(ui_zh_value "${D_BBR:-unknown}")"
+  echo "时间：时区 $(ui_zh_value "${D_TIMEZONE:-unknown}")，同步 $(ui_zh_yes_no "${D_TIMESYNC:-unknown}")（$(ui_zh_value "${D_TIMESYNC_SERVICE:-unknown}")）"
+  echo "服务：失败 $(ui_zh_value "${D_FAILED_SERVICES:-unknown}") 个，待重启 $(ui_zh_yes_no "${D_REBOOT_REQUIRED:-unknown}")，已有 3x-ui $(ui_zh_yes_no "${D_HAS_3XUI:-unknown}") / Docker $(ui_zh_yes_no "${D_HAS_DOCKER:-unknown}") / Nginx $(ui_zh_yes_no "${D_HAS_NGINX:-unknown}")"
+  echo "已有业务需谨慎：$(ui_zh_yes_no "${D_PROTECT_MODE:-unknown}")，配置来源：$(ui_zh_value "${D_CONFIG_SOURCE:-unknown}")"
   echo ""
   echo "结论：以上是本机只读证据。影响：外部可达性、云安全组和域名证书不在本报告内，未知就是未知。"
   echo "下一步：把报告和你的问题一起发；不要另外贴密码、私钥、订阅链接。"

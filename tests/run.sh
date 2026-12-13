@@ -4,6 +4,9 @@
 # 并串联检测/执行/安装器/工具箱四个子测试。全部在临时目录和假命令下跑，
 # 不改真实系统、不联网下载第三方脚本。
 set -u
+# BASH_ENV/ENV 会被每个子 bash 启动时自动 source，污染被测程序与
+# 子测试的环境（甚至改函数/变量）；入口先清掉，不向子进程传播。
+unset BASH_ENV ENV
 export VPSDAZI_TEST_MODE=1
 cd "$(dirname "$0")/.." || exit 1
 # 用 bash 调用入口，不依赖 bin/vpsdazi 的执行位：
@@ -24,7 +27,7 @@ assert_exit() { # name expected actual
 }
 
 # 1 语法与静态检查全部脚本
-SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh)
+SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh)
 for f in "${SCRIPTS[@]}"; do
   if bash -n "$f" 2>/dev/null; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
@@ -309,7 +312,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（3.0.6：一行安装、三功能、常用十个、八大分类、命令合集七分类）
+# 13 README 正式版一致（4.0.0：一行安装、三功能、常用十个、八大分类、命令合集七分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -353,11 +356,11 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "3.0.6" ]; then ok "正式版版本 3.0.6"; else bad "正式版版本 3.0.6（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "4.0.0" ]; then ok "正式版版本 4.0.0"; else bad "正式版版本 4.0.0（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
-# UI Logo 宽度降级与无色（3.0.6 斜体线条字）
+# UI Logo 宽度降级与无色（4.0.0 粗线条斜体字）
 for w in 80 60 40; do
   out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
   assert_contains "Logo ${w}列含品牌" "$out" "VPS  搭子"
@@ -370,7 +373,7 @@ for w in 80 60 52 51 40; do
   if [ "$over" = "0" ]; then ok "Logo ${w}列不溢出"; else bad "Logo ${w}列不溢出（$over 行超宽）"; fi
 done
 out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
-assert_contains "Logo 副标题一行含版本" "$out" "VPS  搭子  ·  陪您从新机开箱到日常使用让VPS使用更省心  ·  v$bin_ver"
+assert_contains "Logo 副标题一行含版本" "$out" "VPS  搭子  ·  陪您从新机开箱到日常使用，让VPS使用更省心 · v$bin_ver"
 assert_not_contains "Logo 版本不单独一行" "$out" "$(printf '\n  v%s\n' "$bin_ver")"
 assert_not_contains "Logo 无公共预览" "$out" "公共预览"
 
@@ -446,7 +449,7 @@ if grep -q 'VPSDAZI_BASE_PACKAGES' core/detect.sh && grep -q 'VPSDAZI_BASE_PACKA
 if grep -q 'sshd -T 双监听' core/exec.sh; then ok "ssh双监听验旧新"; else bad "ssh双监听"; fi
 if grep -q "Status: install ok installed'.*python3-systemd\|python3-systemd.*Status" core/exec.sh; then ok "python3-systemd状态校验"; else bad "python3-systemd校验"; fi
 if grep -q 'detect_journal_mb_parse' core/detect.sh; then ok "journal单位换算"; else bad "journal换算"; fi
-if grep -q 'tool_run_tty rsync -av --ignore-existing' core/toolbox.sh; then ok "rsync向导走tty"; else bad "rsync tty"; fi
+if grep -q 'tool_run_tty rsync -av -n --' core/toolbox.sh && grep -q 'tool_run_tty rsync -av --' core/toolbox.sh; then ok "rsync向导先预览再同步走tty"; else bad "rsync tty"; fi
 
 # shellcheck disable=SC2016 # 字面匹配源码
 if grep -q 'chmod 755 "$STAGING"' install.sh; then ok "staging非root友好"; else bad "staging权限"; fi
@@ -458,6 +461,24 @@ if grep -q 'D_TCPFIT_MANAGED' core/detect.sh; then ok "tcpfit所有权拆分"; e
 if grep -q 'is-active ddns-go' core/toolbox.sh && grep -q 'is-active vnstat' core/toolbox.sh; then ok "服务启动验证"; else bad "服务验证"; fi
 if grep -q '无 sha256 校验' core/toolbox.sh; then ok "xui备份无校验标注"; else bad "xui校验"; fi
 if grep -q '入口校验≠整链审核\|入口锁定校验不等于整链审核' core/ui.sh README.md; then ok "restricted文案区分"; else bad "restricted文案"; fi
+
+# 13c 界面/入口一致性回归：无 locale 展开 \n、双回车不取消、
+# 向导只走命令行、卸载 root 门禁+全局锁、check-release 比 PIN 树哈希
+out=$(bash -c 'source core/ui.sh; _UI_LOCALE_OK=no; ui_wrap_text "甲\n乙" 2')
+assert_contains "无locale ui_wrap展开字面换行" "$out" "$(printf '  甲\n  乙')"
+assert_not_contains "无locale ui_wrap不留字面反斜杠n" "$out" '\\n'
+out=$(printf '\n\n0\n' | VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" "${BIN[@]}")
+assert_contains "主菜单双回车后仍可退出" "$out" "再见"
+assert_not_contains "主菜单空回车不刷提醒" "$out" "输入 1 VPS新开机一条龙优化、2"
+out=$(printf '2\n\n0\n0\n' | VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" "${BIN[@]}")
+assert_not_contains "脚本合集空回车不刷提醒" "$out" "请输入列表中的数字"
+if grep -qF '[19]' README.md docs/beginner-guide.md; then bad "文档无向导[19]残留"; else ok "文档无向导[19]残留"; fi
+if grep -qF '任务向导不在交互菜单里，只走命令行' README.md && grep -qF '任务向导不在交互菜单里，只走命令行' docs/beginner-guide.md; then ok "向导仅命令行文档明说"; else bad "向导仅命令行文档"; fi
+# shellcheck disable=SC2016 # 字面匹配源码
+if grep -q 'cmd_uninstall()' bin/vpsdazi && awk '/^cmd_uninstall\(\)/,/^}/' bin/vpsdazi | grep -q '必须以 root 用户运行此脚本' && awk '/^cmd_uninstall\(\)/,/^}/' bin/vpsdazi | grep -q 'state_mutation_lock'; then ok "卸载root门禁+全局锁"; else bad "卸载root门禁+全局锁"; fi
+# shellcheck disable=SC2016 # 字面匹配源码
+if grep -qF 'git show "$pin:$path"' scripts/check-release.sh && grep -q 'sha256sum' scripts/check-release.sh; then ok "check-release比MANIFEST哈希与PIN树"; else bad "check-release哈希比对"; fi
+if grep -q '普通用户装到' core/ui.sh; then bad "ui_home_detail无过时普通用户PATH文案"; else ok "ui_home_detail无过时普通用户PATH文案"; fi
 
 # 14 子测试串联：检测 / 执行 / 安装器 / 工具箱
 for sub in test-detect test-exec test-install test-toolbox test-commands; do

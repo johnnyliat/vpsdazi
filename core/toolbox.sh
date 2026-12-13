@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2015 # A&&B||C 兜底语义即 A 或 B 失败同走 C，逐处已核
 # 工具箱执行层：按 catalog/tools.tsv 的 type/execution_status 分发。
 # - internal+enabled：调用 exec.sh 的 step_*，或本文件自带的只读简版输出。
 # 工具状态五分（界面文案见 ui.sh status_zh，目录 execution_status）：
@@ -281,17 +282,17 @@ tool_cap_table() {
     docker)
       echo "center|x86_64,aarch64|512|2|low|business+running|已装只看版本与容器；未装用官方 apt 源安装（需 root），发布端口可能绕过 UFW 常规规则，装完单独检查暴露" ;;
     caddy)
-      echo "yes|x86_64,aarch64|128|0|low|business|反向代理与自动 HTTPS，正式运行占 80/443（绑低端口需 root）；Ctrl-C 停，配置错证书签不下来" ;;
+      echo "yes|x86_64,aarch64|128|0|low|business|反向代理与自动 HTTPS，部署为 systemd 服务开机自启（占配置端口，绑低端口需 root）；已装进管理菜单可停/重启/升级，已有 Caddyfile 不覆盖，部署前验证配置，可选 UFW 放行网站端口" ;;
     nezha)
-      echo "yes|x86_64,aarch64|64|0|low|business|哪吒 Agent 上报到你自己的面板，先在面板添加服务器拿到配置；不要把 Agent 接到不认识的面板" ;;
+      echo "yes|x86_64,aarch64|64|0|low|business|哪吒 Agent 上报到你自己的面板，先在面板添加服务器拿到配置；不要把 Agent 接到不认识的面板；已装进管理菜单看版本、重启、停止、升级锁定版，配置不改动" ;;
     ddns)
-      echo "yes|x86_64,aarch64|64|0|low|business|ddns-go Web 界面只绑 127.0.0.1:9876，Ctrl-C 停；域名商授权用最小权限，配错会影响解析" ;;
+      echo "yes|x86_64,aarch64|64|0|low|business|ddns-go Web 界面只绑 127.0.0.1:9876 走 SSH 隧道；已装进管理菜单看版本、重启、停止、升级锁定版，配置不改动；域名商授权用最小权限，配错会影响解析" ;;
     restic)
       echo "yes|x86_64,aarch64|128|0|high|running|加密备份到异地，仓库密码丢失无法恢复；先小范围试备份并验证能恢复，再扩大范围" ;;
     rclone)
       echo "yes|x86_64,aarch64|128|0|high|running|云存储传输，sync 会删目标多余文件；先 --dry-run 预览，授权账号用最小权限" ;;
     acme)
-      echo "no|any|64|0|low|business|锁定 acme.sh 申请 Let's Encrypt 证书并自动续期；DNS Token 用最小权限、保存在本机 600 配置，root 运行时证书装到 /etc/ssl" ;;
+      echo "no|any|64|0|low|business|锁定 acme.sh 申请 Let's Encrypt 证书并自动续期；DNS Token 用最小权限、保存在本机 600 配置，证书装到 /etc/ssl（必须 root 运行）" ;;
     *) echo "no|any|0|0|none|none|无法确认" ;;
   esac
 }
@@ -303,7 +304,7 @@ tool_cap_uid() { id -u 2>/dev/null || echo 1000; }
 # pgrep -f 会把自己误判成「已有同类在跑」而永远禁止（实测发现）。
 # iperf3 服务端（-s）是测速对端、不是冲突，只认另一个客户端（-c）。
 tool_cap_running() {
-  local pat=""
+  local IFS=$' \t\n' pat=""
   case "$1" in
     nodequality) pat="NodeQuality|BenchOS" ;;
     tcpquality) pat="runTcpQuality|TcpQuality" ;;
@@ -475,7 +476,7 @@ EOF
   if [ -n "$warnings" ]; then
     # 只提示不确认：每个工具只在执行层确认一次（外部危险确认/单项步
     # 自身确认），不在这里重复弹确认；硬伤已在上面 blockers 禁止。
-    echo "运行前风险提示（$id）：$warnings"
+    if declare -F ui_wrap_text >/dev/null 2>&1; then ui_wrap_text "运行前风险提示：$warnings" 2; else echo "运行前风险提示：$warnings"; fi
   fi
   return 0
 }
@@ -495,7 +496,7 @@ tool_readonly_offer_ss() {
   tool_is_tty || return 0
   [ "$(tool_cap_uid)" = 0 ] || { echo "提示：本机缺 ss 命令，上面明细可能不全；装 iproute2 后可看完整监听信息。"; return 0; }
   printf '上面是已有信息。缺 ss 命令明细不全，要现在补装 iproute2 再看一次吗？[y 装 / 回车不装]：'
-  IFS= read -r ans || return 0
+  IFS=$' \t' read -r ans || return 0
   case "$ans" in
     y|Y|yes|YES)
       if tool_ensure_deps "$id"; then
@@ -743,8 +744,9 @@ tool_run_pkg_tool() {
     iperf3)
       if [ "$#" -eq 0 ]; then
         local server=""
-        printf '输入对端 iperf3 服务端地址（对端要先跑 iperf3 -s，可写 IP:端口）：'
+        printf '输入对端 iperf3 服务端地址（对端要先跑 iperf3 -s，可写 IP:端口或 IP 端口）：'
         IFS= read -r server || return 2
+        server=$(printf '%s' "$server" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/[[:space:]][[:space:]]*/:/')
         case "$server" in
           ''|-*|*[!A-Za-z0-9.:\[\]-]*)
             echo "地址格式不对：$server" >&2; return 2 ;;
@@ -768,7 +770,10 @@ tool_run_pkg_tool() {
       else
         for _ia in "$@"; do case "$_ia" in -s|--server|-D|--daemon|-[!-]*s*|-[!-]*D*) echo "拒绝：iperf3 服务端/守护参数 $_ia 不透传（5201 无鉴权）。" >&2; return 2 ;; esac; done
         case "${1:-}" in
-          -c) ;;
+          -c)
+            # -c host [-p port] 原样保留其余已校验参数，不丢弃
+            case "${2:-}" in ''|-*) echo "iperf3 -c 后缺服务端地址。" >&2; return 2 ;; esac
+            ;;
           -*) echo "拒绝：iperf3 参数 $1 不透传（防 -s 裸奔服务端/任意参数）。用法：vpsdazi run iperf3 [IP:端口]" >&2; return 2 ;;
           \[*\]:*)
             local _h2="${1%%\]:*}" _p2="${1##*\]:}"; _h2="${_h2#[}"
@@ -793,13 +798,13 @@ tool_run_pkg_tool() {
           echo "rsync 需要源和目标参数，例如：vpsdazi run rsync -av /源目录/ user@主机:/目标目录/"
           return 2
         fi
-        echo "文件同步与迁移 · rsync（默认先预览，不删除目标文件）"
+        echo "文件同步与迁移 · rsync（默认先预览；会新增并更新目标已有文件，不删除目标多余文件）"
         echo "  1 本机目录备份（预览后确认同步）"
         echo "  2 预览同步差异（只看不动）"
         echo "  0 返回"
         local rchoice rsrc rdst
         printf '请选择 [0-2]：'
-        IFS= read -r rchoice || return 2
+        IFS=$' \t' read -r rchoice || return 2
         case "$rchoice" in
           1|2) ;;
           *) echo "已返回，没有运行 rsync。"; return 2 ;;
@@ -810,8 +815,8 @@ tool_run_pkg_tool() {
         IFS= read -r rdst || return 2
         case "$rsrc" in ''|-*) echo "源目录不合法：$rsrc" >&2; return 2 ;; esac
         case "$rdst" in ''|-*) echo "目标目录不合法：$rdst" >&2; return 2 ;; esac
-        echo "先预览差异（rsync -av -n，只看不动）："
-        if ! tool_run_tty rsync -av --ignore-existing -n -- "$rsrc" "$rdst"; then
+        echo "先预览差异（rsync -av -n，只看不动；清单含将新增和将更新覆盖的文件，不含删除）："
+        if ! tool_run_tty rsync -av -n -- "$rsrc" "$rdst"; then
           echo "预览失败，没有同步。" >&2; return 1
         fi
         if [ "$rchoice" = "2" ]; then
@@ -820,10 +825,10 @@ tool_run_pkg_tool() {
           return 0
         fi
         tool_require_fn confirm_yes "rsync 同步" || return 1
-        if ! confirm_yes "预览如上，确认同步吗？（只新增，不覆盖或删除目标文件）"; then
+        if ! confirm_yes "预览如上，确认同步吗？（会新增并更新覆盖目标已有文件，不删除目标多余文件）"; then
           echo "已取消，没有同步。"; return 2
         fi
-        tool_run_tty rsync -av --ignore-existing -- "$rsrc" "$rdst"
+        tool_run_tty rsync -av -- "$rsrc" "$rdst"
         local rrc=$?
         tool_history run "rsync wizard exit=$rrc"
         return "$rrc"
@@ -834,13 +839,21 @@ tool_run_pkg_tool() {
           -e|-[!-]*e*|--rsh|--rsh=*|-e*|--rsync-path|--rsync-path=*|--daemon|--config|--config=*|--password-file|--password-file=*|--write-batch|--write-batch=*|--only-write-batch|--only-write-batch=*|--read-batch|--read-batch=*|--filter|--filter=*|--exclude-from|--exclude-from=*|--files-from|--files-from=*|-M|--remote-option|--remote-option=*|--write-devices|--copy-devices)
             echo "拒绝：rsync 参数 $arg 可执行任意命令或改配置（-e/--rsh 等），搭子不透传。要用请自己在终端直接跑 rsync 并自担风险。" >&2
             return 2 ;;
-          --delete|--delete-*|--remove-source-files|--remove-sent-files|--del|--force|--ignore-existing|--existing|--inplace|--append|--append-verify|--partial-dir|--partial-dir=*|--temp-dir|--temp-dir=*|--backup-dir|--backup-dir=*|--link-dest|--link-dest=*|--copy-dest|--copy-dest=*|--compare-dest|--compare-dest=*|--chmod|--chmod=*|--chown|--chown=*|--usermap|--usermap=*|--groupmap|--groupmap=*)
+          --delete|--delete-*|--remove-source-files|--remove-sent-files|--del)
             tool_require_fn confirm_danger "rsync 删除同步" || return 1
-            if ! confirm_danger "参数里有 $arg：目标端多余文件会被删除。确认已经用 -n 预览过并继续吗？"; then
+            if ! confirm_danger "参数里有 $arg：目标端多余文件会被删除（或源文件传完被删）。确认已经用 -n 预览过并继续吗？"; then
               echo "已取消，没有运行 rsync。"
               return 2
             fi
             ;;
+          --force|--inplace|--append|--append-verify|--partial-dir|--partial-dir=*|--temp-dir|--temp-dir=*|--backup-dir|--backup-dir=*|--link-dest|--link-dest=*|--copy-dest|--copy-dest=*|--compare-dest|--compare-dest=*|--chmod|--chmod=*|--chown|--chown=*|--usermap|--usermap=*|--groupmap|--groupmap=*)
+            tool_require_fn confirm_danger "rsync 覆盖/改权限同步" || return 1
+            if ! confirm_danger "参数里有 $arg：会改变覆盖方式或目标文件权限/属主（不等于删除多余文件）。确认已经用 -n 预览过并继续吗？"; then
+              echo "已取消，没有运行 rsync。"
+              return 2
+            fi
+            ;;
+          # --ignore-existing/--existing 只缩小更新范围，不删除、不扩大覆盖，不单独危险确认
         esac
       done
       ;;
@@ -854,9 +867,13 @@ tool_run_pkg_tool() {
     fi
     if [ ! -d "$vnstat_dir" ]; then
       mkdir -p "$vnstat_dir" 2>/dev/null || true
-      [ "${VPSDAZI_TEST_MODE:-}" = "1" ] || chown vnstat:vnstat "$vnstat_dir" 2>/dev/null || true
+      if [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then
+        chown vnstat:vnstat "$vnstat_dir" 2>/dev/null || echo "警告：vnstat 数据目录属主设置失败（应为 vnstat:vnstat），记账可能写不进数据库。" >&2
+        [ "$(stat -c %U "$vnstat_dir" 2>/dev/null)" = "vnstat" ] || echo "警告：vnstat 数据目录属主回读不是 vnstat，请手动 chown vnstat:vnstat $vnstat_dir。" >&2
+      fi
       tool_systemctl restart vnstat >/dev/null 2>&1 || true
     fi
+    echo "提示：vnstat 刚启用时历史为空、要等几分钟才有第一条记录；看不到数据先等一会儿再查，不是坏了。指定网卡看：vnstat -i 网卡名（网卡名用 ip -br link 查）。"
     if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] || { systemctl is-enabled vnstat >/dev/null 2>&1 && [ "$(systemctl is-active vnstat 2>/dev/null)" = "active" ]; }; then
       echo "vnstat 记账服务已启用并验证运行（is-active），流量从现在开始统计；刚装时历史数据为空属正常。"
     else
@@ -923,17 +940,24 @@ tool_dep_spec() { # $1=id -> "命令:包名 ..."（命令缺失才装对应包�
     ipquality) echo "curl:curl jq:jq bc:bc nc:netcat-openbsd dig:bind9-dnsutils ip:iproute2" ;;
     unlock-media) echo "curl:curl uuidgen:uuid-runtime openssl:openssl grep:grep" ;;
     warp) echo "curl:curl wget:wget ping:iputils-ping ip:iproute2 systemctl:systemd" ;;
-    netquality) echo "curl:curl jq:jq bc:bc convert:imagemagick mtr:mtr-tiny iperf3:iperf3 stun:stun-client free:procps" ;;
+    # flock 是限流 shim 的硬依赖，必须随依赖补齐（缺了只能退回无限流慢跑）。
+    # imagemagick 评估后保留：-p 虽禁用在线报告，上游 -y 依赖阶段仍可能
+    # 自行补装 convert；只删本表等于把安装转移给上游不可控执行，并不省装。
+    # 真要去掉须先核上游锁定版依赖判定并改锁定参数（-n），不在本文件硬删。
+    netquality) echo "curl:curl jq:jq bc:bc convert:imagemagick mtr:mtr-tiny iperf3:iperf3 stun:stun-client free:procps flock:util-linux" ;;
     hardwarequality) echo "curl:curl jq:jq bc:bc tar:tar dmidecode:dmidecode sensors:lm-sensors lspci:pciutils lscpu:util-linux smartctl:smartmontools" ;; # 快速模式不跑 fio，不装 fio
-    tcpquality|nodequality) echo "curl:curl wget:wget tar:tar mount:util-linux umount:util-linux chroot:coreutils" ;;
+    tcpquality) echo "curl:curl wget:wget tar:tar mount:util-linux umount:util-linux chroot:coreutils" ;;
+    # script 保 TTY 并留报告日志（util-linux，通常已装；缺失才补）
+    nodequality) echo "curl:curl wget:wget tar:tar mount:util-linux umount:util-linux chroot:coreutils script:util-linux" ;;
     tcpfit) echo "curl:curl wget:wget ip:iproute2 tc:iproute2 ss:iproute2 flock:util-linux ping:iputils-ping" ;;
-    xui) echo "curl:curl tar:tar openssl:openssl crontab:cron socat:socat" ;;
+    xui) echo "curl:curl tar:tar openssl:openssl crontab:cron socat:socat sqlite3:sqlite3 ss:iproute2" ;;
     nexttrace) echo "curl:curl openssl:openssl socat:socat" ;;
-    acme) echo "curl:curl openssl:openssl socat:socat crontab:cron" ;;
+    acme) echo "curl:curl openssl:openssl socat:socat crontab:cron tar:tar" ;;
     speedtest) echo "curl:curl tar:tar" ;;
     yabs) echo "curl:curl wget:wget tar:tar" ;;
     overview|listeners|firewall-check|nat-ipv6) echo "ss:iproute2 ip:iproute2" ;;
-    caddy|ddns) echo "curl:curl tar:tar" ;;
+    caddy) echo "curl:curl tar:tar useradd:passwd runuser:util-linux ss:iproute2" ;;
+    ddns) echo "curl:curl tar:tar ss:iproute2" ;;
     ecs|nezha|rclone) echo "curl:curl unzip:unzip" ;;
     restic) echo "curl:curl bunzip2:bzip2" ;;
     *) echo "" ;;
@@ -945,6 +969,7 @@ tool_dep_present() { command -v "$1" >/dev/null 2>&1; }
 # apt 静默安装：$@=包名。root 直装；非 root 有 sudo 走 sudo（可能问
 # sudo 密码，那是系统认证不是搭子确认）；两者都没有如实报错不假装。
 tool_apt_install_silent() {
+  local IFS=$' \t\n'
   [ "$#" -gt 0 ] || return 0
   if [ "${VPSDAZI_TEST_MODE:-}" = 1 ]; then
     echo "隔离测试：模拟依赖安装 $*"; return 0
@@ -975,10 +1000,16 @@ tool_apt_install_silent() {
   if ! LC_ALL=C $SUDO apt-get -o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update >"$log" 2>&1; then
     tail -n 8 "$log" >&2; echo "软件源更新失败：$log" >&2; return 1
   fi
-  preview=$(LC_ALL=C apt-get -s install --no-remove --no-install-recommends "$@" 2>&1)
-  echo "依赖计划（只新装缺失、不升级已有包）："
-  printf '%s\n' "$preview" | grep -E '^Inst ' | head -20 || true || { echo "$preview" >&2; return 1; }
+  local preview_rc
+  preview=$(LC_ALL=C apt-get -s install --no-remove --no-install-recommends "$@" 2>&1); preview_rc=$?
   printf '%s\n' "$preview" >> "$log"
+  if [ "$preview_rc" -ne 0 ]; then
+    printf '%s\n' "$preview" | tail -n 8 >&2
+    echo "依赖模拟安装失败（apt-get -s 退出码 $preview_rc），未真正安装。详情：$log" >&2
+    return 1
+  fi
+  echo "依赖计划（只新装缺失、不升级已有包）："
+  printf '%s\n' "$preview" | grep -E '^Inst ' | head -20 || true
   # 用户选了工具即同意装其依赖：直接自动安装，不再弹 y 确认，
   # 避免回车取消后工具跑不起来。预览已写入日志，--no-remove 保证不删包。
   if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l $SUDO apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install --no-remove --no-install-recommends -y "$@" >>"$log" 2>&1; then
@@ -988,7 +1019,7 @@ tool_apt_install_silent() {
 }
 # 运行外部工具前补齐其依赖；装完仍缺则中止并说清缺什么，不进上游卡确认。
 tool_ensure_deps() { # $1=id
-  local spec pair cmd pkg missing_pkgs="" missing_cmds=""
+  local IFS=$' \t\n' spec pair cmd pkg missing_pkgs="" missing_cmds=""
   spec=$(tool_dep_spec "$1")
   [ -n "$spec" ] || return 0
   for pair in $spec; do
@@ -1246,7 +1277,7 @@ tool_xui_service_manage() {
   echo "  0 返回"
   local choice action=""
   printf '请选择 [0-3]：'
-  IFS= read -r choice || return 2
+  IFS=$' \t' read -r choice || return 2
   case "$choice" in
     1) action="start" ;;
     2) action="stop" ;;
@@ -1313,12 +1344,14 @@ tool_xui_backup_internal() {
     confirm_yes "确认备份 3x-ui 吗？" || { echo "已取消，没有备份。"; return 2; }
   fi
   stamp=$(date +%Y%m%d%H%M%S)
-  dest_dir="$(tool_xui_state_base)/backups/xui-$stamp"
-  if [ -e "$dest_dir" ]; then
-    dest_dir="$dest_dir-$$"
-  fi
-  mkdir -p "$dest_dir/etc-x-ui" || { echo "建备份目录失败：$dest_dir" >&2; return 1; }
-  chmod 700 "$dest_dir" 2>/dev/null || true
+  # 随机后缀目录（mktemp -d 原子创建）：不用可预测时间戳+PID 路径，
+  # 防同秒碰撞与预置软链接把敏感备份写到别处。命名仍匹配 backups/xui-*。
+  local backups_base; backups_base="$(tool_xui_state_base)/backups"
+  mkdir -p "$backups_base" || { echo "建备份目录失败：$backups_base" >&2; return 1; }
+  [ ! -L "$backups_base" ] || { echo "备份目录是软链接，拒绝写入：$backups_base" >&2; return 1; }
+  dest_dir=$(mktemp -d "$backups_base/xui-$stamp.XXXXXX") || { echo "建备份目录失败：$backups_base" >&2; return 1; }
+  chmod 700 "$dest_dir" || { echo "备份目录权限设置失败：$dest_dir" >&2; rm -rf "$dest_dir"; return 1; }
+  mkdir -p "$dest_dir/etc-x-ui" || { echo "建备份目录失败：$dest_dir" >&2; rm -rf "$dest_dir"; return 1; }
   local copied=0 f base rel
   # 数据库一致性：sqlite3 在线备份；失败绝不复制运行中库冒充备份。
   # 无 sqlite3 时仅当服务已停止才复制；测试模式用复制（隔离假数据）。
@@ -1392,7 +1425,7 @@ tool_xui_backup_internal() {
   fi
   # 校验：清单里每个文件都存在且非空、校验和对得上
   local hash path actual
-  while read -r hash path; do
+  while IFS=' ' read -r hash path; do
     [ -n "${hash:-}" ] || continue
     if [ ! -s "$dest_dir/$path" ]; then
       echo "备份校验失败：$path 缺失或为空，备份不可靠：$dest_dir" >&2
@@ -1441,7 +1474,7 @@ tool_xui_verify_backup() {
   fi
   if [ -f "$dir/manifest.sha256" ]; then
     local hash path actual
-    while read -r hash path; do
+    while IFS=' ' read -r hash path; do
       [ -n "${hash:-}" ] || continue
       if [ ! -s "$dir/$path" ]; then
         echo "  清单文件缺失或为空：$path" >&2
@@ -1517,7 +1550,7 @@ tool_xui_restore() {
   echo "  0 返回"
   local choice dir=""
   printf '选要验证的备份编号：'
-  IFS= read -r choice || return 2
+  IFS=$' \t' read -r choice || return 2
   case "$choice" in
     0|"") echo "已返回，没有恢复。"; return 0 ;;
     *[!0-9]*) echo "没看懂「$choice」，没有恢复。" >&2; return 2 ;;
@@ -1582,8 +1615,14 @@ tool_xui_restore_dir() {
     echo "已确认停服（状态：${stopped_state:-inactive}），开始覆盖恢复。"
   fi
   mkdir -p "$etc_dst" "$(dirname "$db_dst")" || { echo "建目标目录失败，恢复中止。" >&2; return 1; }
-  local restore_ok=1
-  cp "$db_src" "$db_dst.tmp.$$" && mv -f "$db_dst.tmp.$$" "$db_dst" || restore_ok=0
+  local restore_ok=1 db_tmp=""
+  # 随机临时文件（mktemp 原子创建、600）：不用可预测 .tmp.$$，
+  # 防预置软链接让 root 覆盖别的文件；同目录 mv 保证原子替换。
+  db_tmp=$(mktemp "$etc_dst/.x-ui.db.XXXXXX") || restore_ok=0
+  if [ "$restore_ok" -eq 1 ]; then
+    cp "$db_src" "$db_tmp" && chmod 600 "$db_tmp" && mv -f "$db_tmp" "$db_dst" || restore_ok=0
+    [ "$restore_ok" -eq 1 ] || rm -f "$db_tmp"
+  fi
   rm -f "$db_dst-wal" "$db_dst-shm" 2>/dev/null || true
   if [ "$restore_ok" -eq 1 ]; then chmod 600 "$db_dst" 2>/dev/null || true; fi
   if [ "$restore_ok" -eq 1 ] && [ -f "$cfg_src" ]; then
@@ -1605,16 +1644,31 @@ tool_xui_restore_dir() {
       sleep 1; _xw=$((_xw + 1))
     done
     [ "$(systemctl is-active x-ui 2>/dev/null)" = "active" ] || restore_ok=0
-    # 面板验收：active 不够——监听必须属于 x-ui 主进程 PID，面板端口取
-    # 恢复后数据库 settings.webPort，再本机 HTTP/HTTPS 探活（任一有响应）。
+    # 面板验收：active 不够——监听必须属于 x-ui 主进程 PID，面板地址/端口取
+    # 恢复后数据库 settings.webListen/webPort，再按该地址 HTTP/HTTPS 探活。
+    # webListen 为空/通配才探回环；绑了指定 IP 时探 127.0.0.1 会误判失败。
     if [ "$restore_ok" -eq 1 ]; then
-      local xpid="" panel_port="" owned="" probe=""
+      local xpid="" panel_port="" panel_listen="" probe_host="" owned="" probe=""
       xpid=$(systemctl show -p MainPID --value x-ui 2>/dev/null | tr -d ' ')
       case "$xpid" in ''|*[!0-9]*|0) xpid="" ;; esac
       if command -v sqlite3 >/dev/null 2>&1; then
         panel_port=$(sqlite3 "$db_dst" "SELECT value FROM settings WHERE key='webPort';" 2>/dev/null | head -n 1 | tr -d ' ')
+        panel_listen=$(sqlite3 "$db_dst" "SELECT value FROM settings WHERE key='webListen';" 2>/dev/null | head -n 1 | tr -d '[:space:]')
       fi
       case "$panel_port" in ''|*[!0-9]*) panel_port="" ;; esac
+      # webListen 只接受 IP/主机名字符集，含 URL/空格等异常值不拿去拼探活地址
+      case "$panel_listen" in
+        ''|0.0.0.0|::|'[::]'|'*') probe_host="127.0.0.1" ;;
+        *[!A-Za-z0-9.:_-]*|'['*']')
+          case "$panel_listen" in
+            '['*']') probe_host="$panel_listen" ;;
+            *) echo "提醒：webListen 值异常（$panel_listen），探活改用 127.0.0.1，监听地址无法确认。" >&2; probe_host="127.0.0.1"; panel_listen="" ;;
+          esac ;;
+        *:*)
+          # 裸 IPv6：URL 里须加方括号
+          probe_host="[$panel_listen]" ;;
+        *) probe_host="$panel_listen" ;;
+      esac
       if [ -n "$xpid" ] && command -v ss >/dev/null 2>&1; then
         owned=$(ss -tlnp 2>/dev/null | grep -F "pid=$xpid," || true)
       fi
@@ -1624,15 +1678,39 @@ tool_xui_restore_dir() {
       elif [ -n "$panel_port" ] && ! printf '%s\n' "$owned" | grep -qE "[:.]${panel_port}[[:space:]]"; then
         echo "验收未通过：面板端口 $panel_port 不在 x-ui 主进程监听里。" >&2
         restore_ok=0
+      elif [ -n "$panel_port" ] && [ -n "$panel_listen" ] \
+           && [ "$panel_listen" != "0.0.0.0" ] && [ "$panel_listen" != "::" ] \
+           && [ "$panel_listen" != "[::]" ] && [ "$panel_listen" != "*" ] \
+           && ! printf '%s\n' "$owned" | grep -qF "${panel_listen#\[}:$panel_port " \
+           && ! printf '%s\n' "$owned" | grep -qF "[$panel_listen]:$panel_port "; then
+        # 主机名型 webListen 在 ss 里显示为解析后 IP，上面两式都不命中时
+        # 只对 IP 型判定失败；主机名靠下面按名探活裁决。
+        case "$panel_listen" in
+          *[0-9]:*|*[0-9].[0-9]*)
+            echo "验收未通过：面板监听 $panel_listen:$panel_port 不在 x-ui 主进程监听里。" >&2
+            restore_ok=0 ;;
+          *)
+            echo "验收：x-ui PID $xpid 监听：$owned（webListen=$panel_listen 为主机名，按名探活）" ;;
+        esac
+        if [ "$restore_ok" -eq 1 ] && [ -n "$panel_port" ] && command -v curl >/dev/null 2>&1; then
+          probe=$(curl -k -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 "https://$probe_host:$panel_port/" 2>/dev/null || true)
+          case "$probe" in ''|000)
+            probe=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 "http://$probe_host:$panel_port/" 2>/dev/null || true) ;;
+          esac
+          case "$probe" in ''|000) echo "验收未通过：面板 $probe_host:$panel_port HTTP/HTTPS 探活无响应。" >&2; restore_ok=0 ;;
+            *) echo "验收：面板探活 HTTP $probe（$probe_host:$panel_port，webListen=${panel_listen:-通配}）。" ;; esac
+        elif [ "$restore_ok" -eq 1 ]; then
+          echo "提醒：面板端口无法从数据库确认或无 curl，未做探活，仅 PID 监听验收。"
+        fi
       else
         echo "验收：x-ui PID $xpid 监听：$owned"
         if [ -n "$panel_port" ] && command -v curl >/dev/null 2>&1; then
-          probe=$(curl -k -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 "https://127.0.0.1:$panel_port/" 2>/dev/null || true)
+          probe=$(curl -k -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 "https://$probe_host:$panel_port/" 2>/dev/null || true)
           case "$probe" in ''|000)
-            probe=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 "http://127.0.0.1:$panel_port/" 2>/dev/null || true) ;;
+            probe=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 "http://$probe_host:$panel_port/" 2>/dev/null || true) ;;
           esac
-          case "$probe" in ''|000) echo "验收未通过：面板端口 $panel_port 本机 HTTP/HTTPS 探活无响应。" >&2; restore_ok=0 ;;
-            *) echo "验收：面板本机探活 HTTP $probe（端口 $panel_port）。" ;; esac
+          case "$probe" in ''|000) echo "验收未通过：面板 $probe_host:$panel_port HTTP/HTTPS 探活无响应。" >&2; restore_ok=0 ;;
+            *) echo "验收：面板探活 HTTP $probe（$probe_host:$panel_port，webListen=${panel_listen:-通配}）。" ;; esac
         else
           echo "提醒：面板端口无法从数据库确认或无 curl，未做探活，仅 PID 监听验收。"
         fi
@@ -1813,7 +1891,7 @@ tool_xui_center() {
     if tool_xui_native_cmd >/dev/null 2>&1; then
       echo "3x-ui 已安装。回车=原生 x-ui 菜单；输入 2=搭子管理中心（备份菜单 6 / 恢复菜单 7 在那里）"
       printf '请选择 [回车原生 / 2 搭子管理中心]：'
-      local _xc; IFS= read -r _xc || _xc=""
+      local _xc; IFS=$' \t' read -r _xc || _xc=""
       if [ "$_xc" = "2" ]; then tool_xui_center_menu; return $?; fi
       tool_xui_native
       return $?
@@ -1871,7 +1949,7 @@ tool_xui_center_menu() {
     echo "  8 更新检查（只查不自动升级）"
     echo "  0 返回"
     printf '请选择 [0-8]：'
-    if ! IFS= read -r choice; then echo ""; return 0; fi
+    if ! IFS=$' \t' read -r choice; then echo ""; return 0; fi
     rc=0
     case "$choice" in
       0|"") return 0 ;;
@@ -2167,6 +2245,7 @@ tool_run_external() {
   echo "校验通过，开始运行 $id（退出后回到搭子）。"
   [ "$id" = tcpfit ] && tool_iperf3_guard_begin
   # args_str 是锁定表里的固定字符串，按空格拆分；env_str 同理只允许 VAR=value
+  local IFS=$' \t\n'
   local -a run_args=() run_env=()
   # shellcheck disable=SC2206
   [ -n "$args_str" ] && run_args=($args_str)
@@ -2209,11 +2288,43 @@ tool_run_external() {
   case "$id" in nodequality|netquality|hardwarequality) echo "注意：$id 以 root 运行、非沙箱隔离，会下载后续内容；已在私有临时目录运行（NodeQuality 另用临时 chroot，均非沙箱）。" ;; esac
   if [ "$id" = nodequality ]; then
     # 上游 post_cleanup 正常完成也 exit 1（真机实证：报告链接已生成
-    # 仍退出码 1）。tee 留日志，以报告链接为成功证据，不冒充也不误报。
-    # shellcheck disable=SC2016 # $1..$6 是内层 bash 的位置参数，故意不展开
-    ( cd "$tmpdir" && tool_run_tty bash -c 'env -i PATH="$1" HOME="$2" TERM="$3" LANG="$4" bash "$5" 2>&1 | tee "$6"; exit "${PIPESTATUS[0]}"' _ "$run_path" "${HOME:-/root}" "${TERM:-xterm}" "${LANG:-C.UTF-8}" "$script" "$tmpdir/nq.log" )
-    rc=$?
-    _nq_link=$(grep -ao 'https://nodequality.com/r/[^[:space:]]*' "$tmpdir/nq.log" 2>/dev/null | head -1)
+    # 仍退出码 1）。留日志提取报告链接为成功证据，不冒充也不误报。
+    # env 与其他外部工具一致透传 TMPDIR 与代理（此前漏传，代理环境下
+    # 下载 BenchOS 会直连失败）；TMPDIR 未设/不存在时用本次磁盘临时目录，
+    # 避免落到小 tmpfs 写满。run_env/run_args（锁定表）一并带上。
+    local nq_tmpdir="${TMPDIR:-}"
+    [ -n "$nq_tmpdir" ] && [ -d "$nq_tmpdir" ] || nq_tmpdir="$tmpdir"
+    local -a nq_env=(
+      "PATH=$run_path" "HOME=${HOME:-/root}" "TERM=${TERM:-xterm}"
+      "LANG=${LANG:-C.UTF-8}" "TMPDIR=$nq_tmpdir"
+    )
+    local _pv
+    for _pv in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY \
+               no_proxy NO_PROXY all_proxy ALL_PROXY; do
+      [ -n "${!_pv:-}" ] && nq_env+=("$_pv=${!_pv}")
+    done
+    [ "${#run_env[@]}" -gt 0 ] && nq_env+=("${run_env[@]}")
+    # 尽量保 TTY：tee 管道会让上游 stdout 不是终端（交互/颜色/进度
+    # 判定失真）。util-linux script 可用（-e 回传子进程退出码）时用它
+    # 分配 pty 并同步留日志；不可用才退回 tee，并如实说明。
+    local nq_cmd="" _tok
+    for _tok in env -i "${nq_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}"; do
+      nq_cmd="$nq_cmd $(printf '%q' "$_tok")"
+    done
+    if command -v script >/dev/null 2>&1 \
+       && script --help 2>&1 | grep -q -- '--return'; then
+      ( cd "$tmpdir" && tool_run_tty script -q -e -c "exec$nq_cmd" "$tmpdir/nq.log" )
+      rc=$?
+    else
+      echo "提醒：本机 script 不可用或不支持回传退出码，NodeQuality 输出经管道留日志（不是完整 TTY），交互提示以屏幕为准。"
+      # shellcheck disable=SC2016 # $1/$@ 是内层 bash 的位置参数，故意不展开
+      ( cd "$tmpdir" && tool_run_tty bash -c 'log=$1; shift; "$@" 2>&1 | tee "$log"; exit "${PIPESTATUS[0]}"' _ "$tmpdir/nq.log" env -i "${nq_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
+      rc=$?
+    fi
+    # script 日志含 ANSI/CR，先剥控制序列再提取链接，避免链接尾巴粘转义码
+    _nq_link=$(sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\x1b\][^\x07]*\x07//g' -e 's/\r//g' "$tmpdir/nq.log" 2>/dev/null \
+      | grep -ao 'https://nodequality.com/r/[^[:space:][:cntrl:]]*' | head -1)
+    _nq_link=$(printf '%s' "$_nq_link" | sed 's/[).,;]*$//')
     if [ -n "$_nq_link" ]; then
       echo ""
       echo "NodeQuality 报告链接（复制到浏览器打开）："
@@ -2224,12 +2335,14 @@ tool_run_external() {
       fi
     elif [ "$rc" -eq 0 ]; then
       echo "提醒：NodeQuality 已结束但没找到报告链接（可能上传失败），上面输出即完整结果。"
+    else
+      echo "NodeQuality 没有成功（退出码 $rc）且没找到报告链接，看上面输出排查，不要当成已生成报告。" >&2
     fi
   elif [ "${#run_env[@]}" -gt 0 ]; then
-    ( cd "$tmpdir" && tool_run_tty env -i PATH="$run_path" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" ${http_proxy:+http_proxy="$http_proxy"} ${https_proxy:+https_proxy="$https_proxy"} ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} ${no_proxy:+no_proxy="$no_proxy"} "${run_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
+    ( cd "$tmpdir" && tool_run_tty env -i PATH="$run_path" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" ${http_proxy:+http_proxy="$http_proxy"} ${https_proxy:+https_proxy="$https_proxy"} ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} ${no_proxy:+no_proxy="$no_proxy"} ${NO_PROXY:+NO_PROXY="$NO_PROXY"} ${all_proxy:+all_proxy="$all_proxy"} ${ALL_PROXY:+ALL_PROXY="$ALL_PROXY"} "${run_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
     rc=$?
   else
-    ( cd "$tmpdir" && tool_run_tty env -i PATH="$run_path" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" ${http_proxy:+http_proxy="$http_proxy"} ${https_proxy:+https_proxy="$https_proxy"} ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} ${no_proxy:+no_proxy="$no_proxy"} bash "$script" "${run_args[@]+"${run_args[@]}"}" )
+    ( cd "$tmpdir" && tool_run_tty env -i PATH="$run_path" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" ${http_proxy:+http_proxy="$http_proxy"} ${https_proxy:+https_proxy="$https_proxy"} ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} ${no_proxy:+no_proxy="$no_proxy"} ${NO_PROXY:+NO_PROXY="$NO_PROXY"} ${all_proxy:+all_proxy="$all_proxy"} ${ALL_PROXY:+ALL_PROXY="$ALL_PROXY"} bash "$script" "${run_args[@]+"${run_args[@]}"}" )
     rc=$?
   fi
   rm -rf "$tmpdir"
@@ -2248,6 +2361,7 @@ tool_run_external() {
 # 全局数组 TOOL_USER_ARGS，取消返回 2。
 TOOL_USER_ARGS=()
 tool_args_confirm() {
+  local IFS=$' \t\n'
   local prog="$1" raw="$2"; shift 2
   raw=$(printf '%s' "$raw" | tr '\t' ' ')
   local _had_f=0
@@ -2258,11 +2372,16 @@ tool_args_confirm() {
   [ "$_had_f" -eq 1 ] || set +f
   local w d is_del=0
   for w in "${TOOL_USER_ARGS[@]}"; do
-    for d in "$@"; do [ "$w" = "$d" ] && is_del=1; done
+    for d in "$@"; do
+      # 删除词可带 * 通配（如 --delete-*）；无通配时也认 --flag=value 形式，
+      # 防 --prune=true / --max-delete=0 这类写法绕过逐词相等判定。
+      # shellcheck disable=SC2053,SC2254 # $d 故意作通配模式匹配
+      case "$w" in $d|$d=*) is_del=1 ;; esac
+    done
   done
   echo "将运行：$prog ${TOOL_USER_ARGS[*]}"
   if [ "$is_del" -eq 1 ]; then
-    echo "警告：含删除类操作，先加 --dry-run 预览清单再执行。"
+    echo "警告：含删除/覆盖类操作，删掉的通常找不回；能预览的先预览（rclone 加 --dry-run，restic forget 加 --dry-run）再执行。"
     tool_require_fn confirm_danger "$prog 删除操作" || return 1
     confirm_danger "确认执行上面的完整命令吗？" || { echo "已取消。"; return 2; }
   else
@@ -2272,39 +2391,821 @@ tool_args_confirm() {
   return 0
 }
 
+# ---------- 已装归档工具管理（caddy/nezha/ddns） ----------
+# 原则：已装不重复下载覆盖、不动已有配置；升级只换程序文件本身，
+# 先备份旧程序、原子替换、验证新版与服务状态，失败自动回滚旧程序
+# 并再次验证。停止/重启/升级/部署服务都要危险确认。
+
+tool_archive_cmd_name() {
+  case "$1" in
+    caddy) echo "caddy" ;; nezha) echo "nezha-agent" ;; ddns) echo "ddns-go" ;;
+    restic) echo "restic" ;; rclone) echo "rclone" ;; *) echo "$1" ;;
+  esac
+}
+tool_archive_svc_name() {
+  case "$1" in
+    caddy) echo "caddy" ;; nezha) echo "nezha-agent" ;; ddns) echo "ddns-go" ;;
+    *) echo "" ;;
+  esac
+}
+tool_archive_ver_arg() {
+  case "$1" in ddns) echo "-v" ;; nezha|caddy) echo "version" ;; *) echo "--version" ;; esac
+}
+tool_archive_bin_version() { # $1=id $2=bin -> 首行版本，拿不到输出空
+  local out=""
+  [ -x "$2" ] || { printf '%s' ""; return 0; }
+  if command -v timeout >/dev/null 2>&1; then
+    out=$(timeout 5 "$2" "$(tool_archive_ver_arg "$1")" 2>/dev/null | head -n 1)
+  else
+    out=$("$2" "$(tool_archive_ver_arg "$1")" 2>/dev/null | head -n 1)
+  fi
+  printf '%s' "$out"
+}
+# 原子替换文件：同目录随机临时名写入后 mv，防预置软链接写穿。
+tool_atomic_replace_file() { # $1=src $2=dest $3=mode
+  local tmp
+  mkdir -p "$(dirname "$2")" || return 1
+  [ ! -L "$2" ] || { echo "拒绝替换软链接：$2" >&2; return 1; }
+  tmp=$(mktemp "$(dirname "$2")/.vpsdazi-replace.XXXXXX") || return 1
+  if cp "$1" "$tmp" && chmod "$3" "$tmp" && mv -f "$tmp" "$2"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+# 原子写文本文件（unit/Caddyfile）：内容从 stdin，随机临时名后 mv。
+tool_atomic_write_file() { # $1=dest $2=mode
+  local tmp
+  mkdir -p "$(dirname "$1")" || return 1
+  [ ! -L "$1" ] || { echo "拒绝写入软链接：$1" >&2; return 1; }
+  tmp=$(mktemp "$(dirname "$1")/.vpsdazi-write.XXXXXX") || return 1
+  if cat > "$tmp" && chmod "$2" "$tmp" && mv -f "$tmp" "$1"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+tool_archive_backup_bin() { # $1=cmd_name $2=dest -> 输出备份路径
+  local bak_dir bak
+  if declare -F state_dir >/dev/null 2>&1; then bak_dir="$(state_dir)/backups/tool-bin";
+  else bak_dir="${TMPDIR:-/tmp}/vpsdazi-tool-bin"; fi
+  mkdir -p "$bak_dir" 2>/dev/null && chmod 700 "$bak_dir" 2>/dev/null
+  [ ! -L "$bak_dir" ] || return 1
+  bak=$(mktemp "$bak_dir/$1.bak-$(date +%Y%m%d%H%M%S).XXXXXX") || return 1
+  if cp -p "$2" "$bak" && chmod 600 "$bak" && cmp -s "$2" "$bak"; then
+    printf '%s' "$bak"; return 0
+  fi
+  rm -f "$bak"
+  return 1
+}
+tool_svc_state() { # $1=svc -> is-active 值或 unknown
+  command -v systemctl >/dev/null 2>&1 || { echo "unknown"; return 0; }
+  local st; st=$(systemctl is-active "$1" 2>/dev/null)
+  printf '%s' "${st:-unknown}"
+}
+tool_svc_enabled() {
+  command -v systemctl >/dev/null 2>&1 || { echo "unknown"; return 0; }
+  local st; st=$(systemctl is-enabled "$1" 2>/dev/null)
+  printf '%s' "${st:-unknown}"
+}
+tool_svc_state_zh() {
+  case "$(tool_svc_state "$1")" in
+    active) echo "运行中（active）" ;; inactive) echo "已停止（inactive）" ;;
+    failed) echo "启动失败（failed）" ;; activating) echo "启动中（activating）" ;;
+    deactivating) echo "停止中（deactivating）" ;; *) echo "无法确认" ;;
+  esac
+}
+tool_svc_enabled_zh() {
+  case "$(tool_svc_enabled "$1")" in
+    enabled) echo "已开启（enabled）" ;; disabled) echo "未开启（disabled）" ;;
+    masked) echo "已屏蔽（masked）" ;; static) echo "静态（static，随依赖启动）" ;;
+    *) echo "无法确认" ;;
+  esac
+}
+# 有界等待服务到目标状态：$1=svc $2=active|inactive
+tool_svc_wait() {
+  local i=0 st
+  while [ "$i" -lt 10 ]; do
+    st=$(tool_svc_state "$1")
+    if [ "$2" = "active" ] && [ "$st" = "active" ]; then return 0; fi
+    if [ "$2" = "inactive" ] && [ "$st" != "active" ] && [ "$st" != "activating" ]; then return 0; fi
+    sleep 1; i=$((i + 1))
+  done
+  [ "$(tool_svc_state "$1")" = "$2" ]
+}
+tool_svc_restart_verified() { # $1=id $2=svc
+  tool_require_fn confirm_danger "重启 $2" || return 1
+  confirm_danger "确认重启 $2 服务吗？重启期间该服务短暂中断，输入 y 继续。" \
+    || { echo "已取消，没有重启 $2。"; return 2; }
+  if systemctl restart "$2" 2>/dev/null && tool_svc_wait "$2" active; then
+    echo "$2 已重启并验证运行（$(tool_svc_state_zh "$2")，开机自启$(tool_svc_enabled_zh "$2")）。"
+    tool_history run "$1 exists restart verified"
+    return 0
+  fi
+  echo "警告：$2 重启后未验证运行（$(tool_svc_state_zh "$2")），查 systemctl status $2；journalctl -u $2 -n 50" >&2
+  tool_history run "$1 exists restart unverified"
+  return 1
+}
+tool_svc_stop_verified() { # $1=id $2=svc $3=停后影响说明
+  if [ "$(tool_svc_state "$2")" != "active" ]; then
+    echo "$2 当前没有在运行（$(tool_svc_state_zh "$2")），不用停。开机自启$(tool_svc_enabled_zh "$2")，重启机器后仍可能自动启动。"
+    return 0
+  fi
+  tool_require_fn confirm_danger "停止 $2" || return 1
+  confirm_danger "确认停止 $2 服务吗？$3 输入 y 继续。" \
+    || { echo "已取消，没有停止 $2。"; return 2; }
+  if systemctl stop "$2" 2>/dev/null && tool_svc_wait "$2" inactive; then
+    echo "$2 已停止并验证（$(tool_svc_state_zh "$2")）。开机自启状态未改（$(tool_svc_enabled_zh "$2")），重启机器后可能自动启动；彻底禁用：systemctl disable $2。"
+    tool_history run "$1 exists stop verified"
+    return 0
+  fi
+  echo "警告：$2 停止未验证（$(tool_svc_state_zh "$2")），查 systemctl status $2。" >&2
+  tool_history run "$1 exists stop unverified"
+  return 1
+}
+# 下载锁定版归档并解出程序：$1=id $2=tmpdir，成功把路径放 TOOL_ARCHIVE_BIN
+TOOL_ARCHIVE_BIN=""
+tool_archive_fetch_locked() {
+  local id="$1" tmpdir="$2" arch lock_line url sha actual
+  TOOL_ARCHIVE_BIN=""
+  arch=$(uname -m 2>/dev/null || echo unknown)
+  lock_line=$(tool_lock_binary "$id" "$arch")
+  url=$(printf '%s' "$lock_line" | cut -f1); sha=$(printf '%s' "$lock_line" | cut -f2)
+  if [ -z "$url" ] || [ -z "$sha" ]; then
+    echo "$id 暂不支持架构 $arch，未执行。" >&2; return 2
+  fi
+  tool_ensure_deps "$id" || return 1
+  command -v curl >/dev/null 2>&1 || { echo "没有 curl，未执行。" >&2; return 1; }
+  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
+    "$url" -o "$tmpdir/pkg" || { echo "下载锁定版失败，未替换现有程序。" >&2; return 1; }
+  actual=$(tool_sha256_of "$tmpdir/pkg")
+  [ "$actual" = "$sha" ] || { echo "锁定版校验不符，已中止，未替换现有程序。期望 $sha，实际 ${actual:-无法计算}。" >&2; return 1; }
+  mkdir -p "$tmpdir/x" || return 1
+  case "$url" in
+    *.tar.gz|*.tgz) tar --no-same-owner -xzf "$tmpdir/pkg" -C "$tmpdir/x" ;;
+    *.zip) unzip -q -o "$tmpdir/pkg" -d "$tmpdir/x" ;;
+    *.bz2) bunzip2 -kc "$tmpdir/pkg" > "$tmpdir/x/restic" ;;
+    *) echo "锁定包格式无法确认，未执行。" >&2; return 1 ;;
+  esac || { echo "解包锁定版失败，未替换现有程序。" >&2; return 1; }
+  case "$id" in
+    caddy) TOOL_ARCHIVE_BIN=$(find "$tmpdir/x" -name caddy -type f | head -1) ;;
+    nezha) TOOL_ARCHIVE_BIN=$(find "$tmpdir/x" -name 'nezha-agent*' -type f | head -1) ;;
+    ddns) TOOL_ARCHIVE_BIN=$(find "$tmpdir/x" -name ddns-go -type f | head -1) ;;
+    restic) TOOL_ARCHIVE_BIN="$tmpdir/x/restic" ;;
+    rclone) TOOL_ARCHIVE_BIN=$(find "$tmpdir/x" -name rclone -type f | head -1) ;;
+  esac
+  if [ -z "$TOOL_ARCHIVE_BIN" ] || [ ! -f "$TOOL_ARCHIVE_BIN" ]; then
+    echo "锁定包内没找到程序，未替换现有程序。" >&2; return 1
+  fi
+  chmod +x "$TOOL_ARCHIVE_BIN" || return 1
+  return 0
+}
+# 升级到锁定版：备份旧程序 -> 原子替换 -> 验证版本/服务 -> 失败回滚。
+# 只换程序文件，配置文件一律不动。服务原来没在跑，升级后也不擅自启动。
+tool_archive_upgrade_locked() { # $1=id $2=svc(可空) $3=dest
+  local id="$1" svc="$2" dest="$3"
+  local cmd_name locked old_ver was_active=0
+  cmd_name=$(tool_archive_cmd_name "$id")
+  locked=$(tool_lock_field "$id" version)
+  old_ver=$(tool_archive_bin_version "$id" "$dest")
+  [ -n "$svc" ] && [ "$(tool_svc_state "$svc")" = "active" ] && was_active=1
+  echo "升级 $cmd_name 到搭子锁定版 ${locked:-无法确认}（当前：${old_ver:-无法确认}）。"
+  echo "只替换程序文件 $dest，已有配置不改动；旧程序先备份，新版验证失败自动回滚。"
+  [ "$was_active" -eq 1 ] && echo "服务 $svc 正在运行，替换后会重启它验证新版，期间短暂中断。"
+  tool_require_fn confirm_danger "升级 $cmd_name" || return 1
+  confirm_danger "确认升级 $cmd_name 到锁定版 ${locked:-} 吗？输入 y 继续。" \
+    || { echo "已取消，没有升级 $cmd_name。"; return 2; }
+  local tmpdir new_bin new_ver bak=""
+  tmpdir=$(mktemp -d "$(tool_tmp_base "$id")/vpsdazi-tool.XXXXXX") || return 1
+  if ! tool_archive_fetch_locked "$id" "$tmpdir"; then
+    rm -rf "$tmpdir"; return 1
+  fi
+  new_bin="$TOOL_ARCHIVE_BIN"
+  new_ver=$(tool_archive_bin_version "$id" "$new_bin")
+  if [ -z "$new_ver" ]; then
+    echo "新版程序运行验证失败（版本命令无输出），未替换现有程序。" >&2
+    rm -rf "$tmpdir"; return 1
+  fi
+  echo "锁定版校验通过，新版版本：$new_ver"
+  if [ -e "$dest" ]; then
+    bak=$(tool_archive_backup_bin "$cmd_name" "$dest") \
+      || { echo "备份旧程序失败，未升级。" >&2; rm -rf "$tmpdir"; return 1; }
+    echo "旧程序已备份并校验：$bak"
+  fi
+  if ! tool_atomic_replace_file "$new_bin" "$dest" 755; then
+    echo "原子替换 $dest 失败，现有程序未动（备份在 ${bak:-无}）。" >&2
+    rm -rf "$tmpdir"; return 1
+  fi
+  # 验证：装到位的版本必须与新版一致；原在跑的服务重启后必须 active
+  local ok=1 installed_ver
+  installed_ver=$(tool_archive_bin_version "$id" "$dest")
+  [ "$installed_ver" = "$new_ver" ] || ok=0
+  if [ "$ok" -eq 1 ] && [ "$was_active" -eq 1 ]; then
+    if systemctl restart "$svc" 2>/dev/null && tool_svc_wait "$svc" active; then
+      echo "服务 $svc 已用新版重启并验证运行（运行中）。"
+    else
+      ok=0
+      echo "新版服务重启未验证运行（$(tool_svc_state_zh "$svc")）。" >&2
+    fi
+  fi
+  if [ "$ok" -eq 1 ]; then
+    rm -rf "$tmpdir"
+    echo "升级完成：${old_ver:-旧版} -> $installed_ver。配置未改动；旧程序备份保留在 ${bak:-无}，确认稳定前不要删。"
+    [ "$was_active" -eq 0 ] && [ -n "$svc" ] && echo "服务 $svc 原来没在运行，升级后仍保持停止，没有擅自启动。"
+    tool_history run "$id upgrade locked verified"
+    return 0
+  fi
+  # 回滚：原子恢复旧程序，原在跑的服务重启并验证
+  echo "新版验证未通过，正在回滚旧程序……" >&2
+  if [ -n "$bak" ] && tool_atomic_replace_file "$bak" "$dest" 755; then
+    local rb_ver; rb_ver=$(tool_archive_bin_version "$id" "$dest")
+    if [ "$was_active" -eq 1 ]; then
+      if systemctl restart "$svc" 2>/dev/null && tool_svc_wait "$svc" active; then
+        echo "已回滚到旧程序（$rb_ver）并验证服务运行。备份保留在 $bak，请看 journalctl -u $svc -n 50 排查新版失败原因。" >&2
+        tool_history run "$id upgrade failed rolled-back-verified"
+        rm -rf "$tmpdir"; return 1
+      fi
+      echo "已回滚旧程序（$rb_ver），但服务未验证运行（is-active=$(tool_svc_state "$svc")），不要当成已恢复；查 systemctl status $svc。" >&2
+      tool_history run "$id upgrade failed rollback-unverified"
+      rm -rf "$tmpdir"; return 1
+    fi
+    echo "已回滚到旧程序（$rb_ver）。备份保留在 $bak。" >&2
+    tool_history run "$id upgrade failed rolled-back-verified"
+    rm -rf "$tmpdir"; return 1
+  fi
+  echo "回滚未完成：旧程序备份 ${bak:-不存在} 无法恢复到 $dest，请人工处理，不要当成已恢复。" >&2
+  tool_history run "$id upgrade failed rollback-incomplete"
+  rm -rf "$tmpdir"
+  return 1
+}
+# Caddy 完整部署：systemd 服务（开机自启、崩溃自动重启、journal 日志）、
+# 专用 caddy 用户、配置/数据/日志目录、默认 Caddyfile（已有不覆盖）、
+# 部署前后 caddy validate 验证，启动失败回滚 unit 并明说结果。
+tool_caddy_paths() {
+  CADDY_BIN=$(tool_sysroot_path /usr/local/bin/caddy)
+  CADDY_CONF_DIR=$(tool_sysroot_path /etc/caddy)
+  CADDY_CONF="$CADDY_CONF_DIR/Caddyfile"
+  CADDY_DATA_DIR=$(tool_sysroot_path /var/lib/caddy)
+  CADDY_LOG_DIR=$(tool_sysroot_path /var/log/caddy)
+  CADDY_WWW_DIR=$(tool_sysroot_path /var/www/html)
+  CADDY_UNIT=$(tool_sysroot_path /etc/systemd/system/caddy.service)
+}
+tool_caddy_validate() { # $1=bin $2=conf；尽量以 caddy 用户验证可读性
+  [ -f "$2" ] || return 1
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && id caddy >/dev/null 2>&1 \
+     && command -v runuser >/dev/null 2>&1; then
+    runuser -u caddy -- "$1" validate --config "$2" --adapter caddyfile
+  else
+    "$1" validate --config "$2" --adapter caddyfile
+  fi
+}
+tool_caddy_unit_content() {
+  cat <<'EOF'
+[Unit]
+Description=Caddy
+Documentation=https://caddyserver.com/docs/
+After=network.target network-online.target
+Requires=network-online.target
+
+[Service]
+Type=notify
+User=caddy
+Group=caddy
+Environment=HOME=/var/lib/caddy
+Environment=XDG_DATA_HOME=/var/lib/caddy/.local/share
+Environment=XDG_CONFIG_HOME=/var/lib/caddy/.config
+ExecStart=/usr/local/bin/caddy run --environ --config /etc/caddy/Caddyfile
+ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --force
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+PrivateTmp=true
+ProtectSystem=full
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=caddy
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+tool_caddy_default_conf() {
+  cat <<'EOF'
+:80 {
+	root * /var/www/html
+	file_server
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 10MiB
+			roll_keep 5
+			roll_keep_for 720h
+		}
+	}
+}
+EOF
+}
+# 从 Caddyfile 站点地址推导网站监听端口（只看顶层站点头，
+# 不把 reverse_proxy 上游端口算进来）：域名默认 80+443（自动 HTTPS
+# 与跳转/验证），显式 :端口 只算该端口，http:// 只算 80 或显式端口。
+tool_caddy_site_ports() { # $1=Caddyfile -> 空格分隔端口
+  [ -f "$1" ] || { echo "80 443"; return 0; }
+  awk '
+    {
+      line=$0
+      sub(/#.*/, "", line)
+      if (depth == 0 && line ~ /\{/) {
+        header=line; sub(/\{.*/, "", header)
+        n=split(header, toks, /[[:space:],]+/)
+        for (i=1; i<=n; i++) {
+          t=toks[i]
+          if (t == "") continue
+          scheme=""
+          if (t ~ /^https:\/\//) { scheme="https"; sub(/^https:\/\//, "", t) }
+          else if (t ~ /^http:\/\//) { scheme="http"; sub(/^http:\/\//, "", t) }
+          sub(/\/.*/, "", t)
+          if (t ~ /^localhost(:[0-9]+)?$/ || t ~ /^127\./) continue
+          port=""
+          if (t ~ /:[0-9]+$/) { port=t; sub(/^.*:/, "", port) }
+          if (port != "") {
+            print port
+            if (scheme == "https" || (scheme == "" && port == 443)) print 80
+          } else if (scheme == "http") {
+            print 80
+          } else if (t ~ /\./) {
+            print 80; print 443
+          }
+        }
+      }
+      depth += gsub(/\{/, "{", line) - gsub(/\}/, "}", line)
+      if (depth < 0) depth=0
+    }' "$1" 2>/dev/null | sort -un | tr '\n' ' ' | sed 's/ $//'
+}
+# Caddy 部署成功后：UFW 已启用时可选放行网站端口（随 Caddy 配置走）。
+# 只新增 allow 规则、不改已有规则、不擅自启用 UFW（启用前须先放行
+# SSH 防失联，那是一条龙防火墙步的事）。面板端口不直接放行公网：
+# 面板经 Caddy 反代时只放行 Caddy 网站端口，面板本身保持本机/隧道。
+tool_caddy_ufw_offer() { # $1=Caddyfile
+  local ports port ans status
+  ports=$(tool_caddy_site_ports "$1")
+  [ -n "$ports" ] || ports="80 443"
+  echo "网站端口（按 Caddyfile 推导）：$ports（TCP）"
+  echo "提醒：面板端口不要直接放行公网；面板经 Caddy 反代时只放行上面的网站端口，面板本身保持本机监听或走 SSH 隧道。云安全组也要放行同样端口，本机 UFW 放行不等于公网可达。"
+  if ! command -v ufw >/dev/null 2>&1; then
+    echo "本机没装 UFW，没有要放行的本机防火墙规则；请确认云安全组已放行 $ports。"
+    return 0
+  fi
+  status=$(ufw status 2>/dev/null | head -n 1)
+  case "$status" in
+    *inactive*|*未激活*)
+      echo "UFW 未启用，不擅自启用（启用前必须先放行 SSH 端口防失联，请走一条龙防火墙步）；当前网站端口不受 UFW 拦截，确认云安全组放行 $ports 即可。"
+      return 0 ;;
+    *active*|*激活*) ;;
+    *)
+      echo "UFW 状态无法确认（${status:-无输出}），没有改动防火墙；手动 ufw status 核对网站端口 $ports 是否放行。" >&2
+      return 0 ;;
+  esac
+  echo "UFW 已启用。当前与网站端口相关的规则："
+  local shown=0
+  for port in $ports; do
+    if ufw status 2>/dev/null | grep -E "^${port}/tcp[[:space:]]" ; then shown=1; fi
+  done
+  [ "$shown" -eq 0 ] && echo "  （没看到 $ports 的放行规则，外网可能打不开站点）"
+  local ports_tcp=""; for port in $ports; do ports_tcp="$ports_tcp $port/tcp"; done
+  printf '现在用 UFW 放行网站端口%s 吗？（所有来源可连，只新增规则不改已有规则）[y 放行 / 回车不放行]：' "$ports_tcp"
+  IFS=$' \t' read -r ans || ans=""
+  case "$ans" in
+    y|Y) ;;
+    *) echo "没有放行 UFW 网站端口；外网打不开时手动执行：$(for port in $ports; do printf 'ufw allow %s/tcp；' "$port"; done)"
+       return 0 ;;
+  esac
+  tool_require_fn confirm_danger "UFW 放行 Caddy 网站端口" || return 0
+  if ! confirm_danger "确认放行$ports_tcp 给所有来源吗？网站/反代的面板登录页将对公网可见，必须强密码。输入 y 继续。"; then
+    echo "已取消，没有放行 UFW 网站端口。"
+    return 0
+  fi
+  for port in $ports; do
+    case "$port" in ''|*[!0-9]*) continue ;; esac
+    if ufw allow "$port/tcp" comment 'vpsdazi caddy' >/dev/null 2>&1 \
+       && ufw status 2>/dev/null | grep -qE "^${port}/tcp[[:space:]]+ALLOW"; then
+      echo "UFW 已放行并验证：$port/tcp"
+      tool_history run "caddy ufw allow $port/tcp verified"
+    else
+      echo "警告：UFW 放行 $port/tcp 未验证（ufw status 没看到 ALLOW），手动 ufw allow $port/tcp 后 ufw status 核对。" >&2
+      tool_history run "caddy ufw allow $port/tcp unverified"
+    fi
+  done
+  return 0
+}
+# unit 的 ExecStart 可执行路径（systemctl show 解析，精确比对；
+# cat+grep 会被注释/ExecStartPre/drop-in 覆盖/caddy-evil 子串误判）
+tool_unit_execstart_path() { # svc
+  local _v; _v=$(systemctl show -p ExecStart --value "$1" 2>/dev/null | head -n1)
+  case "$_v" in
+    *'path='*) printf '%s' "$_v" | sed -n 's/.*path=\([^ ;]*\).*/\1/p' ;;
+    /*) printf '%s' "${_v%% *}" ;;
+    *) printf '' ;;
+  esac
+}
+tool_unit_is_ours() { # svc cmd_name [unit_file]
+  local _p; _p=$(tool_unit_execstart_path "$1")
+  [ "$_p" = "/usr/local/bin/$2" ] && return 0
+  # show 拿不到时退到 unit 文件精确行（行首 ExecStart=路径 空格/行尾）
+  if [ -z "$_p" ] && [ -n "${3:-}" ] && [ -f "$3" ]; then
+    grep -Eq "^ExecStart=/usr/local/bin/$2([[:space:]]|$)" "$3" 2>/dev/null && return 0
+  fi
+  return 1
+}
+tool_caddy_deploy_service() {
+  tool_caddy_paths
+  local bin="$CADDY_BIN"
+  if [ ! -x "$bin" ]; then
+    echo "没找到 Caddy 程序 $bin，先完成安装再部署服务。" >&2; return 1
+  fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
+    echo "部署 Caddy 服务需要 root（建用户、写 systemd unit、绑 80/443）。" >&2
+    tool_xui_sudo_hint; return 2
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    echo "没有 systemctl，无法部署 systemd 服务；Caddy 程序已装好，可手动 caddy run --config Caddyfile 前台运行。" >&2
+    return 1
+  fi
+  # 已有 unit 自管判定：ExecStart 不指向本程序就不接管、不覆盖
+  local unit_exists=0 unit_ours=0
+  if systemctl cat caddy >/dev/null 2>&1 || [ -f "$CADDY_UNIT" ]; then
+    unit_exists=1
+    if tool_unit_is_ours caddy caddy "$CADDY_UNIT"; then unit_ours=1; fi
+  fi
+  if [ "$unit_exists" -eq 1 ] && [ "$unit_ours" -eq 0 ]; then
+    echo "检测到自管的 caddy 服务（ExecStart 不指向 /usr/local/bin/caddy），不接管、不覆盖你的 unit 与配置。请用你自己的方式管理，或改名后重跑。" >&2
+    return 2
+  fi
+  if [ "$(tool_svc_enabled caddy)" = "masked" ]; then
+    echo "caddy 服务被 masked（已屏蔽），搭子不会自动解除。手动解除：systemctl unmask caddy 后再运行。" >&2
+    return 2
+  fi
+  local was_active=0
+  [ "$(tool_svc_state caddy)" = "active" ] && was_active=1
+  # 已有配置先验证，验证不过不部署、不重启正在跑的服务
+  if [ -f "$CADDY_CONF" ]; then
+    echo "已有 Caddyfile：$CADDY_CONF（不覆盖），先验证配置……"
+    if ! tool_caddy_validate "$bin" "$CADDY_CONF"; then
+      echo "现有 Caddyfile 验证未通过，已停止部署，没有改动配置、没有重启服务。改好配置后重跑，或手动 caddy validate --config $CADDY_CONF --adapter caddyfile 看报错。" >&2
+      return 1
+    fi
+    echo "现有 Caddyfile 验证通过。"
+  fi
+  echo "将部署 Caddy 为 systemd 服务："
+  echo "  程序 $bin（版本 $(tool_archive_bin_version caddy "$bin")）"
+  echo "  配置 $CADDY_CONF$([ -f "$CADDY_CONF" ] && echo '（已有，保留不覆盖）' || echo '（新建默认站点 :80，静态目录 /var/www/html，访问日志 /var/log/caddy/access.log）')"
+  echo "  专用用户 caddy、数据目录 /var/lib/caddy、日志 journal（journalctl -u caddy）"
+  echo "  开机自启、崩溃自动重启（Restart=on-failure）；会占用配置里写的端口（默认 80）；部署成功后会询问是否用 UFW 放行网站端口（可选，不放行也能部署）"
+  if command -v ss >/dev/null 2>&1 && [ "$was_active" -eq 0 ]; then
+    local busy
+    busy=$(ss -tln 2>/dev/null | grep -E '[:.](80|443)[[:space:]]' || true)
+    [ -n "$busy" ] && echo "提醒：80/443 已有监听，Caddy 启动可能因端口被占失败（不会杀掉占用进程）：$busy"
+  fi
+  tool_require_fn confirm_danger "部署 Caddy 服务" || return 1
+  confirm_danger "确认部署 Caddy systemd 服务并启动吗？输入 y 继续。" \
+    || { echo "已取消，没有部署 Caddy 服务（程序已装好，可手动运行）。"; return 2; }
+  # 专用用户/组（已有不改动；uid 为 0 的同名账号拒绝）
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then
+    if id caddy >/dev/null 2>&1; then
+      if [ "$(id -u caddy 2>/dev/null)" = "0" ]; then
+        echo "caddy 账号 uid 为 0，不安全，拒绝部署。" >&2; return 1
+      fi
+    elif command -v useradd >/dev/null 2>&1; then
+      useradd --system --home-dir /var/lib/caddy --shell /usr/sbin/nologin \
+        --comment "Caddy web server" caddy \
+        || { echo "创建 caddy 系统用户失败，未部署服务。" >&2; return 1; }
+      echo "已创建专用系统用户 caddy（nologin）。"
+    else
+      echo "没有 useradd 且无 caddy 用户，无法以专用用户部署，未部署服务。" >&2; return 1
+    fi
+  fi
+  # 目录与权限
+  local d
+  for d in "$CADDY_CONF_DIR" "$CADDY_DATA_DIR" "$CADDY_LOG_DIR" "$CADDY_WWW_DIR"; do
+    if [ -L "$d" ]; then echo "目录是软链接，拒绝部署：$d" >&2; return 1; fi
+    mkdir -p "$d" || { echo "建目录失败：$d，未部署服务。" >&2; return 1; }
+  done
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then
+    chown root:caddy "$CADDY_CONF_DIR" && chmod 750 "$CADDY_CONF_DIR" \
+      && chown caddy:caddy "$CADDY_DATA_DIR" "$CADDY_LOG_DIR" \
+      && chmod 750 "$CADDY_DATA_DIR" "$CADDY_LOG_DIR" \
+      || { echo "目录属主/权限设置失败，未部署服务。" >&2; return 1; }
+  fi
+  # 默认站点首页（已有不覆盖）
+  if [ ! -e "$CADDY_WWW_DIR/index.html" ] && [ ! -f "$CADDY_CONF" ]; then
+    printf '<!doctype html><title>Caddy</title><h1>Caddy is running</h1>\n' \
+      | tool_atomic_write_file "$CADDY_WWW_DIR/index.html" 644 \
+      || echo "提醒：默认首页写入失败，不影响服务部署。" >&2
+  fi
+  # 默认 Caddyfile（已有绝不覆盖）
+  local conf_created=0
+  if [ ! -f "$CADDY_CONF" ]; then
+    tool_caddy_default_conf | tool_atomic_write_file "$CADDY_CONF" 640 \
+      || { echo "写默认 Caddyfile 失败，未部署服务。" >&2; return 1; }
+    conf_created=1
+    [ "${VPSDAZI_TEST_MODE:-}" = "1" ] || chown root:caddy "$CADDY_CONF" 2>/dev/null || true
+    echo "已生成默认 Caddyfile：$CADDY_CONF（:80 静态站点，改成你的域名/反代后重启服务）"
+  fi
+  if ! tool_caddy_validate "$bin" "$CADDY_CONF"; then
+    echo "Caddyfile 验证未通过，未启用服务。配置在 $CADDY_CONF，改好后重跑部署。" >&2
+    return 1
+  fi
+  echo "Caddyfile 验证通过。"
+  # unit：内容一致不重写；不同则备份后原子替换，启动失败可回滚
+  local unit_tmp unit_bak="" unit_changed=0
+  unit_tmp=$(mktemp "${TMPDIR:-/tmp}/vpsdazi-caddy-unit.XXXXXX") || return 1
+  tool_caddy_unit_content > "$unit_tmp"
+  if [ -f "$CADDY_UNIT" ] && cmp -s "$unit_tmp" "$CADDY_UNIT"; then
+    echo "systemd unit 已是搭子部署版，不重写。"
+  else
+    if [ -f "$CADDY_UNIT" ]; then
+      unit_bak=$(tool_archive_backup_bin "caddy.service" "$CADDY_UNIT") \
+        || { echo "备份现有 unit 失败，未部署服务。" >&2; rm -f "$unit_tmp"; return 1; }
+      echo "现有 unit 已备份：$unit_bak"
+    fi
+    if ! tool_atomic_replace_file "$unit_tmp" "$CADDY_UNIT" 644; then
+      echo "写 systemd unit 失败，未部署服务。" >&2; rm -f "$unit_tmp"; return 1
+    fi
+    unit_changed=1
+    echo "已写入 systemd unit：$CADDY_UNIT（开机自启、Restart=on-failure、日志 journal）"
+  fi
+  rm -f "$unit_tmp"
+  systemctl daemon-reload 2>/dev/null || { echo "systemctl daemon-reload 失败，未启用服务。" >&2; return 1; }
+  systemctl enable caddy >/dev/null 2>&1 || true
+  # 启动/重启：原在跑且 unit 没变就不打断；否则 restart 并验证
+  local start_ok=1
+  if [ "$was_active" -eq 1 ] && [ "$unit_changed" -eq 0 ] && [ "$conf_created" -eq 0 ]; then
+    echo "Caddy 已在运行且配置/unit 未变，不重启打断现有站点。"
+  elif systemctl restart caddy 2>/dev/null && tool_svc_wait caddy active; then
+    echo "Caddy 服务已启动。"
+  else
+    start_ok=0
+  fi
+  if [ "$start_ok" -eq 1 ] && [ "$(tool_svc_state caddy)" = "active" ] \
+     && [ "$(tool_svc_enabled caddy)" = "enabled" ]; then
+    echo "Caddy 部署完成并验证：运行中，开机自启已开启，版本 $(tool_archive_bin_version caddy "$bin")。"
+    echo "配置 $CADDY_CONF；改配置后先 caddy validate --config $CADDY_CONF --adapter caddyfile，再 systemctl reload caddy。"
+    echo "日志：journalctl -u caddy -f$([ "$conf_created" -eq 1 ] && echo '；访问日志 /var/log/caddy/access.log')"
+    echo "停服务：systemctl stop caddy；关自启：systemctl disable caddy。"
+    tool_caddy_ufw_offer "$CADDY_CONF"
+    tool_history run "caddy deploy service verified"
+    return 0
+  fi
+  echo "警告：Caddy 服务未验证运行（$(tool_svc_state_zh caddy)，开机自启$(tool_svc_enabled_zh caddy)）。最近日志：" >&2
+  journalctl -u caddy -n 30 --no-pager 2>/dev/null >&2 || true
+  # 回滚 unit：有备份恢复备份；新建的 unit 则移除并 disable，避免留坏服务
+  if [ "$unit_changed" -eq 1 ]; then
+    if [ -n "$unit_bak" ] && tool_atomic_replace_file "$unit_bak" "$CADDY_UNIT" 644; then
+      systemctl daemon-reload 2>/dev/null || true
+      if [ "$was_active" -eq 1 ] && systemctl restart caddy 2>/dev/null && tool_svc_wait caddy active; then
+        echo "已回滚到原 unit 并验证 Caddy 恢复运行；新部署未生效，配置未改动。" >&2
+      else
+        echo "已回滚到原 unit，但 Caddy 未验证运行，不要当成已恢复；查 systemctl status caddy。" >&2
+      fi
+    elif [ -z "$unit_bak" ]; then
+      systemctl disable caddy >/dev/null 2>&1 || true
+      rm -f "$CADDY_UNIT"
+      systemctl daemon-reload 2>/dev/null || true
+      echo "已移除本次新建的 unit 并关闭自启，没有留下坏服务；Caddyfile 保留在 $CADDY_CONF，排查端口/配置后重跑部署。" >&2
+    fi
+  fi
+  tool_history run "caddy deploy service unverified"
+  return 1
+}
+# ddns-go 装后台服务（新装与已装无服务共用）：不覆盖已有配置，
+# -s install 只装 unit；启用并验证 is-active/is-enabled。
+tool_ddns_install_service() { # $1=bin $2=quiet 时不重复隧道说明（调用方已打印）
+  local bin="$1"
+  if [ "${2:-}" != "quiet" ]; then
+    echo "ddns-go Web 界面只绑本机 http://127.0.0.1:9876，远程 VPS 先在自己电脑开 SSH 隧道再打开："
+    echo "  ssh -L 9876:127.0.0.1:9876 root@你的VPS地址"
+    echo "  然后浏览器打开 http://127.0.0.1:9876"
+  fi
+  if "$bin" -s install -l 127.0.0.1:9876; then
+    systemctl enable --now ddns-go 2>/dev/null || true
+    if [ "$(systemctl is-active ddns-go 2>/dev/null)" = "active" ]; then
+      echo "ddns-go 已装为后台服务并验证运行（运行中，开机自启$(tool_svc_enabled_zh ddns-go)）；用上面的 SSH 隧道打开界面配置。停服务：systemctl stop ddns-go"
+      return 0
+    fi
+    echo "警告：ddns-go 服务未验证运行（$(tool_svc_state_zh ddns-go)），不要当成已启动。排查：systemctl status ddns-go；journalctl -u ddns-go -n 50" >&2
+    return 1
+  fi
+  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -qE '127\.0\.0\.1:9876[[:space:]]'; then
+    echo "装后台服务失败，且 9876 端口已被占用（可能已有 ddns-go 在跑），不重复前台启动。查 ss -tlnp | grep 9876。" >&2
+    return 1
+  fi
+  echo "装后台服务失败，看上面报错；没有改动已有 ddns-go 配置。" >&2
+  return 1
+}
+# Nezha 配置并装服务（新装与已装无服务共用）：已有配置保留，
+# edit 打开的是现有配置；保存后装服务、启用、验证。
+tool_nezha_configure_service() { # $1=bin
+  local bin="$1" nz_conf nz_server="" rc=0
+  nz_conf=$(tool_sysroot_path /etc/nezha-agent/config.yml)
+  mkdir -p "$(dirname "$nz_conf")" && chmod 700 "$(dirname "$nz_conf")" 2>/dev/null
+  [ -s "$nz_conf" ] && echo "已有哪吒配置 $nz_conf，编辑器打开的是现有配置，不改就不动它。"
+  tool_run_tty "$bin" edit -c "$nz_conf"; rc=$?
+  [ -s "$nz_conf" ] && nz_server=$(sed -n 's/^[[:space:]]*server:[[:space:]]*//p' "$nz_conf" | head -1 | tr -d "\"' " | cut -d# -f1)
+  if [ "$rc" -eq 0 ] && [ -n "$nz_server" ]; then
+    chmod 600 "$nz_conf" 2>/dev/null || true
+    echo "配置已保存到 $nz_conf，正在安装并启动 nezha-agent 服务……"
+    if "$bin" service -c "$nz_conf" install; then
+      systemctl enable --now nezha-agent 2>/dev/null || "$bin" service -c "$nz_conf" start
+      if tool_svc_wait nezha-agent active; then
+        echo "nezha-agent 服务已启动并验证（运行中，开机自启$(tool_svc_enabled_zh nezha-agent)），去面板看这台机器是否上线。"
+        return 0
+      fi
+      echo "警告：nezha-agent 服务未验证运行（$(tool_svc_state_zh nezha-agent)），查 systemctl status nezha-agent；journalctl -u nezha-agent -n 50" >&2
+      return 1
+    fi
+    echo "nezha-agent 服务安装失败，看上面报错；配置保留在 $nz_conf。" >&2
+    return 1
+  elif [ "$rc" -eq 0 ]; then
+    echo "配置编辑退出但面板地址为空或没生成配置文件（可能中途取消），没有安装服务。重跑本工具或手动 nezha-agent edit -c $nz_conf。"
+    return 2
+  fi
+  echo "配置编辑未完成（退出码 $rc），没有安装服务。" >&2
+  return "$rc"
+}
+# 已装管理菜单：caddy/nezha/ddns 程序或服务已存在时走这里，
+# 不重复下载覆盖、不动已有配置。返回 3=未装（走正常安装流程），
+# 0=已处理，2=自管/masked 拒绝接管，1=操作失败。
+tool_archive_installed_menu() { # $1=id
+  local id="$1" cmd_name svc dest
+  cmd_name=$(tool_archive_cmd_name "$id")
+  svc=$(tool_archive_svc_name "$id")
+  dest=$(tool_sysroot_path "/usr/local/bin/$cmd_name")
+  local bin_exists=0 unit_exists=0 unit_ours=0
+  [ -x "$dest" ] && bin_exists=1
+  if [ -n "$svc" ] && command -v systemctl >/dev/null 2>&1 \
+     && systemctl cat "$svc" >/dev/null 2>&1; then
+    unit_exists=1
+    tool_unit_is_ours "$svc" "$cmd_name" && unit_ours=1
+  fi
+  if [ "$id" = "caddy" ]; then
+    tool_caddy_paths
+    if [ -f "$CADDY_UNIT" ]; then
+      unit_exists=1
+      tool_unit_is_ours caddy caddy "$CADDY_UNIT" && unit_ours=1
+    fi
+  fi
+  [ "$bin_exists" -eq 0 ] && [ "$unit_exists" -eq 0 ] && return 3
+  if [ "$unit_exists" -eq 1 ] && [ "$(tool_svc_enabled "$svc")" = "masked" ]; then
+    echo "$svc 服务被 masked（已屏蔽），搭子不会自动解除。手动解除：systemctl unmask $svc 后再运行。" >&2
+    return 2
+  fi
+  if [ "$unit_exists" -eq 1 ] && [ "$unit_ours" -eq 0 ]; then
+    echo "$cmd_name 已安装（当前版本：$(tool_archive_bin_version "$id" "$dest")），但 $svc 是自管服务（ExecStart 不指向 /usr/local/bin/$cmd_name），不接管、不重启、不升级覆盖；请用你自己的方式管理，或改名后重跑。" >&2
+    return 2
+  fi
+  local choice rc=0 last_rc=0
+  while true; do
+    local cur_ver locked
+    cur_ver=$(tool_archive_bin_version "$id" "$dest")
+    locked=$(tool_lock_field "$id" version)
+    echo ""
+    case "$id" in
+      caddy) echo "Caddy 已安装（$dest），不重复下载覆盖。" ;;
+      nezha) echo "nezha-agent 已安装（$dest），不重复下载覆盖。" ;;
+      ddns) echo "ddns-go 已安装（$dest），不重复下载覆盖。" ;;
+    esac
+    echo "当前版本：${cur_ver:-无法确认}；搭子锁定版：${locked:-无法确认}"
+    if [ "$unit_exists" -eq 1 ]; then
+      echo "服务状态：$(tool_svc_state_zh "$svc")（开机自启：$(tool_svc_enabled_zh "$svc")）"
+    else
+      echo "服务状态：未安装 systemd 服务（只有程序文件）"
+    fi
+    case "$id" in
+      caddy)
+        tool_caddy_paths
+        if [ -f "$CADDY_CONF" ]; then echo "配置：$CADDY_CONF（已有，部署/升级不覆盖）"
+        else echo "配置：还没有 $CADDY_CONF，部署服务时会生成默认站点配置"; fi
+        echo "日志：journalctl -u caddy -f"
+        echo "  [1] 部署/修复 systemd 服务（开机自启、自动重启、验证配置；已有配置不覆盖）"
+        echo "  [2] 重启 Caddy 服务"
+        echo "  [3] 停止 Caddy 服务（站点会打不开）"
+        echo "  [4] 验证 Caddyfile 配置"
+        echo "  [5] 升级到锁定版 ${locked:-}（备份旧程序、原子替换、验证、失败回滚；配置不动）"
+        ;;
+      nezha)
+        local nz_conf nz_server=""
+        nz_conf=$(tool_sysroot_path /etc/nezha-agent/config.yml)
+        [ -s "$nz_conf" ] && nz_server=$(sed -n 's/^[[:space:]]*server:[[:space:]]*//p' "$nz_conf" | head -1 | tr -d "\"' " | cut -d# -f1)
+        echo "配置：$nz_conf（$([ -s "$nz_conf" ] && echo "已有，面板 ${nz_server:-无法确认}，升级/重启不改动" || echo '还没有，选 4 配置' )）"
+        echo "  [1] 重启 nezha-agent 服务"
+        echo "  [2] 停止 nezha-agent 服务（面板会显示这台机器离线）"
+        echo "  [3] 升级到锁定版 ${locked:-}（备份旧程序、原子替换、验证、失败回滚；配置不动）"
+        echo "  [4] 编辑配置并安装/启动服务（打开现有配置，不改就不动）"
+        ;;
+      ddns)
+        echo "Web 界面只绑本机 http://127.0.0.1:9876，远程 VPS 先在自己电脑开 SSH 隧道再打开："
+        echo "  ssh -L 9876:127.0.0.1:9876 root@你的VPS地址"
+        echo "  然后浏览器打开 http://127.0.0.1:9876"
+        echo "  [1] 重启 ddns-go 服务（没在跑时会启动，重启后验证运行）"
+        echo "  [2] 停止 ddns-go 服务（停了就不再更新解析）"
+        echo "  [3] 升级到锁定版 ${locked:-}（备份旧程序、原子替换、验证、失败回滚；配置不动）"
+        if [ "$unit_exists" -eq 1 ]; then
+          echo "  [4] 查看服务日志（最近 30 行）"
+        else
+          echo "  [4] 装成后台常驻服务并启动（开机自启、断开 SSH 也不停）"
+          echo "  [5] 前台运行（Ctrl-C 或断开 SSH 就会停，停了就不再更新解析）"
+        fi
+        ;;
+    esac
+    echo "  [0] 返回（不做任何改动）"
+    printf '请选择：'
+    IFS=$' \t' read -r choice || return "$last_rc"
+    case "$choice" in
+      0|"") echo "已返回，没有改动 $cmd_name。"; return "$last_rc" ;;
+    esac
+    rc=0
+    case "$id:$choice" in
+      caddy:1) tool_caddy_deploy_service; rc=$?
+               [ "$rc" -eq 0 ] && unit_exists=1 ;;
+      caddy:2)
+        if [ "$unit_exists" -eq 1 ]; then tool_svc_restart_verified "$id" "$svc"; rc=$?
+        else echo "还没有 caddy systemd 服务，先选 1 部署。"; rc=2; fi ;;
+      caddy:3)
+        if [ "$unit_exists" -eq 1 ]; then
+          tool_svc_stop_verified "$id" "$svc" "Caddy 停了，站点和反代都会打不开。"; rc=$?
+        else echo "还没有 caddy systemd 服务，没有可停的服务。"; rc=2; fi ;;
+      caddy:4)
+        tool_caddy_paths
+        if [ -f "$CADDY_CONF" ]; then
+          if tool_caddy_validate "$dest" "$CADDY_CONF"; then
+            echo "Caddyfile 验证通过：$CADDY_CONF（版本 $cur_ver）"
+          else
+            echo "Caddyfile 验证未通过，看上面报错；没有改动配置、没有重启服务。" >&2; rc=1
+          fi
+        else echo "还没有 $CADDY_CONF，先选 1 部署生成默认配置。"; rc=2; fi ;;
+      caddy:5) tool_archive_upgrade_locked "$id" "$svc" "$dest"; rc=$? ;;
+      nezha:1)
+        if [ "$unit_exists" -eq 1 ]; then tool_svc_restart_verified "$id" "$svc"; rc=$?
+        else echo "还没有 nezha-agent 服务，先选 4 配置并安装服务。"; rc=2; fi ;;
+      nezha:2)
+        if [ "$unit_exists" -eq 1 ]; then
+          tool_svc_stop_verified "$id" "$svc" "哪吒面板会显示这台机器离线。"; rc=$?
+        else echo "还没有 nezha-agent 服务，没有可停的服务。"; rc=2; fi ;;
+      nezha:3) tool_archive_upgrade_locked "$id" "$svc" "$dest"; rc=$? ;;
+      nezha:4) tool_nezha_configure_service "$dest"; rc=$?
+               [ "$rc" -eq 0 ] && unit_exists=1 ;;
+      ddns:1)
+        if [ "$unit_exists" -eq 1 ]; then tool_svc_restart_verified "$id" "$svc"; rc=$?
+        else echo "还没有 ddns-go 服务，先选 4 装后台服务，或选 5 前台运行。"; rc=2; fi ;;
+      ddns:2)
+        if [ "$unit_exists" -eq 1 ]; then
+          tool_svc_stop_verified "$id" "$svc" "停了就不再更新域名解析。"; rc=$?
+        else echo "还没有 ddns-go 服务，没有可停的服务。"; rc=2; fi ;;
+      ddns:3) tool_archive_upgrade_locked "$id" "$svc" "$dest"; rc=$? ;;
+      ddns:4)
+        if [ "$unit_exists" -eq 1 ]; then
+          journalctl -u ddns-go -n 30 --no-pager 2>/dev/null \
+            || echo "读不到 ddns-go 日志（无权限或服务名不同），无法确认。" >&2
+          rc=0
+        else
+          tool_require_fn confirm_danger "安装 ddns-go 服务" || rc=1
+          if [ "$rc" -eq 0 ]; then
+            confirm_danger "确认把 ddns-go 装成后台常驻服务并启动吗？已有配置不改动，输入 y 继续。" \
+              && { tool_ddns_install_service "$dest"; rc=$?; [ "$rc" -eq 0 ] && unit_exists=1; } \
+              || { echo "已取消，没有安装服务。"; rc=2; }
+          fi
+        fi ;;
+      ddns:5)
+        if [ "$unit_exists" -eq 1 ]; then
+          echo "已有 ddns-go 后台服务，不重复前台启动（9876 会冲突）；要停选 2，要重启选 1。"; rc=2
+        else
+          echo "前台运行：Ctrl-C 或断开 SSH 就会停，停了就不再更新解析；下次直接敲 ddns-go -l 127.0.0.1:9876。"
+          tool_run_tty "$dest" -l 127.0.0.1:9876; rc=$?
+          return "$rc"
+        fi ;;
+      *) echo "没看懂「$choice」，请输入菜单里的数字。"; continue ;;
+    esac
+    # 操作失败也回到菜单看状态；用户选 0 返回，返回码保留最近一次结果
+    if [ "$rc" -eq 0 ]; then
+      last_rc=0
+    elif [ "$rc" -ne 2 ]; then
+      last_rc="$rc"
+      echo "上一步没有成功（退出码 $rc），看上面说明；可重试或选 0 返回。"
+    fi
+  done
+}
 # 锁定归档工具：下载校验后解压运行原生程序（caddy/nezha/ddns/restic/rclone/ecs）
 tool_run_archive() {
   local id="$1"; shift
   tool_is_tty || { echo "$id 需要交互终端。" >&2; return 2; }
-  # nezha/ddns 已装且服务在：不重复下载覆盖，restart 并验证
+  # caddy/nezha/ddns 已装：进管理菜单（版本/状态/重启/停止/升级锁定版，
+  # caddy 另有完整服务部署与配置验证），不重复下载覆盖、不动已有配置。
+  # 返回 3=未装，继续下面的锁定版安装流程。
   case "$id" in
-    nezha|ddns)
-      local _svc _dest
-      if [ "$id" = nezha ]; then _svc=nezha-agent; _dest=$(tool_sysroot_path /usr/local/bin/nezha-agent);
-      else _svc=ddns-go; _dest=$(tool_sysroot_path /usr/local/bin/ddns-go); fi
-      # 手动 unit 短路：unit 存在但 ExecStart 不指向本程序=用户自管，
-      # 不接管不 restart；masked 明说出口
-      if [ -x "$_dest" ] && systemctl cat "$_svc" >/dev/null 2>&1; then
-        if [ "$(systemctl is-enabled "$_svc" 2>/dev/null)" = "masked" ]; then
-          echo "$_svc 服务被 masked（已屏蔽），搭子不会自动解除。手动解除：systemctl unmask $_svc 后再运行。" >&2
-          return 2
-        fi
-        if ! systemctl cat "$_svc" 2>/dev/null | grep -q "ExecStart=.*$_dest"; then
-          echo "检测到自管的 $_svc 服务（ExecStart 不指向 $_dest），不接管、不重启；请用你自己的方式管理，或改名后重跑。" >&2
-          return 2
-        fi
-        echo "$_svc 已安装（$_dest），不重复下载覆盖，重启服务并验证……"
-        tool_require_fn confirm_danger "重启 $_svc" || return 1
-        confirm_danger "确认重启 $_svc 服务吗？输入 y 继续。" || { echo "已取消。"; return 2; }
-        if systemctl restart "$_svc" 2>/dev/null && [ "$(systemctl is-active "$_svc" 2>/dev/null)" = "active" ]; then
-          echo "$_svc 已重启并验证运行（is-active）。"
-          tool_history run "$id exists restart verified"
-          return 0
-        fi
-        echo "警告：$_svc 重启后未验证运行，查 systemctl status $_svc。" >&2
-        tool_history run "$id exists restart unverified"
-        return 1
-      fi
+    caddy|nezha|ddns)
+      tool_archive_installed_menu "$id"
+      local _menu_rc=$?
+      [ "$_menu_rc" -eq 3 ] || return "$_menu_rc"
       ;;
   esac
   local arch lock_line url sha
@@ -2356,15 +3257,17 @@ tool_run_archive() {
       new_ver=$(timeout 5 "$bin" "$ver_arg" 2>/dev/null | head -n 1)
       echo "已存在 $dest（现有：${old_ver:-版本无法确认}；锁定新版：${new_ver:-$(tool_lock_field "$id" version)}）。"
       printf '覆盖替换吗？回车=不覆盖（用现有程序继续），y=备份原文件后替换：'
-      local ow; IFS= read -r ow || ow=""
+      local ow; IFS=$' \t' read -r ow || ow=""
       case "$ow" in
         y|Y)
           # 备份移出 PATH 到状态目录，不在 /usr/local/bin 留可执行 .bak
           local bak bak_dir
           if declare -F state_dir >/dev/null 2>&1; then bak_dir="$(state_dir)/backups/tool-bin"; else bak_dir="${TMPDIR:-/tmp}/vpsdazi-tool-bin"; fi
           mkdir -p "$bak_dir" 2>/dev/null && chmod 700 "$bak_dir" 2>/dev/null
-          bak="$bak_dir/$cmd_name.bak-$(date +%Y%m%d%H%M%S)"
-          cp -p "$dest" "$bak" || { echo "备份原文件失败，未覆盖。" >&2; rm -rf "$tmpdir"; return 1; }
+          # 随机备份名（mktemp 原子创建）：不用可预测时间戳名，防预置软链接
+          bak=$(mktemp "$bak_dir/$cmd_name.bak-$(date +%Y%m%d%H%M%S).XXXXXX") \
+            || { echo "备份原文件失败，未覆盖。" >&2; rm -rf "$tmpdir"; return 1; }
+          cp -p "$dest" "$bak" || { echo "备份原文件失败，未覆盖。" >&2; rm -f "$bak"; rm -rf "$tmpdir"; return 1; }
           chmod 600 "$bak" 2>/dev/null || true
           # 清理 PATH 里历史遗留的 .bak-*（本次覆盖的同名工具）
           rm -f "$dest".bak-* 2>/dev/null || true
@@ -2374,7 +3277,14 @@ tool_run_archive() {
       esac
     fi
     if [ "$cmd_name" != "keep" ]; then
-      if ! { cp "$bin" "$dest.tmp" && chmod 755 "$dest.tmp" && mv "$dest.tmp" "$dest"; }; then echo "安装 $cmd_name 失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; fi
+      # 随机临时名（mktemp 在目标目录原子创建）：不用可预测 $dest.tmp，
+      # 防预置软链接让 root 的 cp 写穿到别的文件；同目录 mv 原子替换。
+      local dest_tmp
+      dest_tmp=$(mktemp "$(dirname "$dest")/.vpsdazi-$cmd_name.XXXXXX") \
+        || { echo "安装 $cmd_name 失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
+      if ! { cp "$bin" "$dest_tmp" && chmod 755 "$dest_tmp" && mv "$dest_tmp" "$dest"; }; then
+        echo "安装 $cmd_name 失败，未执行。" >&2; rm -f "$dest_tmp"; rm -rf "$tmpdir"; return 1
+      fi
       bin="$dest"
     fi
     if [ "$cmd_name" = "keep" ]; then
@@ -2391,29 +3301,11 @@ tool_run_archive() {
            echo "  ssh -L 9876:127.0.0.1:9876 root@你的VPS地址"
            echo "  然后浏览器打开 http://127.0.0.1:9876"
            if [ "$(id -u)" = 0 ] && command -v systemctl >/dev/null 2>&1; then
-             printf '装成后台常驻服务吗？开机自启、断开 SSH 也不停（ddns-go -s install）。[y 装 / 回车先前台运行]：'
-             IFS= read -r args || args=""
+             printf '装成后台常驻服务吗？开机自启、断开 SSH 也不停（ddns-go -s install）。[y 装 / 0 返回不运行 / 回车先前台运行]：'
+             IFS=$' \t' read -r args || args=""
              case "$args" in
-               y|Y)
-                 if "$bin" -s install -l 127.0.0.1:9876; then
-                   systemctl enable --now ddns-go 2>/dev/null || true
-                   if [ "$(systemctl is-active ddns-go 2>/dev/null)" = "active" ]; then
-                     echo "ddns-go 已装为后台服务并验证运行（is-active）；用上面的 SSH 隧道打开界面配置。停服务：systemctl stop ddns-go"
-                     rc=0
-                   else
-                     echo "警告：ddns-go 服务未验证运行（is-active=$(systemctl is-active ddns-go 2>/dev/null || echo unknown)），不要当成已启动。排查：systemctl status ddns-go；journalctl -u ddns-go -n 50" >&2
-                     rc=1
-                   fi
-                 else
-                   if ss -tln 2>/dev/null | grep -qE '127\.0\.0\.1:9876[[:space:]]'; then
-                     echo "装后台服务失败，且 9876 端口已被占用（可能已有 ddns-go 在跑），不重复前台启动。查 ss -tlnp | grep 9876。" >&2
-                     rc=1
-                   else
-                   echo "装后台服务失败，改前台运行；看上面报错。"
-                   echo "前台运行：Ctrl-C 或断开 SSH 就会停，停了就不再更新解析。"
-                   tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$?
-                   fi
-                 fi ;;
+               0) echo "已返回，ddns-go 程序已装好但没有运行；下次选 ddns 或直接敲 ddns-go -l 127.0.0.1:9876。"; rc=0 ;;
+               y|Y) tool_ddns_install_service "$bin" quiet; rc=$? ;;
                *) echo "前台运行：Ctrl-C 或断开 SSH 就会停，停了就不再更新解析；下次直接敲 ddns-go -l 127.0.0.1:9876。"
                   tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$? ;;
              esac
@@ -2423,37 +3315,31 @@ tool_run_archive() {
            fi ;;
     ecs) echo "融合怪 ECS 整机测评开始（中文、非菜单直跑），耗时耗流量，不上传报告。"; tool_run_tty "$bin" -menu=false -l zh -upload=false -privacy; rc=$? ;;
     nezha) echo "哪吒 Agent 已安装。先在你的哪吒面板添加服务器，再在下面原生配置编辑里填面板地址和密钥。"
-           # v2.5.2 实测：edit/service 子命令存在；默认配置在程序同目录
-           # （/usr/local/bin/config.yml 不合适），显式用 /etc/nezha-agent/config.yml
-           local nz_conf; nz_conf=$(tool_sysroot_path /etc/nezha-agent/config.yml)
-           mkdir -p "$(dirname "$nz_conf")" && chmod 700 "$(dirname "$nz_conf")" 2>/dev/null
-           tool_run_tty "$bin" edit -c "$nz_conf"; rc=$?
-           local nz_server=""
-           [ -s "$nz_conf" ] && nz_server=$(sed -n 's/^[[:space:]]*server:[[:space:]]*//p' "$nz_conf" | head -1 | tr -d "\"' " | cut -d# -f1)
-           if [ "$rc" -eq 0 ] && [ -n "$nz_server" ]; then
-             chmod 600 "$nz_conf" 2>/dev/null || true
-             echo "配置已保存到 $nz_conf，正在安装并启动 nezha-agent 服务……"
-             "$bin" service -c "$nz_conf" install && "$bin" service -c "$nz_conf" start; rc=$?
-             [ "$rc" -eq 0 ] && if systemctl is-active --quiet nezha-agent 2>/dev/null; then echo "nezha-agent 服务已启动（is-active 验证），去面板看这台机器是否上线。"; else echo "警告：nezha-agent 安装命令成功但服务未在运行，查 systemctl status nezha-agent。"; rc=1; fi
-           elif [ "$rc" -eq 0 ]; then
-             echo "配置编辑退出但面板地址为空或没生成配置文件（可能中途取消），没有安装服务。重跑本工具或手动 nezha-agent edit -c $nz_conf。"
-             rc=2
-           fi ;;
+           tool_nezha_configure_service "$bin"; rc=$? ;;
     caddy) "$bin" version
-           echo "Caddy 已安装到系统，以后直接敲 caddy。常用法："
-           echo "  反代一个本机服务：先写 Caddyfile（例：example.com { reverse_proxy 127.0.0.1:8080 }）"
-           echo "  再运行：caddy run --config Caddyfile（会自动申请 HTTPS 证书，域名须先解析到本机）"
-           echo "  临时文件服务：caddy file-server --listen 127.0.0.1:8080 --root /var/www（默认不 --browse，不公开目录列表）"
-           printf '输入 caddy 参数直接运行（回车结束，之后自己敲 caddy 也行）：'; IFS= read -r args || args=""; if [ -n "$args" ]; then
-             if tool_args_confirm caddy "$args" stop; then tool_run_tty "$bin" "${TOOL_USER_ARGS[@]}"; rc=$?; else rc=2; fi
-           else rc=0; fi ;;
+           echo "Caddy 已安装到系统，以后直接敲 caddy。"
+           echo "  [1] 部署为 systemd 服务（开机自启、崩溃自动重启、日志 journal；默认站点 :80，已有 Caddyfile 不覆盖，部署前验证配置）"
+           echo "  [2] 输入 caddy 参数直接运行（原有方式，如 run --config Caddyfile）"
+           echo "  [0] 返回（只装程序，不部署服务）"
+           printf '请选择 [0-2，回车=1]：'; IFS=$' \t' read -r args || args=""
+           case "${args:-1}" in
+             1) tool_caddy_deploy_service; rc=$? ;;
+             2) echo "常用法：反代先写 Caddyfile（例：example.com { reverse_proxy 127.0.0.1:8080 }），再 run --config Caddyfile（自动 HTTPS，域名须先解析到本机）"
+                echo "临时文件服务：file-server --listen 127.0.0.1:8080 --root /var/www（默认不 --browse，不公开目录列表）"
+                printf '输入 caddy 参数直接运行（回车结束）：'; IFS= read -r args || args=""
+                if [ -n "$args" ]; then
+                  if tool_args_confirm caddy "$args" stop; then tool_run_tty "$bin" "${TOOL_USER_ARGS[@]}"; rc=$?; else rc=2; fi
+                else rc=0; fi ;;
+             0) echo "已返回，Caddy 程序已装好但没有部署服务；下次选 caddy 可部署。"; rc=0 ;;
+             *) echo "没看懂「$args」，已返回，没有部署服务。" >&2; rc=2 ;;
+           esac ;;
     restic) echo "restic 已安装。常用法（先设仓库密码，丢了无法恢复）："
             echo "  初始化：restic -r /备份目录 init"
             echo "  备份：restic -r /备份目录 backup /要备份的目录"
             echo "  查看快照：restic -r /备份目录 snapshots"
             printf '输入 restic 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
             if [ -z "$args" ]; then tool_run_tty "$bin" --help; rc=$?
-            elif tool_args_confirm restic "$args" sync forget prune delete purge move rewrite dedupe cleanup; then
+            elif tool_args_confirm restic "$args" forget prune rewrite repair migrate restore tag remove passwd unlock --prune --remove --remove-all --cleanup; then
               tool_run_tty "$bin" "${TOOL_USER_ARGS[@]}"; rc=$?
             else rc=2; fi ;;
     rclone) echo "rclone 已安装。常用法："
@@ -2462,7 +3348,7 @@ tool_run_archive() {
             echo "  sync 会删目标多余文件，先加 --dry-run 预览"
             printf '输入 rclone 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
             if [ -z "$args" ]; then tool_run_tty "$bin" --help; rc=$?
-            elif tool_args_confirm rclone "$args" sync forget prune delete purge move rewrite dedupe cleanup; then
+            elif tool_args_confirm rclone "$args" sync move moveto copyto purge delete deletefile rmdir rmdirs cleanup dedupe bisync --delete-before --delete-during --delete-after --delete-excluded --max-delete --rmdirs --drive-use-trash=false; then
               tool_run_tty "$bin" "${TOOL_USER_ARGS[@]}"; rc=$?
             else rc=2; fi ;;
     *) printf '输入 %s 参数（如 --help，回车看帮助）：' "$id"; IFS= read -r args || args=""
@@ -2488,10 +3374,9 @@ tool_docker() {
   confirm_danger "确认用官方 apt 源安装 Docker 吗？发布端口可能绕过 UFW 常规规则，输入 y 继续。" || { echo "已取消。"; return 2; }
   local os_id codename os_release
   os_release=$(tool_sysroot_path /etc/os-release)
-  # shellcheck disable=SC1090 # os-release 路径经 sysroot 映射
-  os_id=$(. "$os_release"; echo "$ID")
-  # shellcheck disable=SC1090
-  codename=$(. "$os_release"; echo "${VERSION_CODENAME:-}")
+  # 只解析字段不 source（单引号值也认，防文件内容被当代码执行）
+  os_id=$(detect_os_release_value "$os_release" ID)
+  codename=$(detect_os_release_value "$os_release" VERSION_CODENAME)
   case "$os_id" in debian|ubuntu) ;; *) echo "不支持的系统：$os_id" >&2; return 2 ;; esac
   [ -n "$codename" ] || { echo "无法确认系统代号（VERSION_CODENAME 为空），不写软件源，未安装。" >&2; return 2; }
   case "$(dpkg --print-architecture 2>/dev/null)" in amd64|arm64) ;; *) echo "Docker 官方源不支持当前架构，未安装。" >&2; return 2 ;; esac
@@ -2527,7 +3412,24 @@ tool_docker() {
       echo "警告：Docker 日志轮转默认写入失败（$_dj），容器日志可能无限增长，请手动设置。"
     fi
   fi
+  # daemon.json 写后：Docker 已在跑时 enable --now 不会重读配置。
+  # 重启会影响现有容器（无 live-restore 时容器会停/按重启策略恢复），
+  # 必须单独确认并说明现有容器不继承新日志默认、需重建才生效。
+  local _docker_was_active=0
+  [ "$(systemctl is-active docker 2>/dev/null | head -n1)" = "active" ] && _docker_was_active=1
   tool_systemctl enable --now docker 2>/dev/null || service docker start 2>/dev/null || true
+  if [ "$_docker_was_active" -eq 1 ] && [ -f "$_dj" ]; then
+    echo "说明：Docker 原本就在运行，新写的 daemon.json 要重启 Docker 才被读取；现有容器不继承新日志轮转默认，需重建容器才生效（重启 Docker 本身不改已有容器的日志设置）。"
+    if declare -F confirm_danger >/dev/null 2>&1 && confirm_danger "现在重启 Docker 让 daemon.json 生效吗？现有容器可能短暂停止并按各自重启策略恢复。输入 y 继续，回车暂不重启。"; then
+      if tool_systemctl restart docker 2>/dev/null && [ "$(systemctl is-active docker 2>/dev/null | head -n1)" = "active" ]; then
+        echo "Docker 已重启并验证 active，daemon.json 已被读取；现有容器仍不继承新日志默认，重建后生效。"
+      else
+        echo "警告：Docker 重启未验证 active，请手动 systemctl status docker 核对，现有容器状态先确认。" >&2
+      fi
+    else
+      echo "暂不重启 Docker：daemon.json 已写好但尚未被读取，下次重启 Docker 时生效；现有容器不继承新日志默认，需重建才生效。"
+    fi
+  fi
   tool_history docker "installed 官方 apt 源，日志 $docker_log"
   docker --version && docker ps
 }
@@ -2535,54 +3437,133 @@ tool_docker() {
 # ---------- acme.sh：SSL 证书申请与自动续期 ----------
 # 锁定 3.1.8（commit b97f7683，acme.sh sha256 见 locks.tsv），显式
 # --server letsencrypt（默认 CA 是 ZeroSSL，无邮箱会卡 EAB），关自动升级。
-tool_acme_home() {
-  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_SYSROOT:-}" ]; then
-    tool_sysroot_path /root/.acme.sh; return 0
-  fi
-  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${ACME_HOME:-}" ]; then printf '%s\n' "$ACME_HOME"; return 0; fi
-  case "${ACME_HOME:-}" in
-    ''|"$HOME/.acme.sh"|/root/.acme.sh) printf '%s\n' "${ACME_HOME:-$HOME/.acme.sh}" ;;
-    *) echo "拒绝不安全的 ACME_HOME：$ACME_HOME（只允许 ~/.acme.sh，系统目录/软链接不接受）" >&2; return 1 ;;
+# 域名校验：普通域名或单层泛域名（*.example.com）；每标签 1-63、
+# 不以 - 开头/结尾、至少两级、TLD 非纯数字。*.com、a.*.example.com、
+# *example.com、尾随点、空标签一律拒绝（Let's Encrypt 也签不了）。
+tool_acme_valid_domain() {
+  local d="$1" base label rest tld
+  case "$d" in
+    '*.'*) base="${d#\*.}" ;;
+    *'*'*) return 1 ;;
+    *) base="$d" ;;
   esac
+  [ "${#d}" -le 253 ] || return 1
+  case "$base" in
+    ''|.*|*.|*..*|*[!A-Za-z0-9.-]*) return 1 ;;
+    *.*) ;;
+    *) return 1 ;;
+  esac
+  tld="${base##*.}"
+  [ "${#tld}" -ge 2 ] || return 1
+  case "$tld" in *[!0-9]*) ;; *) return 1 ;; esac
+  rest="$base"
+  while [ -n "$rest" ]; do
+    label="${rest%%.*}"
+    [ -n "$label" ] && [ "${#label}" -le 63 ] || return 1
+    case "$label" in -*|*-) return 1 ;; esac
+    case "$rest" in *.*) rest="${rest#*.}" ;; *) rest="" ;; esac
+  done
+  return 0
+}
+tool_acme_valid_email() {
+  [ "${#1}" -le 254 ] || return 1
+  case "$1" in *..*|-*|*@-*) return 1 ;; esac
+  [[ "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]
+}
+# 网站根目录校验：绝对路径、已存在可写目录、不含 ..、不是系统目录。
+# 软链接本身允许（/var/www/html 常是链接），但目标仍须是目录。
+tool_acme_valid_webroot() {
+  case "$1" in /*) ;; *) return 1 ;; esac
+  case "/$1/" in */../*) return 1 ;; esac
+  case "$1" in
+    /|/etc|/etc/*|/root|/root/*|/usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|\
+    /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/var/lib|/var/lib/*) return 1 ;;
+  esac
+  [ -d "$1" ] && [ -w "$1" ]
+}
+tool_acme_home() {
+  local home=""
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_SYSROOT:-}" ]; then
+    home=$(tool_sysroot_path /root/.acme.sh)
+  elif [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${ACME_HOME:-}" ]; then
+    home="$ACME_HOME"
+  elif [ "$(id -u 2>/dev/null || echo 1000)" = "0" ]; then
+    # root 只认 /root/.acme.sh：sudo 保留用户 HOME 时不以 root 执行
+    # 用户可写目录里的 acme.sh。先 sudo -i 再运行。
+    case "${ACME_HOME:-}" in
+      ''|/root/.acme.sh) home="/root/.acme.sh" ;;
+      *) echo "拒绝不安全的 ACME_HOME：$ACME_HOME（root 只允许 /root/.acme.sh，请先 sudo -i）" >&2; return 1 ;;
+    esac
+  else
+    # 定版：搭子必须 root 运行，acme 不开放非 root（证书装 /etc/ssl、
+    # 续期任务与部署权限都按 root 设计），文案与入口一致不留死分支。
+    echo "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i（acme.sh 证书申请与部署按 root 设计，不开放普通用户模式）" >&2
+    return 1
+  fi
+  case "$home" in
+    /*) ;;
+    *) echo "拒绝不安全的 acme 目录：$home（必须是绝对路径）" >&2; return 1 ;;
+  esac
+  case "$home" in */.blocked) echo "拒绝不安全的 acme 目录：$home" >&2; return 1 ;; esac
+  if [ -L "$home" ]; then
+    echo "拒绝：acme 目录是软链接（$home -> $(readlink "$home" 2>/dev/null || echo 未知)），先处理软链接再运行。" >&2
+    return 1
+  fi
+  if [ -e "$home" ] && [ ! -d "$home" ]; then
+    echo "拒绝：acme 目录路径已存在但不是目录：$home" >&2
+    return 1
+  fi
+  printf '%s\n' "$home"
 }
 tool_acme_ensure() {
-  local home; home=$(tool_acme_home)
+  local home
+  # home 校验失败必须在这里拦截：此前 home 为空仍继续，后面会往
+  # 空路径/根目录写。调用方同样检查返回值（双保险）。
+  home=$(tool_acme_home) || return 1
+  [ -n "$home" ] || { echo "无法确认 acme 目录，已停止。" >&2; return 1; }
+  if [ -L "$home/acme.sh" ]; then
+    echo "拒绝执行软链接的 acme.sh：$home/acme.sh（先确认来源，删掉软链接后重装）。" >&2
+    return 1
+  fi
   [ -x "$home/acme.sh" ] && return 0
   tool_require_fn confirm_danger "首次安装 acme.sh" || return 1
   confirm_danger "首次使用 acme.sh：将安装依赖并把 acme.sh 写到 $home，之后申请证书还会联网。确认继续吗？输入 y 继续。" || { echo "已取消，未安装 acme.sh。"; return 2; }
   tool_ensure_deps acme || return 1
   command -v curl >/dev/null 2>&1 || { echo "没有 curl，无法下载 acme.sh。" >&2; return 1; }
-  local tmpdir script actual
+  local tmpdir actual
   tmpdir=$(mktemp -d "$(tool_tmp_base acme)/vpsdazi-acme.XXXXXX") || return 1
-  script="$tmpdir/acme.sh"
-  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
-      "https://raw.githubusercontent.com/acmesh-official/acme.sh/b97f768379c96213161ff2f8d2ae8a67dbf0411b/acme.sh" -o "$script"; then
-    echo "下载 acme.sh 失败，未执行。" >&2; rm -rf "$tmpdir"; return 1
-  fi
-  actual=$(tool_sha256_of "$script")
-  if [ "$actual" != "b605e8d65db2002d4c54d1f065d67c3317b7758cf1fe2ebb61bbefc5635d2c7b" ]; then
-    echo "acme.sh 校验不符，已中止，未执行。" >&2; rm -rf "$tmpdir"; return 1
-  fi
-  mkdir -p "$home" && chmod 700 "$home"
-  # 完整安装需要 dnsapi 等文件，下载锁定 tarball 并校验
+  # 只下载锁定完整包一份（内含 acme.sh 与 dnsapi 等）：此前还冗余
+  # 下载一份单文件 acme.sh 校验后丢弃，纯浪费流量与失败面，已删。
   if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
       "https://github.com/acmesh-official/acme.sh/archive/refs/tags/3.1.8.tar.gz" -o "$tmpdir/acme.tar.gz"; then
     echo "下载 acme.sh 完整包失败，未执行。" >&2; rm -rf "$tmpdir"; return 1
   fi
   actual=$(tool_sha256_of "$tmpdir/acme.tar.gz")
   if [ "$actual" != "86aaff8ad8b4fd1c93a3fd376d2f7a90640d904fd84ccb28fdb60bdd72a1a3a7" ]; then
-    echo "acme.sh 完整包校验不符，已中止，未执行。" >&2; rm -rf "$tmpdir"; return 1
+    echo "acme.sh 完整包校验不符，已中止，未执行。期望 86aaff8ad8b4fd1c93a3fd376d2f7a90640d904fd84ccb28fdb60bdd72a1a3a7，实际 ${actual:-无法计算}。" >&2
+    rm -rf "$tmpdir"; return 1
   fi
-  tar -xzf "$tmpdir/acme.tar.gz" -C "$tmpdir" || { rm -rf "$tmpdir"; return 1; }
-  ( cd "$tmpdir/acme.sh-3.1.8" && ./acme.sh --install --home "$home" --config-home "$home" --cert-home "$home" --no-profile ) || { rm -rf "$tmpdir"; return 1; }
+  mkdir -p "$home" && chmod 700 "$home" && [ ! -L "$home" ] \
+    || { echo "建 acme 目录或设置权限失败：$home，未安装。" >&2; rm -rf "$tmpdir"; return 1; }
+  tar --no-same-owner -xzf "$tmpdir/acme.tar.gz" -C "$tmpdir" \
+    || { echo "解包 acme.sh 完整包失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
+  [ -f "$tmpdir/acme.sh-3.1.8/acme.sh" ] \
+    || { echo "完整包里没找到 acme.sh，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
+  ( cd "$tmpdir/acme.sh-3.1.8" && ./acme.sh --install --home "$home" --config-home "$home" --cert-home "$home" --no-profile ) \
+    || { echo "acme.sh 安装失败，未完成。" >&2; rm -rf "$tmpdir"; return 1; }
   tool_acme_no_auto_upgrade "$home" || echo "警告：acme.sh 自动升级关闭未验证（account.conf AUTO_UPGRADE 未读回 0），锁定版本可能被自动升级改掉，请手动核对 $home/account.conf。" >&2
   rm -rf "$tmpdir"
-  [ -x "$home/acme.sh" ]
+  if [ -x "$home/acme.sh" ] && [ ! -L "$home/acme.sh" ]; then
+    return 0
+  fi
+  echo "acme.sh 安装后仍不可执行：$home/acme.sh，未完成。" >&2
+  return 1
 }
 # 关自动升级：直接写/核 account.conf AUTO_UPGRADE=0 并读回验证；
 # 不用 --upgrade（那会真的升级、破坏锁定版本）。
 tool_acme_no_auto_upgrade() {
   local home="$1" conf="$1/account.conf"
+  [ -n "$home" ] && [ ! -L "$home" ] && [ ! -L "$conf" ] || return 1
   mkdir -p "$home" 2>/dev/null || return 1
   if [ -f "$conf" ] && grep -q '^AUTO_UPGRADE=' "$conf"; then
     sed -i 's/^AUTO_UPGRADE=.*/AUTO_UPGRADE=0/' "$conf" 2>/dev/null || return 1
@@ -2591,17 +3572,51 @@ tool_acme_no_auto_upgrade() {
   fi
   grep -qx 'AUTO_UPGRADE=0' "$conf"
 }
+# 证书部署权限：按实际用证书的服务最小化。服务以非 root 用户运行
+# （如 caddy）时目录 750/私钥 640 并归该服务组；root 服务或未检测到
+# 服务时目录 700/私钥 600。私钥永不全局可读；fullchain 是公开证书 644。
+# $1=certdir $2=服务组（空=root-only）
+tool_acme_apply_cert_perms() {
+  local certdir="$1" group="${2:-}"
+  if [ -n "$group" ]; then
+    chgrp "$group" "$certdir" "$certdir/key.pem" "$certdir/fullchain.pem" 2>/dev/null || return 1
+    chmod 750 "$certdir" && chmod 640 "$certdir/key.pem" && chmod 644 "$certdir/fullchain.pem" || return 1
+  else
+    chmod 700 "$certdir" && chmod 600 "$certdir/key.pem" && chmod 644 "$certdir/fullchain.pem" || return 1
+  fi
+  # 读回验证：私钥与目录的 other 位必须为 0，不靠 chmod 退出码自证
+  local km dm
+  km=$(stat -c '%a' "$certdir/key.pem" 2>/dev/null || stat -f '%Lp' "$certdir/key.pem" 2>/dev/null)
+  dm=$(stat -c '%a' "$certdir" 2>/dev/null || stat -f '%Lp' "$certdir" 2>/dev/null)
+  case "$km" in ''|*[!0-9]*) return 1 ;; esac
+  case "$dm" in ''|*[!0-9]*) return 1 ;; esac
+  [ $((8#$km & 8#007)) -eq 0 ] && [ $((8#$dm & 8#007)) -eq 0 ]
+}
+# 续期重部署后 acme 会重写证书文件、权限可能被重置；把同样的权限
+# 修复写进 reloadcmd，续期时先修权限再重载服务。路径/组名 %q 转义。
+tool_acme_perm_cmd() {
+  local certdir="$1" group="${2:-}" qd qk qf qg
+  qd=$(printf '%q' "$certdir"); qk=$(printf '%q' "$certdir/key.pem"); qf=$(printf '%q' "$certdir/fullchain.pem")
+  if [ -n "$group" ]; then
+    qg=$(printf '%q' "$group")
+    printf 'chgrp %s %s %s %s && chmod 750 %s && chmod 640 %s && chmod 644 %s' "$qg" "$qd" "$qk" "$qf" "$qd" "$qk" "$qf"
+  else
+    printf 'chmod 700 %s && chmod 600 %s && chmod 644 %s' "$qd" "$qk" "$qf"
+  fi
+}
 tool_acme() {
   tool_is_tty || { echo "acme.sh 需要交互终端。" >&2; return 2; }
   tool_acme_ensure; local ensure_rc=$?; [ "$ensure_rc" -eq 0 ] || return "$ensure_rc"
-  local home; home=$(tool_acme_home)
+  local home; home=$(tool_acme_home) || return 1
+  [ -n "$home" ] && [ -x "$home/acme.sh" ] && [ ! -L "$home/acme.sh" ] \
+    || { echo "acme.sh 不可执行或目录不安全：$home，已停止。" >&2; return 1; }
   tool_acme_no_auto_upgrade "$home" || echo "警告：acme.sh 自动升级关闭未验证，请手动核对 $home/account.conf 的 AUTO_UPGRADE=0。" >&2
   local acme="$home/acme.sh"
   while true; do
     echo ""
     echo "acme.sh — SSL 证书申请与自动续期"
     echo "  [1] 申请证书    [2] 查看已有证书    [3] 续期全部    [0] 返回"
-    printf '请选择：'; local choice; IFS= read -r choice || return 0
+    printf '请选择：'; local choice; IFS=$' \t' read -r choice || return 0
     case "$choice" in
       0|"") return 0 ;;
       2) "$acme" --home "$home" --list ;;
@@ -2612,14 +3627,36 @@ tool_acme() {
            echo "续期没有全部成功（退出码 $renew_rc），看上面 acme.sh 的报错，不要当成已续期。"
          fi ;;
       1)
-        local domain email method webroot token
+        local domain email method webroot token root_domain="" include_root=0 root_ans=""
+        local -a issue_domains=()
         printf '域名（如 example.com；泛域名写 *.example.com，泛域名必须选 Cloudflare DNS 验证）：'; IFS= read -r domain || continue
-        case "$domain" in ''|*[!A-Za-z0-9.*-]*|.*|*..*|-*|*-|*.-*|*-.*) echo "域名格式不对（不能以 - 开头/结尾或含空标签），已取消。"; continue ;; esac
+        if ! tool_acme_valid_domain "$domain"; then
+          echo "域名格式不对（须是 example.com 或 *.example.com 这类完整域名，标签不能以 - 开头/结尾），已取消。"
+          continue
+        fi
+        issue_domains=(-d "$domain")
+        case "$domain" in
+          \*.*)
+            root_domain="${domain#\*.}"
+            echo "这是泛域名，必须选 [3] Cloudflare DNS 验证，独立模式/网站目录签不了泛域名。"
+            echo "注意：$domain 只覆盖一级子域名（如 www.$root_domain），不覆盖根域 $root_domain 本身。"
+            printf '同时把根域 %s 也加进这张证书吗？[回车加 / n 只签泛域名]：' "$root_domain"
+            IFS=$' \t' read -r root_ans || root_ans=""
+            case "$root_ans" in
+              n|N) echo "只签泛域名 $domain，根域 $root_domain 不在这张证书里。" ;;
+              *) include_root=1; issue_domains+=(-d "$root_domain")
+                 echo "将同时签：$domain 与根域 $root_domain（一张证书两个名字）。" ;;
+            esac
+            ;;
+        esac
         printf '邮箱（可选，回车跳过，证书通知用）：'; IFS= read -r email || email=""
-        case "$domain" in \*.*) echo "这是泛域名，必须选 [3] Cloudflare DNS 验证，独立模式/网站目录签不了泛域名。" ;; esac
+        if [ -n "$email" ] && ! tool_acme_valid_email "$email"; then
+          echo "邮箱格式不对：$email，已取消本次申请（改对再来，或回车跳过邮箱）。"
+          continue
+        fi
         echo "验证方式：[1] 独立模式（80 端口空闲、域名已解析到本机） [2] 网站目录 [3] Cloudflare DNS"
         while true; do
-          printf '请选择 [1]：'; IFS= read -r method || method=""
+          printf '请选择 [1]：'; IFS=$' \t' read -r method || method=""
           case "${method:-1}" in
             1|2|3) method="${method:-1}"; break ;;
             *) echo "没看懂「$method」，请输入 1、2 或 3（不会默认独立模式）。" ;;
@@ -2628,42 +3665,94 @@ tool_acme() {
         case "$domain" in
           \*.*) if [ "$method" != "3" ]; then echo "泛域名只能用 Cloudflare DNS 验证（选 3），已取消本次申请，没有按独立模式硬签。"; continue; fi ;;
         esac
-        if [ -n "$email" ]; then "$acme" --home "$home" --register-account --server letsencrypt -m "$email" >/dev/null 2>&1 || true; fi
+        if [ -n "$email" ]; then
+          if ! "$acme" --home "$home" --register-account --server letsencrypt -m "$email" >/dev/null 2>&1; then
+            echo "提醒：邮箱 $email 注册/更新到 Let's Encrypt 账号没有成功（可能已注册或网络问题），证书通知邮箱无法确认；继续申请，签发结果以下面为准。" >&2
+          fi
+        fi
         local rc=1
         case "${method:-1}" in
           2) printf '网站根目录（如 /var/www/html）：'; IFS= read -r webroot || webroot=""
-             [ -d "$webroot" ] || { echo "目录不存在，已取消。"; continue; }
-             "$acme" --home "$home" --issue --server letsencrypt -d "$domain" -w "$webroot" -k ec-384; rc=$? ;;
+             if ! tool_acme_valid_webroot "$webroot"; then
+               echo "网站根目录不合法：$webroot（须是已存在、可写的绝对路径目录，不能是 /etc、/root 等系统目录），已取消。"
+               continue
+             fi
+             "$acme" --home "$home" --issue --server letsencrypt "${issue_domains[@]}" -w "$webroot" -k ec-384; rc=$? ;;
           3) printf 'Cloudflare Token（隐藏输入，最小权限）：'; IFS= read -rs token; echo ""
              [ -n "$token" ] || { echo "没有 Token，已取消。"; continue; }
-             CF_Token="$token" "$acme" --home "$home" --issue --server letsencrypt -d "$domain" --dns dns_cf -k ec-384; rc=$?
+             CF_Token="$token" "$acme" --home "$home" --issue --server letsencrypt "${issue_domains[@]}" --dns dns_cf -k ec-384; rc=$?
              unset token ;;
-          *) "$acme" --home "$home" --issue --server letsencrypt -d "$domain" --standalone -k ec-384; rc=$? ;;
+          *) "$acme" --home "$home" --issue --server letsencrypt "${issue_domains[@]}" --standalone -k ec-384; rc=$? ;;
         esac
         if [ "$rc" -ne 0 ]; then echo "申请没有成功（退出码 $rc），看上面 acme.sh 的报错；常见原因：域名没解析到本机、80 被占或防火墙没放行。"; continue; fi
         local certdir; certdir=$(tool_sysroot_path "/etc/ssl/${domain#\*.}")
         if [ "$(id -u)" = 0 ]; then
-          mkdir -p "$certdir" && chmod 700 "$certdir"
-          local reload=""
-          if [ "$(systemctl is-active nginx 2>/dev/null)" = "active" ]; then reload="systemctl reload nginx"
-          elif [ "$(systemctl is-active caddy 2>/dev/null)" = "active" ]; then reload="systemctl reload caddy"
-          elif [ "$(systemctl is-active x-ui 2>/dev/null)" = "active" ]; then reload="systemctl restart x-ui"
-          fi
-          echo "续期后自动重载：${reload:-未检测到 nginx/caddy/x-ui，续期后请手动重载用证书的服务（nginx: systemctl reload nginx；caddy: systemctl reload caddy；3x-ui: systemctl restart x-ui）}"
-          local install_rc=1
-          if [ -n "$reload" ]; then
-            "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem" --reloadcmd "$reload"; install_rc=$?
+          # 目录校验：软链接/普通文件/非 root 属主一律不部署（防 root
+          # 把私钥写穿软链接或写进别人可控的目录）。
+          local certdir_ok=1 cert_owner=""
+          if [ -L "$certdir" ] || { [ -e "$certdir" ] && [ ! -d "$certdir" ]; }; then
+            certdir_ok=0
+          elif ! mkdir -p "$certdir" 2>/dev/null || [ -L "$certdir" ]; then
+            certdir_ok=0
           else
-            "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem"; install_rc=$?
+            cert_owner=$(stat -c '%u' "$certdir" 2>/dev/null || stat -f '%u' "$certdir" 2>/dev/null)
+            # 测试模式下目录属主是测试用户，不按真实 root 属主拦截
+            if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$cert_owner" != "0" ]; then
+              certdir_ok=0
+            fi
           fi
-          if [ "$install_rc" -ne 0 ] || [ ! -s "$certdir/fullchain.pem" ] || [ ! -s "$certdir/key.pem" ]; then
-            echo "证书已签发，但部署到 $certdir 失败（退出码 $install_rc），不要当成已安装；证书原件在 $home 里，看上面 acme.sh 报错后重试部署。"
+          if [ "$certdir_ok" -ne 1 ]; then
+            echo "证书已签发，但部署到 $certdir 失败（目录是软链接/不是目录/属主不是 root/无法创建），不要当成已安装；证书原件在 $home 里，处理目录后重试部署。"
           else
-            chmod 600 "$certdir/key.pem" 2>/dev/null || true
-            echo "证书已签发并部署：$certdir/fullchain.pem 与 $certdir/key.pem；acme.sh 会按自己的续期任务自动续期并重新部署。"
+            # 按实际用证书的服务定权限：探服务运行用户，非 root 才给组读
+            local svc="" svc_user="" cert_group="" reload=""
+            if command -v systemctl >/dev/null 2>&1; then
+              if [ "$(systemctl is-active nginx 2>/dev/null)" = "active" ]; then svc="nginx"; reload="systemctl reload nginx"
+              elif [ "$(systemctl is-active caddy 2>/dev/null)" = "active" ]; then svc="caddy"; reload="systemctl reload caddy"
+              elif [ "$(systemctl is-active x-ui 2>/dev/null)" = "active" ]; then svc="x-ui"; reload="systemctl restart x-ui"
+              fi
+            fi
+            if [ -n "$svc" ]; then
+              svc_user=$(systemctl show -p User --value "$svc" 2>/dev/null | tr -d '[:space:]')
+              case "$svc_user" in
+                ''|root) cert_group="" ;;
+                *[!A-Za-z0-9_-]*) cert_group="" ;;
+                *) cert_group=$(systemctl show -p Group --value "$svc" 2>/dev/null | tr -d '[:space:]')
+                   case "$cert_group" in ''|*[!A-Za-z0-9_-]*) cert_group=$(id -gn "$svc_user" 2>/dev/null) ;; esac
+                   case "$cert_group" in ''|*[!A-Za-z0-9_-]*) cert_group="" ;; esac
+                   # 组不存在就退回 root-only 并明说，不假装服务能读
+                   if [ -n "$cert_group" ] && ! getent group "$cert_group" >/dev/null 2>&1; then
+                     echo "提醒：$svc 运行用户 $svc_user 的组 $cert_group 无法确认，证书按 root-only 部署，$svc 可能读不到私钥。" >&2
+                     cert_group=""
+                   fi ;;
+              esac
+            fi
+            if [ -n "$cert_group" ]; then
+              chmod 750 "$certdir" 2>/dev/null && chgrp "$cert_group" "$certdir" 2>/dev/null || true
+              echo "证书目录权限：750、私钥 640、组 $cert_group（$svc 以 $svc_user 运行，只给该服务组读，私钥不全局可读）。"
+            else
+              chmod 700 "$certdir" 2>/dev/null || true
+              echo "证书目录权限：700、私钥 600（${svc:+$svc 以 root 运行，}只 root 可读，私钥不全局可读）。"
+            fi
+            echo "续期后自动重载：${reload:-未检测到 nginx/caddy/x-ui，续期后请手动重载用证书的服务（nginx: systemctl reload nginx；caddy: systemctl reload caddy；3x-ui: systemctl restart x-ui）}"
+            # reloadcmd 始终带权限修复（续期重写文件后先修权限再重载）
+            local reload_full; reload_full=$(tool_acme_perm_cmd "$certdir" "$cert_group")
+            [ -n "$reload" ] && reload_full="$reload_full && $reload"
+            local install_rc=1
+            "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem" --reloadcmd "$reload_full"; install_rc=$?
+            if [ ! -s "$certdir/fullchain.pem" ] || [ ! -s "$certdir/key.pem" ]; then
+              echo "证书已签发，但部署到 $certdir 失败（退出码 $install_rc），不要当成已安装；证书原件在 $home 里，看上面 acme.sh 报错后重试部署。"
+            elif ! tool_acme_apply_cert_perms "$certdir" "$cert_group"; then
+              echo "证书文件已部署到 $certdir，但权限设置/验证失败，不要当成部署完成；手动核对 $certdir 与 key.pem 权限（私钥不得全局可读）。" >&2
+            elif [ "$install_rc" -ne 0 ]; then
+              echo "证书已部署到 $certdir 且权限已验证，但 acme 部署命令退出码 $install_rc（多为续期重载命令失败），服务是否已加载新证书无法确认，请手动重载核对。" >&2
+            else
+              local root_note=""; [ "$include_root" -eq 1 ] && root_note="（含根域 $root_domain）"
+              echo "证书已签发并部署：$certdir/fullchain.pem 与 $certdir/key.pem$root_note；acme.sh 会按自己的续期任务自动续期、重新部署并修复权限${reload:+、重载服务}。"
+            fi
           fi
         else
-          echo "证书已签发，保存在 $home/$domain，尚未部署；以 root 运行可部署到 /etc/ssl/$domain。"
+          echo "证书已签发，保存在 $home/$domain，尚未部署；以 root 运行可部署到 /etc/ssl/${domain#\*.}。"
         fi
         "$acme" --home "$home" --list
         ;;
@@ -2681,7 +3770,7 @@ wizard_ask() { # $1=步号标题 $2=说明；0=执行 1=跳过 2=结束
   echo "$2"
   local ans=""
   printf '执行这一步吗？[y 执行 / 回车跳过 / q 结束向导]：'
-  if ! IFS= read -r ans; then echo ""; return 2; fi
+  if ! IFS=$' \t' read -r ans; then echo ""; return 2; fi
   case "$ans" in
     y|Y) return 0 ;;
     q|Q) echo "向导结束，后面的步骤没有执行。"; return 2 ;;

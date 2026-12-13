@@ -127,6 +127,13 @@ case "$cmd" in
     esac
     exit 0 ;;
   reboot) exit "$(cat "$S/reboot_rc" 2>/dev/null || echo 0)" ;;
+  enable)
+    for u in "$@"; do case "$u" in --*) ;; *) mkdir -p "$S/enabled"; echo enabled > "$S/enabled/$u" ;; esac; done
+    exit 0 ;;
+  is-enabled)
+    if [ -f "$S/enabled/$1" ]; then cat "$S/enabled/$1"; exit 0; fi
+    echo disabled; exit 1 ;;
+  daemon-reload) exit 0 ;;
   *) exit 0 ;;
 esac
 EOF
@@ -351,6 +358,7 @@ for a in "$@"; do
   [ "$a" = "-f" ] && has_follow=1
   if [ "$prev" = "-p" ] && [ "$a" = "err" ]; then has_err=1; fi
   if [ "$prev" = "-u" ] && { [ "$a" = "ssh.service" ] || [ "$a" = "sshd.service" ]; }; then has_ssh=1; fi
+  case "$a" in _SYSTEMD_UNIT=ssh.service|_SYSTEMD_UNIT=sshd.service|_SYSTEMD_UNIT=ssh.socket|_SYSTEMD_UNIT=sshd.socket|SYSLOG_IDENTIFIER=sshd-session|SYSLOG_IDENTIFIER=sshd-auth|SYSLOG_IDENTIFIER=sshd) has_ssh=1 ;; esac
   prev="$a"
 done
 if [ "$has_k" -eq 1 ]; then f="$S/journal_kernel"
@@ -359,6 +367,24 @@ elif [ "$has_err" -eq 1 ]; then f="$S/journal_err"
 else f="$S/journal_all"; fi
 if [ -s "$f" ]; then cat "$f"; else echo "-- No entries --"; fi
 [ "$has_follow" -eq 1 ] && echo "fake following stopped"
+exit 0
+EOF
+
+cat > "$FAKEBIN/systemd-run" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'systemd-run %s\n' "$*" >> "${FAKE_LOG:?}"
+[ -f "$S/fail-systemd-run" ] && exit 1
+for a in "$@"; do
+  case "$a" in
+    --unit=*)
+      unit="${a#--unit=}"
+      mkdir -p "$S/svc"
+      [ -f "$S/fail-timer-verify" ] || echo active > "$S/svc/$unit.timer"
+      echo inactive > "$S/svc/$unit.service"
+      ;;
+  esac
+done
 exit 0
 EOF
 
@@ -590,7 +616,7 @@ set_os_ubuntu2404() {
 }
 
 reset_state() {
-  rm -rf "$FAKE_STATE" "$SYSROOT"
+  rm -rf "$FAKE_STATE" "$SYSROOT" "$VPSDAZI_STATE_DIR"
   mkdir -p "$FAKE_STATE/svc" "$FAKE_STATE/apt_installed"
   mkdir -p "$SYSROOT/etc/default" "$SYSROOT/proc/net" "$SYSROOT/var/log" \
            "$SYSROOT/var/run" "$SYSROOT/var/lib/dpkg" \
@@ -897,13 +923,16 @@ run_case '99999\ny\n' vpscmd_fw_rule_change allow tcp
 assert_contains "开放非法端口拒绝" "$OUT" '端口不合法'
 assert_log_not_contains "非法端口未调用 ufw allow" 'ufw allow'
 
-# 启用 UFW：成功（SSH 证据 confirmed + 放行完整 + 默认策略可读）
+# 启用 UFW：成功（SSH 证据 confirmed + 放行完整 + 默认策略可读；
+# 安全网先行，启用后输入 1 且 journal 有新登录证据才取消安全网保留）
 reset_state
-run_case 'y\n' vpscmd_fw_ufw_enable
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
 assert_contains "启用 UFW 成功" "$OUT" '操作成功'
 assert_log_contains "启用调用 ufw --force enable" 'ufw --force enable'
+assert_log_contains "启用前挂 systemd-run 安全网" 'systemd-run --collect --on-active=10min'
 assert_file_contains "启用后状态 active" "$FAKE_STATE/ufw_state" 'active'
 assert_contains "启用后提醒验证新 SSH" "$OUT" '验证新 SSH'
+if [ ! -f "$VPSDAZI_STATE_DIR/ufw-disable.state" ]; then ok "验证后安全网状态已清"; else bad "验证后安全网状态已清"; fi
 
 # 启用拒绝：SSH 证据不足（只有 sshd -T 一类 => partial）
 reset_state
@@ -954,7 +983,7 @@ assert_log_not_contains "取消后未调用 enable" '--force enable'
 # Docker 在跑时启用：提醒绕过但不误判为锁 SSH
 reset_state
 set_svc docker.service active
-run_case 'y\n' vpscmd_fw_ufw_enable
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
 assert_contains "Docker 绕过提醒" "$OUT" '绕过 UFW'
 assert_contains "Docker 在跑仍可启用" "$OUT" '操作成功'
 

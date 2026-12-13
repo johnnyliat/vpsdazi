@@ -1,6 +1,6 @@
 #!/bin/bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 3.0.6 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 4.0.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行；
 # 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="3.0.6"
+VPSDAZI_VERSION="4.0.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -80,15 +80,16 @@ VPS 搭子 · VPS新开机一条龙优化，精选常用VPS脚本合集，精选
   vpsdazi commands        打开精选VPS常用命令合集（需 root）
   vpsdazi toolbox 11-18   查看分类（常用工具可在分类里重复出现）
   vpsdazi toolbox 20|21   候选库/高风险说明（仅命令行，不进交互菜单）
-  vpsdazi toolbox search <词> / detail <ID> / fav / recent  搜索/说明卡/收藏/最近（仅命令行）
+  vpsdazi toolbox search <词>  按词搜索工具（仅命令行）
+  vpsdazi toolbox detail <工具ID> / fav / recent  说明卡/收藏/最近使用（仅命令行）
   vpsdazi run <ID>        启动工具（同一安全门禁）
   vpsdazi status          只读状态
   vpsdazi doctor          程序自检
   vpsdazi history         查看/恢复备份（交互终端真恢复，--raw 只读）
   vpsdazi diagnose <类型> 按症状排查（slow|disk|panel|line|ssh|ipv6|reboot|oom）
-  vpsdazi wizard <new|network|xui> 任务向导（逐步确认，可跳过）
+  vpsdazi wizard <new|network|xui> 任务向导（仅命令行，不进交互菜单；逐步确认，可跳过）
   vpsdazi update --check  查看发行入口
-  vpsdazi uninstall       卸载 VPS 搭子（交互确认）
+  vpsdazi uninstall       卸载 VPS 搭子（需 root，交互确认）
   vpsdazi --version       版本
 SSH/UFW 等高风险修改会逐步确认并带安全网；未确认状态会暂停后续危险操作。
 EOF
@@ -153,7 +154,7 @@ menu_tool_detail() {
   ui_wrap_text "$desc" 2
   ui_wrap_text "适合：$suit" 2
   case "$id" in
-    warp) remind='提醒：首次打开先选语言，输入 2 是简体中文；会改变出口 IP 和路由。' ;;
+    warp) remind='提醒：会改变出口 IP 和路由，新手选非全局模式最稳。' ;;
     unlock-media) remind='提醒：上游菜单没有退出项，回车是全区域检测，退出按 Ctrl-C；结束会显示上游广告。' ;;
     nodequality) remind='提醒：上游四问一路回车是默认；耗时耗流量，会上传生成在线报告。' ;;
     netquality) remind='提醒：耗时耗流量；上游可能自动下载安装 NextTrace、speedtest 等后续程序。' ;;
@@ -203,6 +204,8 @@ menu_toolbox_cat() {
     echo ""; ui_menu_item 0 '返回脚本合集' ''; echo ""
     while true; do
       ui_prompt '请选择：'; IFS= read -r input || return 0
+      # 空回车（连按两下回车、暂停后多按一下）静默重问，不当取消/报错
+      [ -z "$input" ] && continue
       n=$(menu_number "$input") || n=-1
       [ "$n" -eq 0 ] && return 0
       if ((n>=1 && n<=${#ids[@]})); then
@@ -219,6 +222,7 @@ menu_toolbox() {
     ui_clear; menu_toolbox_home
     while true; do
       ui_prompt '请选择：'; IFS= read -r input || return 0
+      [ -z "$input" ] && continue
       n=$(menu_number "$input") || n=-1
       case "$n" in
         0) return 0 ;;
@@ -261,13 +265,13 @@ cmd_doctor() {
   for _sf in "$(state_dir)"/ssh-restore*.state; do
     [ -f "$_sf" ] || continue
     _ssh_any=1
-    echo "SSH 自动恢复待触发（$_sf，请管理员核实定时任务，不随意取消）："
-    cat "$_sf"
+    _unit=$(sed -n 's/^unit=//p' "$_sf" | head -n1)
+    echo "SSH 自动恢复待触发（定时器 ${_unit:-未知}，请管理员核实，不随意取消）"
   done
   [ "$_ssh_any" -eq 1 ] || echo "SSH 自动恢复：无待触发"
   if [ -f "$(state_dir)/ufw-disable.state" ]; then
-    echo "UFW 自动关闭待触发（10 分钟安全网，验证新登录后按下面 unit 取消：systemctl stop <unit>.timer）："
-    cat "$(state_dir)/ufw-disable.state"
+    _unit=$(sed -n 's/^unit=//p' "$(state_dir)/ufw-disable.state" | head -n1)
+    echo "UFW 自动关闭待触发（10 分钟安全网；验证新登录后取消：systemctl stop ${_unit:-<定时器名>}.timer）"
   else
     echo "UFW 自动关闭：无待触发"
   fi
@@ -290,19 +294,64 @@ cmd_doctor() {
     fi
   fi
   echo "修改锁：$_lock_state（实际机制 flock 优先、无 flock 时 mkdir 锁）"
-  for _kd in /root/vpsdazi-key-*; do
-    [ -d "$_kd" ] || continue
-    echo "警告：服务器上还留着临时私钥目录 $_kd。下载私钥到自己电脑后删掉整个目录：rm -rf $_kd"
+  # 密钥残留查目标家目录（不只 /root）：SUDO_USER 家目录 + /root + /home/*
+  local _khomes="/root" _ku _kh
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    _kh=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6); [ -n "$_kh" ] && _khomes="$_khomes $_kh"
+  fi
+  for _kh in /home/*; do [ -d "$_kh" ] && _khomes="$_khomes $_kh"; done
+  local _seen_kd=""
+  for _kh in $_khomes; do
+    for _kd in "$_kh"/vpsdazi-key-*; do
+      [ -d "$_kd" ] || continue
+      case " $_seen_kd " in *" $_kd "*) continue ;; esac
+      _seen_kd="$_seen_kd $_kd"
+      echo "警告：服务器上还留着临时私钥目录 $_kd。下载私钥到自己电脑后删掉整个目录：rm -rf $_kd"
+    done
   done
   echo "系统：$(uname -srm 2>/dev/null || echo 无法确认)"
   echo "自检完成：以上只读，没有改动。"
 }
 
+# 安全网倒计时检查：输出正在倒计时的 unit 名，无则输出空。
+_uninstall_safety_unit() { # $1=状态目录
+  local _sf _unit
+  for _sf in "$1"/ssh-restore-*.state "$1/ufw-disable.state"; do
+    [ -f "$_sf" ] || continue
+    _unit=$(sed -n 's/^unit=//p' "$_sf" | head -n1)
+    if [ -n "$_unit" ] && [ "$(systemctl is-active "${_unit}.timer" 2>/dev/null | head -n1)" = "active" ]; then
+      printf '%s\n' "$_unit"; return 0
+    fi
+  done
+  return 0
+}
+# 释放卸载时抢的全局修改锁（靠动态作用域读 cmd_uninstall 的 local）。
+# 锁文件在状态目录里：取消卸载且状态目录是抢锁时新建的，顺手清掉
+# 锁文件和空目录，取消不留残留；本来就有的状态目录不动。
+_uninstall_release_lock() {
+  [ "${_lock_owned:-0}" = "1" ] || return 0
+  state_mutation_unlock
+  _lock_owned=0
+  if [ "${_state_existed:-1}" = "0" ] && [ -n "${state:-}" ]; then
+    rm -f "$state/.mutation.lock" 2>/dev/null
+    rmdir "$state" 2>/dev/null || true
+  fi
+}
+_uninstall_refuse_safety() { # $1=倒计时中的安全网定时器名
+  echo "拒绝卸载：还有安全网在倒计时（$1，10 分钟内会自动恢复 SSH/防火墙配置）。"
+  echo "先确认能正常登录并取消安全网，或等它自动恢复完，再卸载。"
+}
 cmd_uninstall() {
   # 卸载：只删搭子自己的安装目录、命令入口、状态/日志/备份，删干净。
   # 系统配置改动（防火墙、SSH、时区、日志上限、Fail2ban、Swap、BBR、
   # 已装软件包和工具）不回滚——卸载前明说，免得以为删了程序配置也还原。
+  # 必须 root：CLI 直达卸载同样过门禁，不能靠菜单入口才拦（测试模式放行）。
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$EUID" -ne 0 ]; then
+    echo "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i" >&2
+    return 1
+  fi
   local prefix="" lib_dir="" bin_link="" state="" unit_file=""
+  local _lock_owned=0 _state_existed=1 _safety_unit=""
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_INSTALL_PREFIX:-}" ]; then
     prefix="$VPSDAZI_INSTALL_PREFIX"
   else
@@ -338,17 +387,47 @@ cmd_uninstall() {
     echo "卸载需要交互终端确认，当前不是交互终端，已拒绝。没有删除任何文件。"
     return 2
   fi
+  case "$state" in
+    */vpsdazi) ;;
+    *) echo "拒绝卸载：状态目录形状不对（$state），没有删除任何文件。"; return 2 ;;
+  esac
+  if [ -L "$state" ]; then
+    echo "拒绝卸载：状态目录是软链接（$state），没有删除任何文件，请管理员手动核对。"
+    return 2
+  fi
   # 安全网还在倒计时时不卸载：删了状态和开机检查，自动恢复就没了
-  local _sf _unit
-  for _sf in "$state"/ssh-restore-*.state "$state/ufw-disable.state"; do
-    [ -f "$_sf" ] || continue
-    _unit=$(sed -n 's/^unit=//p' "$_sf" | head -n1)
-    if [ -n "$_unit" ] && [ "$(systemctl is-active "${_unit}.timer" 2>/dev/null | head -n1)" = "active" ]; then
-      echo "拒绝卸载：还有安全网在倒计时（$_unit，10 分钟内会自动恢复 SSH/防火墙配置）。"
-      echo "先确认能正常登录并取消安全网，或等它自动恢复完，再卸载。"
+  _safety_unit=$(_uninstall_safety_unit "$state")
+  if [ -n "$_safety_unit" ]; then
+    _uninstall_refuse_safety "$_safety_unit"
+    return 2
+  fi
+  # 全局修改锁防并发：另一个 vpsdazi 正在改系统时拒绝卸载，
+  # 不能边改边删程序和状态。锁抢不到/锁机制不可用一律不删。
+  # 本进程已持有锁（重入）时不重复抢、也不替调用方释放。
+  if ! declare -F state_mutation_lock >/dev/null 2>&1; then
+    echo "拒绝卸载：无法确认是否有另一个 vpsdazi 正在改系统（全局锁不可用），没有删除任何文件。"
+    return 2
+  fi
+  [ -d "$state" ] || _state_existed=0
+  if [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ]; then
+    if ! state_mutation_lock; then
+      echo "拒绝卸载：另一个 vpsdazi 正在改这台机器，等它结束再卸载。没有删除任何文件。"
       return 2
     fi
-  done
+    _lock_owned=1
+  fi
+  # 抢锁后再复查：抢锁前窗口里可能刚起了安全网或安装目录被换掉
+  _safety_unit=$(_uninstall_safety_unit "$state")
+  if [ -n "$_safety_unit" ]; then
+    _uninstall_release_lock
+    _uninstall_refuse_safety "$_safety_unit"
+    return 2
+  fi
+  if [ -L "$lib_dir" ] || [ ! -f "$lib_dir/current/bin/vpsdazi" ]; then
+    _uninstall_release_lock
+    echo "拒绝卸载：$lib_dir 不是完整的搭子安装目录（或为软链接），没有删除任何文件。"
+    return 2
+  fi
   if declare -F ui_title >/dev/null; then ui_title "卸载 VPS 搭子"; else echo "卸载 VPS 搭子"; fi
   echo "  将删除："
   echo "    程序目录：$lib_dir"
@@ -361,6 +440,7 @@ cmd_uninstall() {
   echo "  都保持原样，继续正常工作。"
   echo ""
   if ! confirm_danger "确定卸载 VPS 搭子吗？删掉后敲 vpsdazi 就没这个命令了（重装跑一行安装即可）。"; then
+    _uninstall_release_lock
     return 2
   fi
   local fail=0
@@ -382,11 +462,8 @@ cmd_uninstall() {
     echo "提醒：命令入口 $bin_link 不是软链接，不删除它，请手动核对。"
   fi
   rm -rf "$lib_dir" || fail=1
-  case "$state" in
-    */vpsdazi) rm -rf "$state" || fail=1 ;;
-    *) echo "提醒：状态目录形状不对（$state），没有删除它。"; fail=1 ;;
-  esac
-  # 验证删干净
+  # 验证删干净（状态目录最后删：全局锁文件在里面，删它之前
+  # 程序和入口已 gone，新进程起不来；锁 FD 一直持有到验证完）
   echo ""
   if [ ! -e "$lib_dir" ] && [ ! -L "$bin_link" ]; then
     echo "已验证：程序目录和命令入口已删除。"
@@ -394,12 +471,17 @@ cmd_uninstall() {
     echo "警告：有残留没删掉（程序目录 $lib_dir / 命令入口 $bin_link），请手动检查。"
     fail=1
   fi
+  rm -rf "$state" || fail=1
   if [ ! -e "$state" ]; then
     echo "已验证：状态、日志与备份已删除。"
   else
     echo "警告：状态目录 $state 还在，请手动检查。"
     fail=1
   fi
+  # 锁文件已随状态目录删除，这里关 FD/清 mkdir 锁残留即可；
+  # _state_existed 置 1 防释放逻辑再去动已删目录。
+  _state_existed=1
+  _uninstall_release_lock
   echo "已优化、安装的其他东西保持原样，没有卸载。再见，欢迎随时重装回来。"
   [ "$fail" -eq 0 ]
 }
@@ -418,6 +500,8 @@ menu_main() {
     while true; do
       ui_prompt "请选择 [$(ui_home_choice_hint)]："
       IFS= read -r input || return 0
+      # 空回车静默重问：连按两下回车或暂停后多按一下不取消、不刷提醒
+      [ -z "$input" ] && continue
       case "$input" in
         u|U)
           if cmd_uninstall; then return 0; fi
@@ -446,13 +530,14 @@ menu_main() {
 # 更新搭子本身：update --check 只查看发行入口；真正更新重跑一行安装，
 # 安装器固定 commit 并逐文件校验，不悄悄替换正在运行的代码。
 cmd_update() {
+  local install_cmd='bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)'
   if [ "${1:-}" = '--check' ]; then
     echo "当前版本：$VPSDAZI_VERSION。发行入口是 main 分支的一行安装（固定 commit 并逐文件校验），不走 Releases。"
-    echo 'bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)'
+    echo "$install_cmd"
     return 0
   fi
   echo "更新方式：重跑一行安装命令主动更新到固定版本；vpsdazi update --check 只查看发行入口，不会更新。"
-  echo 'bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)'
+  echo "$install_cmd"
   return 2
 }
 main() {

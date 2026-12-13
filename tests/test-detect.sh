@@ -593,6 +593,32 @@ printf 'bind9-dnsutils install ok installed dnsutils (= 1:9.18), bind9-host\n' |
 out=$(printf 'memory cgroup out of memory: Killed process 1\ninvoked oom-killer\n' | detect_oom_parse | grep -c .)
 assert_eq "OOM关键词扩展" "2" "$out"
 
+
+# --- 4.0.0 深挖回归 ---
+printf "ID='debian'\nPRETTY_NAME='Debian 13 (trixie)'\nVERSION_ID='13'\n" > "$SYSROOT/etc/os-release"
+assert_eq "os-release单引号" "Debian 13 (trixie)" "$(detect_os_release_value "$SYSROOT/etc/os-release" PRETTY_NAME)"
+assert_eq "os-release单引号ID" "debian" "$(detect_os_release_value "$SYSROOT/etc/os-release" ID)"
+printf 'IPV6="no" # x\nIPV6 = yes\n' > "$SYSROOT/ufw-default"
+assert_eq "IPV6引号空格最后胜出" "yes" "$(detect_ufw_ipv6_cfg "$SYSROOT/ufw-default")"
+printf "IPV6='no'\n" > "$SYSROOT/ufw-default"
+assert_eq "IPV6单引号no" "no" "$(detect_ufw_ipv6_cfg "$SYSROOT/ufw-default")"
+detect_is_container_virt podman && ok "容器列表含podman" || bad "容器列表含podman"
+detect_is_container_virt kvm && bad "kvm非容器" || ok "kvm非容器"
+assert_eq "Swap下限512" "512" "$(detect_swap_reasonable_mb 442)"
+assert_eq "Swap上限1024" "1024" "$(detect_swap_reasonable_mb 8192)"
+detect_parse_listeners 'tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3),("other",pid=2,fd=4))' tcp
+assert_contains "ss进程名取第一个不贪婪" "$_detect_listener_detail" "sshd"
+# docker 范围标注（假 docker 输出范围）
+mkdir -p "$SYSROOT/etc/systemd/journald.conf.d" "$SYSROOT/run/systemd/journald.conf.d"
+printf '[Journal]\nSystemMaxUse=1G\n' > "$SYSROOT/etc/systemd/journald.conf"
+printf '[Journal]\nSystemMaxUse=128M\n' > "$SYSROOT/etc/systemd/journald.conf.d/10-a.conf"
+printf '[Journal]\nSystemMaxUse=256M\n' > "$SYSROOT/run/systemd/journald.conf.d/20-b.conf"
+detect_collect
+assert_eq "journal全来源后序覆盖" "256M" "$D_JOURNAL_LIMIT"
+printf '[Journal]\nSystemMaxUse=\n' > "$SYSROOT/etc/systemd/journald.conf.d/99-z.conf"
+detect_collect
+assert_eq "journal空赋值重置" "unset" "$D_JOURNAL_LIMIT"
+
 echo ""
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

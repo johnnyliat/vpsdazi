@@ -40,8 +40,10 @@ _plan_ufw_block() {
     unknown) [ "${D_HAS_DOCKER:-unknown}" = "yes" ] && unknown="${unknown:+$unknown；}无法确认 Docker 发布端口" ;;
     *) known="${known:+$known；}Docker 已发布端口 ${D_DOCKER_PUBLISHED}" ;;
   esac
-  if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
+  if [ "${D_PROTECT_MODE:-unknown}" = "yes" ]; then
     known="${known:+$known；}已有未知业务，谨慎修改（${D_PROTECT_REASONS:-unknown}）"
+  elif [ "${D_PROTECT_MODE:-unknown}" = "unknown" ]; then
+    unknown="${unknown:+$unknown；}业务证据不完整，无法确认是空机器"
   fi
   [ "${D_HAS_3XUI:-unknown}" = "yes" ] && known="${known:+$known；}检测到 3x-ui 业务"
   [ "${D_HAS_NGINX:-unknown}" = "yes" ] && known="${known:+$known；}检测到 nginx 业务"
@@ -113,12 +115,14 @@ plan_generate() {
     *) echo "later|系统版本|未识别为 Debian/Ubuntu，只做只读体检，不写入" ;;
   esac
 
-  if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
+  if [ "${D_PROTECT_MODE:-unknown}" = "yes" ]; then
     if [ "$protect_reasons" != "unknown" ] && [ "$protect_reasons" != "none" ]; then
       echo "later|已有业务|检测到已有业务（${protect_reasons}），谨慎修改：先看清再动，危险步骤额外确认，不当空机器处理"
     else
       echo "later|已有业务|检测到已有服务或配置来源不明，谨慎修改：先看清再动，不当空机器处理"
     fi
+  elif [ "${D_PROTECT_MODE:-unknown}" = "unknown" ]; then
+    echo "later|已有业务|业务证据不完整，无法确认是空机器：各步默认跳过、选 y 才改，不把 unknown 当新机默认执行"
   else
     echo "ok|已有业务|未发现明显已有业务迹象；仍会按新机流程逐步确认，不直接覆盖"
   fi
@@ -132,12 +136,12 @@ plan_generate() {
 
   # 基础包：只在确实缺包时建议补齐，不固定建议
   case "$pkg_missing" in
-    none) echo "ok|基础工具|基础工具齐全（curl wget vim htop mtr-tiny ca-certificates gnupg tmux），不重复安装" ;;
+    none) echo "ok|基础工具|基础工具齐全（${VPSDAZI_BASE_PACKAGES[*]:-基础包清单}），不重复安装" ;;
     unknown) echo "later|基础工具|无法确认缺哪些基础工具，先确认再决定装什么" ;;
     *) echo "suggest|基础工具|缺少 ${pkg_missing}，建议只补缺的（先更新软件源索引再安装，不跨大版本、不自动重启）" ;;
   esac
-  if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-    echo "later|软件包升级|已有业务：已有软件包升级先预览可升级数量和清单，你单独确认后才升级，不跨大版本、不自动重启"
+  if [ "${D_PROTECT_MODE:-unknown}" != "no" ]; then
+    echo "later|软件包升级|已有业务或证据不完整：已有软件包升级先预览可升级数量和清单，你单独确认后才升级，不跨大版本、不自动重启"
   else
     echo "suggest|软件包升级|新机无已有业务：已有软件包随普通项整体确认后直接全部升级（先预览数量和清单），不跨大版本、不自动重启"
   fi
@@ -179,9 +183,7 @@ plan_generate() {
 
   # Swap/ZRAM：看证据。已有合理兜底保留；容器改不了；内存大且无 OOM 保持现状
   local is_container=no
-  case "${D_VIRT:-unknown}" in
-    lxc|docker|openvz) is_container=yes ;;
-  esac
+  if declare -F detect_is_container_virt >/dev/null 2>&1 && detect_is_container_virt "${D_VIRT:-unknown}"; then is_container=yes; fi
   if [ "${D_ZRAM:-unknown}" = "yes" ] || [ "$swap_detail" = "zram" ] || [ "$swap_detail" = "mixed" ]; then
     echo "ok|内存保护|已启用 ZRAM（类型 ${swap_detail}），评估合理就保留，不叠加第二种机制"
   elif [ "${D_SWAP_MB:-unknown}" != "unknown" ] && [ "${D_SWAP_MB:-0}" -gt 0 ] 2>/dev/null; then
@@ -373,18 +375,16 @@ journal_limit_mb_for_disk_gb() {
 # 展示与执行同源，避免「方案说一套、实际跑另一套」。
 plan_actions() {
   local pkg_missing="${D_PKG_MISSING:-unknown}"
-  local protect="${D_PROTECT_MODE:-no}"
+  local protect="${D_PROTECT_MODE:-unknown}"
   local ssh_ports="${D_SSH_PORTS:-unknown}"
   local ssh_conf="${D_SSH_PORTS_CONFIDENCE:-unknown}"
 
   # 内存兜底
   local mem="${D_MEM_EFFECTIVE_MB:-${D_MEM_MB:-unknown}}"; [ "$mem" = "unknown" ] && mem="${D_MEM_MB:-unknown}"; local swap_mb="${D_SWAP_MB:-unknown}" oom="${D_OOM_COUNT:-unknown}"
   local is_container=no
-  case "${D_VIRT:-unknown}" in
-    lxc|docker|openvz|podman|container*|systemd-nspawn) is_container=yes ;;
-  esac
-  if [ "${D_TCPFIT:-no}" = "yes" ]; then
-    echo "blocked|swap|内存兜底（Swap/ZRAM）|检测到 tcpfit 已安装/调优痕迹：Swap 可能由 tcpfit 管理，搭子不自动接管、不重复创建；用 tcpfit 自身状态/快照/回滚管理，搭子只记录验收"
+  if declare -F detect_is_container_virt >/dev/null 2>&1 && detect_is_container_virt "${D_VIRT:-unknown}"; then is_container=yes; fi
+  if [ "${D_TCPFIT_MANAGED:-unknown}" = "yes" ]; then
+    echo "blocked|swap|内存兜底（Swap/ZRAM）|检测到 tcpfit 调优记录：Swap 可能由 tcpfit 管理，搭子不自动接管、不重复创建；用 tcpfit 自身状态/快照/回滚管理，搭子只记录验收"
   elif [ "$is_container" = "yes" ]; then
     echo "blocked|swap|内存兜底（Swap/ZRAM）|容器环境由宿主机管理，本机改不了（不适用，不算失败）"
   elif [ "${D_ZRAM:-unknown}" = "yes" ]; then
@@ -392,8 +392,7 @@ plan_actions() {
   elif [ "$mem" = "unknown" ]; then
     echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认内存大小，先确认再决定"
   elif [ "$swap_mb" != "unknown" ] && [ "$swap_mb" -gt 0 ] 2>/dev/null; then
-    local reasonable=$((mem / 2))
-    [ "$reasonable" -gt 1024 ] && reasonable=1024
+    local reasonable; reasonable=$(detect_swap_reasonable_mb "$mem")
     if [ "$swap_mb" -ge "$reasonable" ]; then
       echo "keep|swap|内存兜底（Swap/ZRAM）|已有 ${swap_mb} MB Swap，大小合理，保留现状"
     else
@@ -427,8 +426,8 @@ plan_actions() {
     unknown) echo "unknown|apt-base|基础工具（索引更新+补缺失）|无法确认缺哪些基础工具，不盲目安装" ;;
     *) echo "apply|apt-base|基础工具（索引更新+补缺失）|缺少 ${pkg_missing}，先更新软件源索引，只补缺的" ;;
   esac
-  if [ "$protect" = "yes" ]; then
-    echo "optional|apt-upgrade|已有软件包升级|已有业务，谨慎修改：升级可能影响已有服务，先预览数量和清单，再单独确认；不跨大版本、不自动重启"
+  if [ "$protect" != "no" ]; then
+    echo "optional|apt-upgrade|已有软件包升级|已有业务或证据不完整，谨慎修改：升级可能影响已有服务，先预览数量和清单，再单独确认；不跨大版本、不自动重启"
   else
     echo "apply|apt-upgrade|已有软件包升级|新机无已有业务：随普通项整体确认后直接全部升级（执行时先预览数量和清单）；不跨大版本、不自动重启"
   fi
@@ -481,8 +480,8 @@ plan_actions() {
 
   # BBR：常用调优（不保证每条线路都改善）默认直接开（apply，随普通项整体确认，不单独提示）；
   # 内核不支持/容器不适用不判失败；不承诺改善跨境
-  if [ "${D_TCPFIT:-no}" = "yes" ]; then
-    echo "blocked|bbr|BBR|检测到 tcpfit 已安装/调优痕迹：BBR/TCP 参数可能由 tcpfit 管理，搭子不自动接管覆盖；用 tcpfit 自身快照/回滚，搭子只记录验收"
+  if [ "${D_TCPFIT_MANAGED:-unknown}" = "yes" ]; then
+    echo "blocked|bbr|BBR|检测到 tcpfit 调优记录：BBR/TCP 参数可能由 tcpfit 管理，搭子不自动接管覆盖；用 tcpfit 自身快照/回滚，搭子只记录验收"
   elif [ "${D_BBR:-unknown}" = "bbr" ]; then
     echo "keep|bbr|BBR|已启用 BBR，保持现状"
   elif [ "$is_container" = "yes" ]; then

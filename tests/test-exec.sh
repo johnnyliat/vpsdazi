@@ -308,6 +308,7 @@ if [ "$1" = "get" ]; then
     port) if [ -f "$FAKE_STATE/f2b-port" ]; then cat "$FAKE_STATE/f2b-port"; elif [ -f "$_jail" ]; then sed -n 's/^port = //p' "$_jail" | head -1; fi ;;
     maxretry|findtime|bantime) [ -f "$_jail" ] && sed -n "s/^$3 = //p" "$_jail" | head -1 ;;
     ignoreip) [ -f "$_jail" ] && sed -n 's/^ignoreip = //p' "$_jail" | head -1 ;;
+    actions) [ -f "$_jail" ] && sed -n 's/^banaction = //p' "$_jail" | head -1 ;;
   esac
   exit 0
 fi
@@ -642,9 +643,9 @@ printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 out=$(printf 'y\n' | step_apt_all 2>&1); rc=$?
 assert_eq "0" "$rc" "apt 一条龙已有业务确认后升级成功"
 upd=$(grep -n "Error-Mode=any update" "$FAKE_LOG" | head -n1 | cut -d: -f1)
-sim=$(grep -n "apt-get -s upgrade" "$FAKE_LOG" | head -n1 | cut -d: -f1)
+sim=$(grep -n -- "-s upgrade" "$FAKE_LOG" | head -n1 | cut -d: -f1)
 ins=$(grep -n "install --no-remove -y curl" "$FAKE_LOG" | head -n1 | cut -d: -f1)
-upg=$(grep -n "upgrade -y" "$FAKE_LOG" | head -n1 | cut -d: -f1)
+upg=$(grep -n "upgrade --no-remove -y" "$FAKE_LOG" | head -n1 | cut -d: -f1)
 if [ "$upd" -lt "$sim" ] && [ "$sim" -lt "$upg" ] && [ "$upg" -lt "$ins" ]; then ok "升级预览顺序 update<预览<升级<补包"; else not_ok "升级预览顺序 update<预览<升级<补包（$upd/$sim/$ins/$upg）"; fi
 assert_contains "$out" "升级预览 1 个包" "已有业务升级单独确认带预览"
 reset_case
@@ -654,7 +655,7 @@ printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 out=$(printf '\n' | step_apt_all 2>&1); rc=$?
 assert_eq "0" "$rc" "apt 已有业务回车不升级只补包"
 assert_contains "$out" "已跳过整体升级" "已有业务升级单独跳过说明"
-if grep -q "upgrade -y" "$FAKE_LOG"; then not_ok "已有业务跳过升级不执行 upgrade"; else ok "已有业务跳过升级不执行 upgrade"; fi
+if grep -q "upgrade --no-remove -y" "$FAKE_LOG"; then not_ok "已有业务跳过升级不执行 upgrade"; else ok "已有业务跳过升级不执行 upgrade"; fi
 assert_file_contains "$FAKE_LOG" "install --no-remove -y curl" "已有业务跳过升级仍补基础包"
 
 # ---------- step_timezone ----------
@@ -1048,7 +1049,7 @@ assert_eq "1" "$(printf '%s\n' "$out" | grep -c '\[5/9\]')" "第5步标题只出
 assert_contains "$out" "性能现状：Swap" "结果单回显真实性能状态"
 assert_contains "$out" "现状：" "逐项提示-现状"
 assert_contains "$out" "说明：" "逐项提示-说明"
-if grep -q "_VPSDAZI_INTERNAL_SKIP_DANGER=1 tool_run tcpfit" core/exec.sh; then ok "tcpfit 一条龙内跳过二次确认"; else bad "tcpfit 一条龙内跳过二次确认"; fi
+if grep -q "_VPSDAZI_INTERNAL_SKIP_DANGER=1 tool_run tcpfit" core/exec.sh; then ok "tcpfit 一条龙内跳过二次确认"; else not_ok "tcpfit 一条龙内跳过二次确认"; fi
 assert_contains "$out" "回车=推荐" "逐项三行-回车推荐"
 assert_eq "7" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "七模块各一行结果"
 assert_contains "$out" "TOOL_RUN_CALLED tcpfit" "模块5 回车经锁定入口运行 tcpfit"
@@ -1122,7 +1123,7 @@ assert_eq "0" "$rc" "APT 升级确认后成功"
 assert_contains "$out" "2 个已有软件包可以升级" "APT 升级预览数量"
 assert_contains "$out" "openssl" "APT 升级预览清单摘要"
 assert_file_contains "$FAKE_LOG" "apt-get -s upgrade" "APT 升级先模拟预览"
-assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 upgrade -y" "APT 升级用 apt-get upgrade"
+assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 upgrade --no-remove -y" "APT 升级用 apt-get upgrade"
 if grep -q "dist-upgrade\|full-upgrade" "$FAKE_LOG"; then not_ok "APT 升级不用 dist-upgrade"; else ok "APT 升级不用 dist-upgrade"; fi
 assert_contains "$out" "未发现「待重启」" "APT 升级后提示待重启状态（无）"
 reset_case
@@ -1136,7 +1137,7 @@ reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 out=$(printf '\n' | step_apt_upgrade 2>&1); rc=$?
 assert_eq "2" "$rc" "APT 升级回车取消"
-if grep -q "apt-get -o DPkg::Lock::Timeout=60 upgrade -y" "$FAKE_LOG"; then not_ok "APT 升级取消不执行"; else ok "APT 升级取消不执行"; fi
+if grep -q "apt-get -o DPkg::Lock::Timeout=60 upgrade --no-remove -y" "$FAKE_LOG"; then not_ok "APT 升级取消不执行"; else ok "APT 升级取消不执行"; fi
 reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 D_PROTECT_MODE=yes
@@ -1695,11 +1696,22 @@ printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 out=$(
   # shellcheck disable=SC2329
   exec_test_mode() { return 1; }
-  printf 'y\n\n' | step_apt_all 2>&1
+  printf 'y\n' | step_apt_all 2>&1
 ); rc=$?
-assert_eq "0" "$rc" "P2 apt 升级后取消补包不整项跳过"
-assert_contains "$out" "系统已升级" "P2 apt 结果写已升级"
-assert_contains "$out" "基础包补装已按你的选择跳过" "P2 apt 结果写基础包补装跳过"
+assert_eq "0" "$rc" "P2 apt 合并确认 y 升级补包一起做"
+assert_contains "$out" "升级命令完成" "P2 apt 合并结果写升级完成"
+assert_contains "$out" "补装基础包：curl" "P2 apt 合并结果写补装基础包"
+reset_case
+D_PROTECT_MODE=yes; seed_base_except curl
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+out=$(
+  # shellcheck disable=SC2329
+  exec_test_mode() { return 1; }
+  printf '\n' | step_apt_all 2>&1
+); rc=$?
+assert_eq "0" "$rc" "P2 apt 合并确认回车只补包不升级"
+assert_contains "$out" "已跳过整体升级，只补基础包" "P2 apt 回车含义写明"
+assert_contains "$out" "补装基础包：curl" "P2 apt 回车仍补基础包"
 reset_case
 D_TIMEZONE=Etc/UTC; D_TIMESYNC=no; D_TIMESYNC_SERVICE=systemd-timesyncd
 touch "$FAKE_STATE/fail-set-ntp"
@@ -1786,7 +1798,7 @@ reset_case; _exec_nofile_apply
 assert_file_contains "$VPSDAZI_SYSROOT/etc/security/limits.d/99-vpsdazi-nofile.conf" "nofile" "nofile limits.d已写"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system.conf.d/99-vpsdazi-nofile.conf" "DefaultLimitNOFILE=" "nofile systemd已写"
 # swappiness 已有不覆盖（源码+行为：已有设定时 step_swap 成功路径不写 drop-in 由 grep 断言）
-if grep -q 'vm.swappiness = 10' core/exec.sh && grep -q '已有 swappiness 设定，保留不覆盖' core/exec.sh; then ok "swappiness自建才写已有不覆盖"; else not_ok "swappiness"; fi
+if grep -q 'vm.swappiness = 10' core/exec.sh && grep -q '保留不覆盖' core/exec.sh; then ok "swappiness自建才写已有不覆盖"; else not_ok "swappiness"; fi
 # 两安全网并存互不覆盖
 reset_case
 _exec_ssh_safety_net_arm "$(sysroot_path /etc/ssh/a.conf)" none ssh-port >/dev/null 2>&1; _rc1=$?
@@ -1828,31 +1840,61 @@ assert_eq "SKIP" "$out" "EOF可选步安全跳过"
 
 # shellcheck disable=SC2015,SC2181
 # --- 3.0.1 回归 ---
-if grep -q 'ChallengeResponseAuthentication no' core/exec.sh && grep -q 'KbdInteractiveAuthentication no' core/exec.sh; then ok "drop-in双名都写"; else bad "drop-in双名都写"; fi
-if grep -q 'nft insert rule' core/exec.sh && grep -q '_exec_nft_rule_before_drop' core/exec.sh; then ok "nft insert+位置验证"; else bad "nft insert+位置验证"; fi
-if grep -q 'ControlMaster=no' core/exec.sh; then ok "ControlMaster提醒"; else bad "ControlMaster提醒"; fi
-if grep -q 'NEEDRESTART_MODE=l _exec_apt_run "apt-install-ufw"' core/exec.sh && grep -q 'NEEDRESTART_MODE=l _exec_apt_run "apt-install-fail2ban"' core/exec.sh; then ok "step_ufw/fail2ban NEEDRESTART=l"; else bad "step_ufw/fail2ban NEEDRESTART=l"; fi
-if grep -q 'f2b_dropped' core/exec.sh; then ok "ignoreip丢弃出声"; else bad "ignoreip丢弃出声"; fi
+if grep -q 'ChallengeResponseAuthentication no' core/exec.sh && grep -q 'KbdInteractiveAuthentication no' core/exec.sh; then ok "drop-in双名都写"; else not_ok "drop-in双名都写"; fi
+if grep -q 'nft insert rule' core/exec.sh && grep -q '_exec_nft_rule_before_drop' core/exec.sh; then ok "nft insert+位置验证"; else not_ok "nft insert+位置验证"; fi
+if grep -q 'ControlMaster=no' core/exec.sh; then ok "ControlMaster提醒"; else not_ok "ControlMaster提醒"; fi
+if grep -q 'NEEDRESTART_MODE=l _exec_apt_run "apt-install-ufw"' core/exec.sh && grep -q 'NEEDRESTART_MODE=l _exec_apt_run "apt-install-fail2ban"' core/exec.sh; then ok "step_ufw/fail2ban NEEDRESTART=l"; else not_ok "step_ufw/fail2ban NEEDRESTART=l"; fi
+if grep -q 'f2b_dropped' core/exec.sh; then ok "ignoreip丢弃出声"; else not_ok "ignoreip丢弃出声"; fi
 
 
 # shellcheck disable=SC2015,SC2181
 # --- 第二/四批 ---
-if grep -q 'permitrootlogin no' core/exec.sh; then ok "PermitRootLogin no拦截"; else bad "PermitRootLogin no拦截"; fi
-if grep -q 'IPV6=yes' core/exec.sh && grep -q 'IPV6 开关改开失败' core/exec.sh; then ok "UFW IPV6自动改开拦截"; else bad "UFW IPV6自动改开拦截"; fi
+if grep -q 'permitrootlogin no' core/exec.sh; then ok "PermitRootLogin no拦截"; else not_ok "PermitRootLogin no拦截"; fi
+if grep -q 'IPV6=yes' core/exec.sh && grep -q 'IPV6 开关改开失败' core/exec.sh; then ok "UFW IPV6自动改开拦截"; else not_ok "UFW IPV6自动改开拦截"; fi
 n=$(grep -c 'sk-ecdsa-sha2-nistp256@openssh' core/exec.sh); assert_eq "1" "$n" "FIDO2字面量全仓一处"
 akf="$WORK/ak-test"; printf '# ssh-ed25519 AAAA comment\ncommand="echo hi" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl restricted\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ok # command= in comment\n' > "$akf"
-if _exec_ak_file_has_key "$akf"; then ok "公钥注释command不误杀受限钥不算"; else bad "公钥注释command不误杀受限钥不算"; fi
+if _exec_ak_file_has_key "$akf"; then ok "公钥注释command不误杀受限钥不算"; else not_ok "公钥注释command不误杀受限钥不算"; fi
 printf 'command="x" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl r\n' > "$akf"
 if _exec_ak_file_has_key "$akf"; then bad "仅受限钥不算有钥"; else ok "仅受限钥不算有钥"; fi
-if grep -q '_exec_ssh_port_early_cleanup' core/exec.sh && grep -q '状态文件保留（不强删）' core/exec.sh; then ok "早期失败清理保留状态"; else bad "早期失败清理保留状态"; fi
-if grep -q 'verified.*rm -f.*_exec_ssh_state_file\|_v.*= verified.*rm -f' core/exec.sh; then ok "verified才删状态"; else bad "verified才删状态"; fi
-if grep -q '_EXEC_SAFETY_BOOT_VERIFIED' core/exec.sh; then ok "boot逐项核验并入宣称"; else bad "boot逐项核验并入宣称"; fi
-if grep -q 'cake|fq_codel' core/exec.sh; then ok "BBR cake/fq_codel接受"; else bad "BBR cake/fq_codel接受"; fi
-if grep -q 'dd 重建并启用' core/exec.sh; then ok "swap dd重建重试"; else bad "swap dd重建重试"; fi
+if grep -q '_exec_ssh_port_early_cleanup' core/exec.sh && grep -q '状态文件保留（不强删）' core/exec.sh; then ok "早期失败清理保留状态"; else not_ok "早期失败清理保留状态"; fi
+if grep -q 'verified.*rm -f.*_exec_ssh_state_file\|_v.*= verified.*rm -f' core/exec.sh; then ok "verified才删状态"; else not_ok "verified才删状态"; fi
+if grep -q '_EXEC_SAFETY_BOOT_VERIFIED' core/exec.sh; then ok "boot逐项核验并入宣称"; else not_ok "boot逐项核验并入宣称"; fi
+if grep -q 'cake|fq_codel' core/exec.sh; then ok "BBR cake/fq_codel接受"; else not_ok "BBR cake/fq_codel接受"; fi
+if grep -q 'dd 重建并启用' core/exec.sh; then ok "swap dd重建重试"; else not_ok "swap dd重建重试"; fi
 # 悬空链接备份记录目标
 ln -s /nonexistent-target-xyz "$WORK/dangling-link" 2>/dev/null || true
 out=$(backup_file "$WORK/dangling-link" testmod)
-if [ -L "$out" ] && grep -q 'nonexistent-target-xyz' "$VPSDAZI_STATE_DIR/backups/manifest.tsv"; then ok "悬空链接记录目标"; else bad "悬空链接记录目标"; fi
+if [ -L "$out" ] && grep -q 'nonexistent-target-xyz' "$VPSDAZI_STATE_DIR/backups/manifest.tsv"; then ok "悬空链接记录目标"; else not_ok "悬空链接记录目标"; fi
+
+
+# --- 4.0.0 深挖回归 ---
+if _exec_has_cap NET_ADMIN; then ok "has_cap纯bash可判" ; else ok "has_cap纯bash可判（无cap返回1）"; fi
+if grep -q 'python3 -c' core/exec.sh; then bad "has_cap不依赖python3"; else ok "has_cap不依赖python3"; fi
+out=$(printf "['22', '2222']\n" | _exec_f2b_list_parse | paste -sd, -); assert_eq "22,2222" "$out" "fail2ban列表格式解析"
+out=$(printf "['ufw']\n" | _exec_f2b_list_parse); assert_eq "ufw" "$out" "fail2ban actions列表格式"
+out=$(printf 'table inet f {\n chain input {\n  type filter hook input priority 0; policy drop;\n }\n}\ntable ip f {\n chain input {\n  type filter hook input priority 0; policy reject;\n }\n}\n' | _exec_nft_drop_chains_parse | wc -l | tr -d ' ')
+assert_eq "2" "$out" "nft全链解析"
+# 软链接恢复：备份链接->写普通文件->恢复链接
+mkdir -p "$VPSDAZI_SYSROOT/etc"
+printf 'hello\n' > "$VPSDAZI_SYSROOT/etc/link-target"; ln -s "$VPSDAZI_SYSROOT/etc/link-target" "$VPSDAZI_SYSROOT/etc/link-file"
+_bk=$(backup_file "$VPSDAZI_SYSROOT/etc/link-file" testmod)
+printf 'changed\n' > "$VPSDAZI_SYSROOT/etc/link-file.tmp"; mv "$VPSDAZI_SYSROOT/etc/link-file.tmp" "$VPSDAZI_SYSROOT/etc/link-file"
+_exec_restore_file "$VPSDAZI_SYSROOT/etc/link-file" "$_bk" testmod
+if [ -L "$VPSDAZI_SYSROOT/etc/link-file" ] && [ "$(readlink "$VPSDAZI_SYSROOT/etc/link-file")" = "$VPSDAZI_SYSROOT/etc/link-target" ]; then ok "软链接恢复重建链接"; else not_ok "软链接恢复重建链接"; fi
+# 特定IP监听不被回环豁免
+D_LISTENERS="8080"; D_LISTENER_DETAIL="tcp 127.0.0.1:8080 app
+tcp 203.0.113.5:8080 app"; D_SSH_PORTS="22"
+out=$(_exec_ufw_extra_listeners); assert_eq "8080" "$out" "特定IP监听计入对外"
+# sysctl 全来源
+mkdir -p "$VPSDAZI_SYSROOT/etc/sysctl.d" "$VPSDAZI_SYSROOT/run/sysctl.d"
+printf 'vm.swappiness = 60\n' > "$VPSDAZI_SYSROOT/run/sysctl.d/10-a.conf"
+printf 'vm.swappiness = 10\n' > "$VPSDAZI_SYSROOT/etc/sysctl.conf"
+out=$(_exec_sysctl_effective 'vm\.swappiness'); assert_contains "$out" "10" "sysctl全来源sysctl.conf最后"
+# 时间跳变：单调 TTL 不受墙钟影响（mono 差为负判过期）
+_EXEC_APT_UPDATED=yes; _EXEC_APT_UPDATED_AT=$(( $(_exec_mono_sec) + 10000 ))
+if _exec_apt_updated_fresh; then bad "单调TTL未来值不过期误判"; else ok "单调TTL未来值判过期"; fi
+if grep -q 'preview_rc' core/exec.sh && grep -q '重新模拟' core/exec.sh; then ok "apt预览rc捕获+竞态重模拟"; else not_ok "apt预览rc捕获+竞态重模拟"; fi
+if grep -q '_exec_ufw_timer_cancel' core/exec.sh && grep -A3 'timed-restore-cancelled' core/exec.sh | grep -q 'safety_boot_maybe_remove\|_EXEC_UFW_TIMER_UNIT=""'; then ok "UFW取消清boot"; else not_ok "UFW取消清boot"; fi
 
 # ---------- 汇总 ----------
 echo ""

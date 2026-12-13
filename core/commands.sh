@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2015 # A&&B||C 兜底语义即 A 或 B 失败同走 C，逐处已核
 # 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
 # 与脚本合集的区别：这里不下载、不运行第三方脚本，不自动装软件；
 # 只用 Bash、/proc、/sys、coreutils、iproute2、systemd、APT/dpkg。
@@ -169,7 +170,7 @@ vpscmd_valid_ipv6() {
   case "$addr" in
     *::*::* ) return 1 ;;
   esac
-  local old_ifs="$IFS"; IFS=:
+  local old_ifs="${IFS-$' \t\n'}"; IFS=:
   # shellcheck disable=SC2086 # 按冒号拆组校验
   set -- $addr
   IFS="$old_ifs"
@@ -399,7 +400,8 @@ vpscmd_ssh_evidence() {
         out=$(systemctl show -p Listen --value "$unit" 2>/dev/null) || out=""
         if [ -n "$out" ]; then
           local p
-          p=$(printf '%s\n' "$out" | awk '{print $1}' | sed 's/.*://' | detect_ports_normalize)
+          # Listen 多端口可能同行空格分隔，逐 token 取（同 detect 口径）
+          p=$(printf '%s\n' "$out" | awk '{for(i=1;i<=NF;i++) if($i ~ /:[0-9]+$/) print $i}' | sed 's/.*://' | detect_ports_normalize)
           [ -n "$p" ] && ev_socket=$(printf '%s,%s' "$ev_socket" "$p" | detect_ports_normalize)
         fi
       fi
@@ -524,6 +526,8 @@ vpscmd_fw_ufw_rules() {
 # $1=端口 $2=tcp|udp $3=active|inactive [$4=v6only]
 # 返回 0=首条相关入站全来源规则为 ALLOW/LIMIT；3=首条为 DENY/REJECT
 # （含裸端口、裸 (v6)、OpenSSH/ssh 应用名）；1=无相关规则。
+# 行尾注释（Anywhere # ssh / ufw allow 22/tcp # ssh）先剥掉再解析，
+# 注释里出现 from/(v6)/DENY 等词不参与判定；带注释的 DENY 同样遮蔽。
 # 来源限定规则不算全放行，也不遮蔽全来源流量，跳过继续看。
 # 裸端口规则同时覆盖 tcp+udp；(v6) 行只覆盖 IPv6，v4 查询时不算、
 # v6only 查询时只认 (v6) 行或无族标记的裸规则（show added 无族标记）。
@@ -533,6 +537,9 @@ vpscmd_ufw_parse_rules() {
     function verdict(a){ done=1; if(a=="ALLOW"||a=="LIMIT"){print tolower(a); exit 0} if(a=="DENY"||a=="REJECT") exit 3 }
     {
       line=$0
+      sub(/[[:space:]]#.*$/, "", line)
+      if (line ~ /^[[:space:]]*$/) next
+      $0=line
       if (mode=="inactive") {
         # ufw allow 22/tcp | ufw limit 22 | ufw deny OpenSSH | ufw allow ssh
         if ($1!="ufw") next
@@ -551,7 +558,7 @@ vpscmd_ufw_parse_rules() {
       # 只看入站：动作后 IN（旧格式无 IN 也认）；OUT 不算
       for(i=1;i<=NF;i++) if($i==a){ if($(i+1)=="OUT") next; break }
       if (line !~ / Anywhere( \(v6\))?[[:space:]]*$/) next
-      isv6 = (line ~ /\(v6\)/)
+      isv6 = ($2=="(v6)" || line ~ / Anywhere \(v6\)[[:space:]]*$/)
       if (v6only=="v6only" && !isv6) next
       tgt=$1
       if (tgt==port || tgt==port"/"proto) verdict(a)
@@ -699,8 +706,13 @@ vpscmd_fw_rule_change() {
   fi
   vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
   if [ "$pre_confirmed" -eq 0 ]; then
-    vpscmd_confirm "确认${verb} ${port}（${todo[*]}）吗？" \
-      || { vpscmd_result skipped "用户取消。"; return 0; }
+    if [ "$op" = "allow" ]; then
+      vpscmd_confirm "确认开放 ${port}（${todo[*]}）吗？开放后所有来源都能连这个端口（不限 IP）" \
+        || { vpscmd_result skipped "用户取消。"; return 0; }
+    else
+      vpscmd_confirm "确认${verb} ${port}（${todo[*]}）吗？" \
+        || { vpscmd_result skipped "用户取消。"; return 0; }
+    fi
   fi
   if ! state_mutation_lock; then
     vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
@@ -730,6 +742,9 @@ vpscmd_fw_rule_change() {
     if [ "$op" = "allow" ] && [ "$exists" -eq 0 ]; then ok_list="$ok_list $p(已存在)"; continue; fi
     if [ "$op" = "delete" ] && [ "$exists" -eq 1 ]; then ok_list="$ok_list $p(已不存在)"; continue; fi
     if [ "$exists" -eq 2 ]; then fail_list="$fail_list $p(状态无法确认)"; continue; fi
+    # 锁内复查发现更靠前 DENY/REJECT 遮蔽：追加 allow 不生效、删
+    # allow 也轮不到，不执行假操作，如实报失败待人工处理那条拒绝。
+    if [ "$exists" -eq 3 ]; then fail_list="$fail_list $p(被更靠前DENY/REJECT遮蔽)"; continue; fi
     if [ "$op" = "allow" ]; then
       ufw allow "${port}/${p}" >/dev/null 2>&1 </dev/null
     elif [ "$VPSCMD_RULE_KIND" = "limit" ]; then
@@ -777,6 +792,160 @@ vpscmd_docker_bypass() {
   if [ "$svc" = "no" ]; then echo "no"; else echo "unknown"; fi
 }
 
+# UFW 启用 10 分钟安全网：优先复用 exec 的 _exec_ufw_timed_disable/
+# _exec_ufw_timer_cancel（生产加载顺序 exec 在 commands 前）；exec
+# 不在场时走等价实现（同 unit 命名/state 文件/回读核验/开机检查），
+# 任一环节失败返回非 0，调用方拒绝启用，不裸奔启用。
+VPSCMD_UFW_TIMER_UNIT=""
+vpscmd_ufw_safety_arm() {
+  VPSCMD_UFW_TIMER_UNIT=""
+  if declare -F _exec_ufw_timed_disable >/dev/null 2>&1; then
+    _exec_ufw_timed_disable || return $?
+    VPSCMD_UFW_TIMER_UNIT="${_EXEC_UFW_TIMER_UNIT:-}"
+    [ -n "$VPSCMD_UFW_TIMER_UNIT" ]
+    return $?
+  fi
+  vpscmd_have systemd-run || { echo "警告：没有 systemd-run，无法建立 10 分钟自动关闭安全网。"; return 2; }
+  declare -F state_dir >/dev/null 2>&1 && declare -F state_ensure_dir >/dev/null 2>&1 || return 1
+  local unit state hist restore_cmd dir deadline tmp
+  unit="vpsdazi-ufw-restore-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')-$$"
+  dir=$(state_dir); hist="$dir/history.log"
+  restore_cmd="ufw disable; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$dir/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
+  if ! systemd-run --collect --on-active=10min --unit="$unit" /bin/sh -c "$restore_cmd" >/dev/null 2>&1; then
+    echo "警告：UFW 自动回退调度失败，没有安全网。"
+    return 1
+  fi
+  state=$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)
+  if [ "$state" != "active" ]; then
+    echo "警告：UFW 自动回退 timer 注册后验证不存在（状态：${state:-无法确认}），等于没有安全网。"
+    return 1
+  fi
+  # 状态落盘+回读核验，失败取消 timer 停手（同 exec 口径）
+  deadline=$(( $(date +%s) + 600 ))
+  state_ensure_dir >/dev/null 2>&1 || { systemctl stop "${unit}.timer" >/dev/null 2>&1 || true; echo "安全网状态目录不可用，已取消 timer，没有启用。"; return 1; }
+  tmp=$(mktemp "$dir/.safety-state.XXXXXX" 2>/dev/null) || { systemctl stop "${unit}.timer" >/dev/null 2>&1 || true; echo "安全网状态写入失败，已取消 timer，没有启用。"; return 1; }
+  printf 'unit=%s\naction=ufw disable\ndeadline_epoch=%s\nrestore_cmd=%s\n' "$unit" "$deadline" "$restore_cmd" > "$tmp" 2>/dev/null \
+    && chmod 600 "$tmp" 2>/dev/null && mv "$tmp" "$dir/ufw-disable.state" 2>/dev/null \
+    && grep -Fxq "unit=$unit" "$dir/ufw-disable.state" 2>/dev/null \
+    && grep -Fxq "deadline_epoch=$deadline" "$dir/ufw-disable.state" 2>/dev/null \
+    && grep -Fxq "restore_cmd=$restore_cmd" "$dir/ufw-disable.state" 2>/dev/null \
+    && [ "$(stat -c %a "$dir/ufw-disable.state" 2>/dev/null)" = "600" ] || {
+      rm -f "$tmp"
+      if systemctl stop "${unit}.timer" >/dev/null 2>&1 && [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" != "active" ]; then
+        echo "安全网状态写入/回读核验失败，已取消 timer 并验证已停，没有启用。"
+      else
+        echo "安全网状态写入/回读核验失败，没有启用；取消 timer 未验证，手动 systemctl stop ${unit}.timer。"
+      fi
+      return 1
+    }
+  VPSCMD_UFW_TIMER_UNIT="$unit"
+  if vpscmd_ufw_safety_boot_install; then
+    echo "安全网已启动并验证存在（含开机检查）：10 分钟后会自动关闭 UFW。"
+  else
+    echo "安全网已启动并验证存在，但开机检查未验证：10 分钟内不要重启机器，重启后自动关闭可能不执行。"
+  fi
+  return 0
+}
+# 等价开机检查（exec 不在场时）：重启后过 deadline 执行恢复、
+# timer 丢失则按剩余时间重挂；写失败/未启用返回 1 明说未验证。
+vpscmd_ufw_safety_boot_install() {
+  declare -F state_dir >/dev/null 2>&1 || return 1
+  local dir script unit_file
+  dir=$(state_dir); script="$dir/safety-boot-check.sh"
+  unit_file=$(vpscmd_sys_path /etc/systemd/system/vpsdazi-safety-check.service)
+  mkdir -p "$dir" "$(dirname "$unit_file")" 2>/dev/null || return 1
+  cat > "$script" <<EOS
+#!/bin/sh
+for st in "$dir"/ssh-restore-*.state "$dir"/ufw-disable.state; do
+  [ -f "\$st" ] || continue
+  deadline=\$(sed -n 's/^deadline_epoch=//p' "\$st" | head -1)
+  cmd=\$(sed -n 's/^restore_cmd=//p' "\$st" | head -1)
+  unit=\$(sed -n 's/^unit=//p' "\$st" | head -1)
+  now=\$(date +%s)
+  case "\$deadline" in ''|*[!0-9]*) continue ;; esac
+  if [ "\$now" -ge "\$deadline" ] && [ -n "\$cmd" ]; then
+    sh -c "\$cmd"
+  elif [ -n "\$unit" ] && [ -n "\$cmd" ] && command -v systemd-run >/dev/null 2>&1; then
+    if [ "\$(systemctl is-active "\$unit.timer" 2>/dev/null)" != "active" ]; then
+      remain=\$((deadline - now))
+      [ "\$remain" -gt 0 ] && systemd-run --collect --on-active="\${remain}s" --unit="\$unit" /bin/sh -c "\$cmd" >/dev/null 2>&1 || true
+    fi
+  fi
+done
+EOS
+  chmod 700 "$script" 2>/dev/null || return 1
+  [ -s "$script" ] && [ "$(stat -c %a "$script" 2>/dev/null)" = "700" ] || return 1
+  cat > "$unit_file" <<EOF
+[Unit]
+Description=vpsdazi safety-net boot check
+After=network.target ssh.service sshd.service
+[Service]
+Type=oneshot
+ExecStart=$script
+[Install]
+WantedBy=multi-user.target
+EOF
+  [ -s "$unit_file" ] && grep -q "^ExecStart=$script\$" "$unit_file" 2>/dev/null || return 1
+  systemctl daemon-reload >/dev/null 2>&1 || return 1
+  systemctl enable vpsdazi-safety-check.service >/dev/null 2>&1 || return 1
+  [ "$(systemctl is-enabled vpsdazi-safety-check.service 2>/dev/null)" = "enabled" ]
+}
+vpscmd_ufw_safety_cancel() {
+  [ -n "${VPSCMD_UFW_TIMER_UNIT:-}" ] || return 0
+  if declare -F _exec_ufw_timer_cancel >/dev/null 2>&1; then
+    _EXEC_UFW_TIMER_UNIT="$VPSCMD_UFW_TIMER_UNIT"
+    _exec_ufw_timer_cancel || return 1
+    VPSCMD_UFW_TIMER_UNIT=""
+    return 0
+  fi
+  local unit="$VPSCMD_UFW_TIMER_UNIT" state
+  if [ "$(systemctl is-active "${unit}.service" 2>/dev/null | head -n1)" = "active" ]; then
+    echo "警告：自动关闭 UFW 已经触发，取消来不及；状态保留，看 vpsdazi doctor / history。"
+    return 1
+  fi
+  if systemctl stop "${unit}.timer" >/dev/null 2>&1; then
+    state=$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)
+    if [ "$state" != "active" ]; then
+      declare -F state_dir >/dev/null 2>&1 && rm -f "$(state_dir)/ufw-disable.state" 2>/dev/null
+      VPSCMD_UFW_TIMER_UNIT=""
+      # 无其他安全网时清 boot 检查（exec 在场走其统一清理）
+      if declare -F _exec_safety_boot_maybe_remove >/dev/null 2>&1; then
+        _exec_safety_boot_maybe_remove || echo "提醒：开机检查服务清理未验证，请手动 systemctl disable vpsdazi-safety-check.service 并删 unit。" >&2
+      elif declare -F state_dir >/dev/null 2>&1; then
+        local _st _found=0
+        for _st in "$(state_dir)"/ssh-restore-*.state "$(state_dir)/ufw-disable.state"; do [ -f "$_st" ] && _found=1; done
+        if [ "$_found" -eq 0 ]; then
+          systemctl disable vpsdazi-safety-check.service >/dev/null 2>&1 || true
+          rm -f "$(vpscmd_sys_path /etc/systemd/system/vpsdazi-safety-check.service)" "$(state_dir)/safety-boot-check.sh" 2>/dev/null || true
+          systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+      fi
+      return 0
+    fi
+  fi
+  echo "警告：取消 UFW 自动回退失败或验证未通过，timer 可能还在；手动取消：systemctl stop ${unit}.timer"
+  return 1
+}
+# 新终端登录证据：快照时刻后 journal 里有 Accepted（socket 会话标识
+# 一并覆盖，同 exec 口径）；exec 证据函数在场时优先用它（含同源核对）。
+VPSCMD_UFW_SNAPSHOT_EPOCH=""
+vpscmd_ufw_second_conn_evidence() { # ports
+  if declare -F _exec_ssh_second_conn_evidence >/dev/null 2>&1; then
+    _exec_ssh_second_conn_evidence "$1"
+    return 0
+  fi
+  [ -n "${VPSCMD_UFW_SNAPSHOT_EPOCH:-}" ] && vpscmd_have journalctl || { echo unknown; return 0; }
+  if journalctl --since "@$VPSCMD_UFW_SNAPSHOT_EPOCH" --no-pager \
+      _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service \
+      + _SYSTEMD_UNIT=ssh.socket + _SYSTEMD_UNIT=sshd.socket \
+      + SYSLOG_IDENTIFIER=sshd-session + SYSLOG_IDENTIFIER=sshd-auth \
+      + SYSLOG_IDENTIFIER=sshd 2>/dev/null | grep -Eq 'Accepted (publickey|password|keyboard-interactive)'; then
+    echo yes
+  else
+    echo no
+  fi
+}
+
 # 启用 UFW：最高风险。SSH 端口/放行规则/默认策略/双栈任一无法可靠
 # 确认就拒绝；不 reset、不改默认策略。云安全组不在本机控制内，明说。
 vpscmd_fw_ufw_enable() {
@@ -794,6 +963,16 @@ vpscmd_fw_ufw_enable() {
   if [ "$state" != "inactive" ]; then
     vpscmd_result skipped "UFW 当前状态无法确认（读不到 Status），为防把自己关在门外，不启用。"
     return 0
+  fi
+  # 遗留安全网还在倒计时就重启用：旧 timer 到点会把这次启用也关掉，
+  # 且新状态会覆盖旧 unit 记录。先确认登录、取消旧网再启用。
+  if declare -F state_dir >/dev/null 2>&1 && [ -f "$(state_dir)/ufw-disable.state" ]; then
+    local _leftover_unit
+    _leftover_unit=$(sed -n 's/^unit=//p' "$(state_dir)/ufw-disable.state" | head -n1)
+    if [ -n "$_leftover_unit" ] && [ "$(systemctl is-active "${_leftover_unit}.timer" 2>/dev/null | head -n1)" = "active" ]; then
+      vpscmd_result skipped "上次启用的 10 分钟安全网还在倒计时（${_leftover_unit}.timer），现在叠加启用会被它自动关闭。确认能登录后先取消：systemctl stop ${_leftover_unit}.timer，再回来启用。"
+      return 0
+    fi
   fi
   # 1) SSH 实际端口：必须多类证据一致
   vpscmd_ssh_evidence
@@ -815,10 +994,7 @@ vpscmd_fw_ufw_enable() {
   # 3) 每个 SSH 端口必须有 TCP 放行规则；IPv6 启用时还要 v6 规则
   local ipv6_cfg="unknown" ufw_default_file
   ufw_default_file=$(vpscmd_sys_path /etc/default/ufw)
-  if [ -f "$ufw_default_file" ]; then
-    if grep -Eq '^IPV6=yes' "$ufw_default_file"; then ipv6_cfg="yes";
-    elif grep -Eq '^IPV6=no' "$ufw_default_file"; then ipv6_cfg="no"; fi
-  fi
+  ipv6_cfg=$(detect_ufw_ipv6_cfg "$ufw_default_file")
   local -a ports=()
   IFS=, read -ra ports <<< "$VPSCMD_SSH_PORTS"
   local p exists missing=""
@@ -848,9 +1024,9 @@ vpscmd_fw_ufw_enable() {
     return 0
   fi
   # IPV6=no + 有全局 IPv6：自动改开（备份后改），改失败拦截不启用
-  if [ "$ipv6_cfg" = "no" ] && ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
+  if [ "$ipv6_cfg" = "no" ] && detect_has_global_ipv6; then
     local _bak; _bak="${ufw_default_file}.bak-vpsdazi-$(date +%Y%m%d%H%M%S)"
-    if cp -p "$ufw_default_file" "$_bak" 2>/dev/null && sed -i 's/^IPV6=no/IPV6=yes/' "$ufw_default_file" 2>/dev/null && grep -Eq '^IPV6=yes' "$ufw_default_file"; then
+    if cp -p "$ufw_default_file" "$_bak" 2>/dev/null && sed -i -E 's/^[[:space:]]*IPV6[[:space:]]*=.*/IPV6=yes/' "$ufw_default_file" 2>/dev/null && [ "$(detect_ufw_ipv6_cfg "$ufw_default_file")" = "yes" ]; then
       ipv6_cfg="yes"
       echo "已把 UFW 的 IPV6 开关改开（旧文件备份 $_bak），启用后核对双栈规则。"
     else
@@ -869,7 +1045,7 @@ vpscmd_fw_ufw_enable() {
   esac
   ui_notice "云厂商安全组是另一道门，本机看不到也管不了；启用后请另开一个终端验证新 SSH 登录，不要关当前窗口。"
   vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
-  vpscmd_confirm "确认启用 UFW 吗？SSH 端口 $VPSCMD_SSH_PORTS 已放行，但其他没放行的入站端口会被默认策略处理。" \
+  vpscmd_confirm "确认启用 UFW 吗？SSH 端口 $VPSCMD_SSH_PORTS 已放行，其他没放行的入站会被默认策略处理；启用前先挂 10 分钟安全网（自动关闭 UFW），新终端验证登录后才保留" \
     || { vpscmd_result skipped "用户取消。"; return 0; }
   if ! state_mutation_lock; then
     vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
@@ -889,10 +1065,21 @@ vpscmd_fw_ufw_enable() {
     vpscmd_result skipped "复查时 SSH 端口或放行规则已变化/无法确认，没有启用。"
     return 0
   fi
+  # 安全网先行（锁内）：挂不上/状态落盘失败就不启用，不裸奔。
+  # 快照在启用前拍，第二连接证据只认快照后的新登录。
+  VPSCMD_UFW_SNAPSHOT_EPOCH=$(date +%s)
+  if declare -F _exec_ssh_snapshot_peers >/dev/null 2>&1; then
+    _EXEC_SSH_SNAPSHOT_EPOCH=""; _EXEC_SSH_PEERS_BEFORE=""
+    _exec_ssh_snapshot_peers "$ports_before"
+  fi
+  if ! vpscmd_ufw_safety_arm; then
+    state_mutation_unlock
+    vpscmd_result skipped "没有可信的 10 分钟自动关闭安全网，拒绝启用 UFW；先确认云控制台救援可用再人工启用。"
+    return 0
+  fi
   local rc=0
   ufw --force enable >/dev/null 2>&1 </dev/null || rc=$?
   state=$(vpscmd_ufw_state)
-  state_mutation_unlock
   if [ "$state" = "active" ]; then
     local v6_missing=""
     if [ "$ipv6_cfg" = "yes" ]; then
@@ -902,15 +1089,55 @@ vpscmd_fw_ufw_enable() {
       done
     fi
     if [ -n "$v6_missing" ]; then
-      vpscmd_result partial "UFW 已启用，但 SSH 的 IPv6 放行行缺失：${v6_missing}。经 IPv6 登录可能失联，不要关当前窗口；先在本窗口补放行或关闭 UFW 复核。"
-    else
-      vpscmd_result ok "UFW 已启用，重新查询状态为 active，SSH 双栈放行行齐全。请立刻另开终端验证新 SSH 登录，确认没问题再关当前窗口。"
+      state_mutation_unlock
+      vpscmd_result partial "UFW 已启用，但 SSH 的 IPv6 放行行缺失：${v6_missing}。经 IPv6 登录可能失联，不要关当前窗口；10 分钟安全网保留（会自动关闭 UFW），先在本窗口补放行并验证，确认保留再手动取消：systemctl stop ${VPSCMD_UFW_TIMER_UNIT}.timer。"
+      ufw status verbose 2>/dev/null | head -n 20
+      return 0
     fi
+    echo "UFW 已启用，重新查询状态为 active，SSH 双栈放行行齐全。"
+    echo "另外开一个终端新建 SSH 连接验证还能登录（现有连接不断不算验证，不要关当前窗口）。"
+    echo "注意：配了 ControlMaster 连接复用时请用 ssh -o ControlMaster=no 新开连接，复用旧连接不算新证据。"
+    local _ans="" _try=0 _ev=""
+    while [ "$_try" -lt 3 ]; do
+      _try=$((_try + 1))
+      ui_prompt "新终端验证成功请输入 1（回车=不确认，10 分钟后自动关闭 UFW 还原）："
+      IFS= read -r _ans || _ans=""
+      if [ "$_ans" = "1" ] || [ "$_ans" = "verified" ]; then
+        _ev=$(vpscmd_ufw_second_conn_evidence "$ports_before")
+        if [ "$_ev" = "yes" ]; then
+          if vpscmd_ufw_safety_cancel; then
+            state_mutation_unlock
+            vpscmd_result ok "UFW 已启用且新终端登录验证通过（程序已核对到新会话），自动关闭安全网已取消并验证 timer 已停，UFW 正式保留。"
+          else
+            state_mutation_unlock
+            vpscmd_result unknown "UFW 已启用且新终端验证通过，但取消自动关闭安全网未确认，10 分钟后可能自动关闭；手动取消：systemctl stop ${VPSCMD_UFW_TIMER_UNIT}.timer。"
+          fi
+          ufw status verbose 2>/dev/null | head -n 20
+          return 0
+        fi
+        echo "程序没核对到新 SSH 会话证据（结果：$_ev），输入 1 本身不作证据，不取消安全网。保持新终端连着再输入 1 重试（第 $_try/3 次）。"
+        _ans="retry"
+        continue
+      fi
+      break
+    done
+    state_mutation_unlock
+    vpscmd_result unknown "UFW 已启用但新终端验证未齐（证据：${_ev:-未声明}），10 分钟安全网保留、到时自动关闭 UFW。确认新连接能登录后手动取消：systemctl stop ${VPSCMD_UFW_TIMER_UNIT}.timer。"
     ufw status verbose 2>/dev/null | head -n 20
   elif [ "$state" = "unknown" ]; then
-    vpscmd_result unknown "已执行启用（退出码 $rc），但重新查询不到状态，请手动 ufw status verbose 复核，不要关当前 SSH 窗口。"
+    state_mutation_unlock
+    vpscmd_result unknown "已执行启用（退出码 $rc），但重新查询不到状态，10 分钟安全网保留（会自动关闭 UFW）；请手动 ufw status verbose 复核，不要关当前 SSH 窗口。"
   else
-    vpscmd_result fail "启用后状态为 $state（退出码 $rc），UFW 没有成功启用。"
+    # 启用没成功：先真关闭并验证，再取消安全网；关不掉留网兜底
+    ufw disable >/dev/null 2>&1 </dev/null || true
+    if [ "$(vpscmd_ufw_state)" = "inactive" ]; then
+      vpscmd_ufw_safety_cancel || true
+      state_mutation_unlock
+      vpscmd_result fail "启用后状态为 $state（退出码 $rc），UFW 没有成功启用，已关闭并验证 inactive，安全网已取消。"
+    else
+      state_mutation_unlock
+      vpscmd_result unknown "启用后状态为 $state（退出码 $rc）且关闭未验证，10 分钟安全网保留（会自动关闭 UFW），不要关当前 SSH 窗口，先手动 ufw status 复核。"
+    fi
   fi
 }
 
@@ -956,7 +1183,7 @@ vpscmd_sys_basic() {
   local os_pretty="无法确认" f
   f=$(vpscmd_sys_path /etc/os-release)
   if [ -f "$f" ]; then
-    os_pretty=$(sed -n 's/^PRETTY_NAME=//p' "$f" | head -n1 | tr -d '"')
+    os_pretty=$(detect_os_release_value "$f" PRETTY_NAME)
     [ -n "$os_pretty" ] || os_pretty="无法确认"
   fi
   echo "系统：$os_pretty"
@@ -1103,6 +1330,10 @@ vpscmd_sys_traffic() {
     return 0
   fi
   VPSCMD_TRAFFIC_STOP=0
+  # 保存进入前的 INT trap（菜单的 ':' 或调用方自己的），退出原样恢复，
+  # 不硬编码覆盖——单独调用时不能把 Ctrl+C 永久变成忽略。
+  local _prev_trap
+  _prev_trap=$(trap -p INT)
   trap 'VPSCMD_TRAFFIC_STOP=1' INT
   while [ "$VPSCMD_TRAFFIC_STOP" -eq 0 ]; do
     ui_clear
@@ -1110,7 +1341,7 @@ vpscmd_sys_traffic() {
     ui_notice "按 Ctrl+C 返回菜单。"
     VPSCMD_TRAFFIC_INTERVAL=1 vpscmd_traffic_once || break
   done
-  trap ':' INT  # 恢复菜单的 Ctrl+C 保护
+  if [ -n "$_prev_trap" ]; then eval "$_prev_trap"; else trap - INT; fi
   echo "已停止流量刷新。"
 }
 
@@ -1824,13 +2055,19 @@ vpscmd_ssh_login_history() { # <success|fail>
   ui_section "$title"
   local out=""
   if vpscmd_have journalctl; then
-    out=$(journalctl -u ssh.service -u sshd.service --since '-30 days' -n 5000 --no-pager 2>/dev/null \
+    # socket 激活的登录在 ssh@*.service 实例/sshd-session 标识下，
+    # 与 exec 第二连接证据同一口径：unit + syslog 标识 OR 匹配全覆盖。
+    out=$(journalctl --since '-30 days' -n 5000 --no-pager \
+      _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service \
+      + _SYSTEMD_UNIT=ssh.socket + _SYSTEMD_UNIT=sshd.socket \
+      + SYSLOG_IDENTIFIER=sshd-session + SYSLOG_IDENTIFIER=sshd-auth \
+      + SYSLOG_IDENTIFIER=sshd 2>/dev/null \
       | grep -E "$pattern" | tail -n 20; exit "${PIPESTATUS[0]}"); local _jrc=$?
     if [ "$_jrc" -ne 0 ] && [ -z "$out" ]; then
       ui_notice "journalctl 查询失败（退出码 $_jrc），登录记录无法获取，不能当成没有记录。"
     fi
     if [ -n "$out" ]; then
-      echo "数据来源：journald（ssh/sshd 服务日志，范围为日志保留期内）。"
+      echo "数据来源：journald（ssh/sshd 服务与 socket 会话日志，范围为日志保留期内）。"
       printf '%s\n' "$out"
       [ "$kind" = "fail" ] && ui_notice "登录失败不全是爆破：自己输错、密钥不对、扫描都会留下记录，结合来源 IP 和频率判断。"
       return 0
@@ -1870,7 +2107,8 @@ vpscmd_time_show() {
   if vpscmd_have timedatectl; then
     local tz
     tz=$(timedatectl show -p Timezone --value 2>/dev/null)
-    if [ -n "$tz" ]; then echo "时区：$tz"; else ui_notice "时区无法确认（timedatectl 无输出）。"; fi
+    [ -n "$tz" ] || tz=$(detect_timezone_fallback 2>/dev/null || true)
+    if [ -n "$tz" ]; then echo "时区：$tz"; else ui_notice "时区无法确认（timedatectl 无输出且 /etc/localtime 读不到）。"; fi
   else
     local link
     link=$(readlink "$(vpscmd_sys_path /etc/localtime)" 2>/dev/null)
