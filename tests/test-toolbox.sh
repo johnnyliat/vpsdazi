@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2181
 # 桩函数与 D_* 字段由被测脚本间接消费，shellcheck 看不到调用点
 # shellcheck disable=SC2034,SC2317,SC2013,SC2016,SC2059
 # 工具箱测试：catalog 22 列 schema、五工具锁定表、tool_run 分发、
@@ -378,15 +379,15 @@ done
 
 out=$("${BIN[@]}" toolbox 12)
 case "$out" in *"NetQuality"*) ok "分类12列可执行 netquality" ;; *) bad "分类12列可执行 netquality" ;; esac
-case "$out" in *"] IPQuality"*|*"] RegionRestrictionCheck"*|*"] NextTrace"*|*"] Speedtest"*) bad "分类12不重复常用工具" ;; *) ok "分类12不重复常用工具" ;; esac
+case "$out" in *"] IPQuality"*) ok "分类12常用可重复出现" ;; *) bad "分类12常用可重复出现" ;; esac
 case "$out" in *vnStat*iperf3*) ok "分类12含 iperf3/vnStat" ;; *) bad "分类12含 iperf3/vnStat" ;; esac
 case "$out" in *backtrace*|*AutoTrace*) bad "分类12不混排计划接入" ;; *) ok "分类12不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 13)
 case "$out" in *"整机与硬件测评"*"YABS"*"融合怪 ECS"*) ok "toolbox 13 列 YABS/ECS" ;; *) bad "toolbox 13 列 YABS/ECS" ;; esac
-case "$out" in *NodeQuality*) bad "分类13不重复常用 NodeQuality" ;; *) ok "分类13不重复常用 NodeQuality" ;; esac
+case "$out" in *NodeQuality*) ok "分类13常用可重复 NodeQuality" ;; *) bad "分类13常用可重复 NodeQuality" ;; esac
 out=$("${BIN[@]}" toolbox 15)
 case "$out" in *"Caddy"*"Docker"*"哪吒监控"*) ok "分类15列 Docker/Caddy/哪吒" ;; *) bad "分类15列 Docker/Caddy/哪吒" ;; esac
-case "$out" in *3x-ui*) bad "分类15不重复常用 3x-ui" ;; *) ok "分类15不重复常用 3x-ui" ;; esac
+case "$out" in *3x-ui*) ok "分类15常用可重复 3x-ui" ;; *) bad "分类15常用可重复 3x-ui" ;; esac
 out=$("${BIN[@]}" toolbox candidates)
 case "$out" in *dd-reinstall*kernel-change*高风险隔离*) ok "候选库只剩高风险隔离" ;; *) bad "候选库只剩高风险隔离" ;; esac
 case "$out" in *yabs*|*unlock-media*|*warp*) bad "候选库不含已开放工具" ;; *) ok "候选库不含已开放工具" ;; esac
@@ -635,7 +636,7 @@ unset VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR
 out=$("${BIN[@]}" doctor)
 case "$out" in *"自检（只读）"*"没有改动"*) ok "CLI doctor 只读自检" ;; *) bad "CLI doctor 只读自检" ;; esac
 out=$("${BIN[@]}" rollback 2>&1)
-case "$out" in *"自动回退暂不开放"*) ok "CLI rollback 暂停说明" ;; *) bad "CLI rollback 无上一版说明" ;; esac
+case "$out" in *"不提供自动回退"*"重跑一行安装"*) ok "CLI rollback 重装说明" ;; *) bad "CLI rollback 重装说明" ;; esac
 out=$(printf '' | "${BIN[@]}" uninstall 2>&1)
 case "$out" in *"不自动删除版本目录"*) ok "CLI uninstall 暂停说明" ;; *) bad "CLI uninstall 非交互拒绝" ;; esac
 out=$("${BIN[@]}" toolbox search 晚上慢)
@@ -913,6 +914,26 @@ if grep -q "自动补 iproute2，选了就能看全" "$ROOT/core/toolbox.sh"; th
 # 第二批：ddns 后台服务/acme 首次确认与泛域名提示
 if grep -q -- '-s install' "$ROOT/core/toolbox.sh" && grep -q '断开 SSH 就会停' "$ROOT/core/toolbox.sh" && grep -q 'ssh -L 9876' "$ROOT/core/toolbox.sh"; then ok "ddns后台服务与前台提示隧道"; else bad "ddns后台服务与前台提示隧道"; fi
 if grep -q '首次使用 acme.sh' "$ROOT/core/toolbox.sh" && grep -q '泛域名必须选 Cloudflare DNS' "$ROOT/core/toolbox.sh"; then ok "acme首次确认与泛域名提示"; else bad "acme首次确认与泛域名提示"; fi
+
+
+# shellcheck disable=SC2015,SC2181
+# --- 3.0.1 回归 ---
+out=$(printf 'y\n' | { confirm_yes() { return 0; }; confirm_danger() { return 0; }; tool_require_fn() { return 0; }; tool_args_confirm restic "$(printf 'forget\t--keep-daily 7 *')" forget prune; printf '%s|' "${TOOL_USER_ARGS[@]}"; })
+case "$out" in *"forget|--keep-daily|7|*|"*) ok "参数Tab归一+通配不展开" ;; *) bad "参数Tab归一+通配不展开" ;; esac
+if grep -q 'AUTO_UPGRADE=0' "$ROOT/core/toolbox.sh" && ! grep -qE 'acme.sh --upgrade|"--upgrade"' "$ROOT/core/toolbox.sh"; then ok "acme关自动升级不用--upgrade"; else bad "acme关自动升级不用--upgrade"; fi
+if grep -q '已安装.*不重复下载覆盖' "$ROOT/core/toolbox.sh"; then ok "nezha/ddns已存在跳过install"; else bad "nezha/ddns已存在跳过install"; fi
+
+
+# shellcheck disable=SC2015,SC2181
+# --- 第二/四批 ---
+if grep -q 'retry-all-errors' "$ROOT/core/toolbox.sh" && grep -q '生成前探测' "$ROOT/core/toolbox.sh"; then ok "curl shim探测退回"; else bad "curl shim探测退回"; fi
+if grep -q 'VPSDAZI_NT_SPIN' "$ROOT/core/toolbox.sh" && grep -q '缺少 flock' "$ROOT/core/toolbox.sh"; then ok "netquality自旋上限+flock预检"; else bad "netquality自旋上限+flock预检"; fi
+if grep -q 'stat 掩码判定' "$ROOT/core/toolbox.sh"; then ok "xui权限stat掩码"; else bad "xui权限stat掩码"; fi
+if grep -q '有界轮询等 active' "$ROOT/core/toolbox.sh"; then ok "xui恢复有界轮询"; else bad "xui恢复有界轮询"; fi
+if tool_release_gate dd-reinstall; then bad "disabled工具门禁拒绝"; else ok "disabled工具门禁拒绝"; fi
+if tool_release_gate no-such-tool-xyz; then bad "未知工具门禁拒绝"; else ok "未知工具门禁拒绝"; fi
+if tool_release_gate xui; then ok "已开放工具不封禁"; else bad "已开放工具不封禁"; fi
+if grep -q 'masked' "$ROOT/core/toolbox.sh" && grep -q '9876 端口已被占用' "$ROOT/core/toolbox.sh"; then ok "ddns mask/9876出口"; else bad "ddns mask/9876出口"; fi
 
 echo ""
 echo "test-toolbox：通过 $PASS，失败 $FAIL"

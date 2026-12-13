@@ -150,19 +150,19 @@ assert_contains "toolbox 11 含基础组件" "$out" "基础组件安装"
 out=$("${BIN[@]}" toolbox 12); assert_contains "toolbox 12 网络检测" "$out" "NetQuality"
 assert_contains "toolbox 12 含iperf3" "$out" "iperf3"
 assert_contains "toolbox 12 含MTR" "$out" "MTR"
-for dup in IPQuality RegionRestrictionCheck NextTrace Speedtest TcpQuality; do
-  assert_not_contains "toolbox 12 不重复常用 $dup" "$out" "] $dup"
+for dup in IPQuality NextTrace Speedtest TcpQuality; do
+  assert_contains "toolbox 12 常用可在分类重复出现 $dup" "$out" "] $dup"
 done
 case "$out" in *backtrace*|*AutoTrace*) bad "toolbox 12 不混排计划接入" ;; *) ok "toolbox 12 不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 15); assert_contains "toolbox 15 面板与应用" "$out" "Docker"
 assert_contains "toolbox 15 含Caddy" "$out" "Caddy"
 assert_contains "toolbox 15 含哪吒" "$out" "哪吒监控"
-assert_not_contains "toolbox 15 不重复常用 3x-ui" "$out" "3x-ui"
+assert_contains "toolbox 15 常用可在分类重复出现 3x-ui" "$out" "3x-ui"
 out=$("${BIN[@]}" toolbox 13); assert_contains "toolbox 13 含YABS" "$out" "YABS"
 assert_contains "toolbox 13 含ECS" "$out" "融合怪 ECS"
-assert_not_contains "toolbox 13 不重复常用 NodeQuality" "$out" "NodeQuality"
+assert_contains "toolbox 13 常用可在分类重复出现 NodeQuality" "$out" "NodeQuality"
 out=$("${BIN[@]}" toolbox 17); assert_contains "toolbox 17 含ddns-go" "$out" "ddns-go"
-assert_not_contains "toolbox 17 不重复常用 acme.sh" "$out" "acme.sh"
+assert_contains "toolbox 17 常用可在分类重复出现 acme.sh" "$out" "acme.sh"
 out=$("${BIN[@]}" toolbox 18); assert_contains "toolbox 18 含restic" "$out" "restic"
 assert_contains "toolbox 18 含rclone" "$out" "rclone"
 out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 常用acme" "$out" "[10] acme.sh"
@@ -175,9 +175,9 @@ if printf '%s\n' "$out" | grep -q '\[11\] 系统状态与磁盘.*\[12\] 网络�
 assert_contains "常用10 acme" "$out" "[10] acme.sh"
 assert_contains "常用8 NextTrace" "$out" "[8] NextTrace"
 out=$("${BIN[@]}" toolbox 12)
-assert_not_contains "分类12不重复常用 IPQuality" "$out" "IPQuality"
-assert_not_contains "分类12不重复常用 NextTrace" "$out" "] NextTrace"
-out=$("${BIN[@]}" toolbox 15); assert_not_contains "分类15不重复常用 3x-ui" "$out" "3x-ui"
+assert_contains "分类12常用可重复 IPQuality" "$out" "IPQuality"
+assert_contains "分类12常用可重复 NextTrace" "$out" "] NextTrace"
+out=$("${BIN[@]}" toolbox 15); assert_contains "分类15常用可重复 3x-ui" "$out" "3x-ui"
 out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 acme证书" "$out" "申请和自动续期 HTTPS 证书"
 out=$("${BIN[@]}" toolbox detail nexttrace); assert_contains "NextTrace详细卡需root" "$out" "权限：需要 root"
 out=$("${BIN[@]}" toolbox 21); assert_contains "toolbox 21 高风险" "$out" "DD 重装系统"
@@ -228,9 +228,9 @@ assert_not_contains "菜单2无子类" "$out" "子类"
 out=$(printf '2\n12\n0\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单2分类12网络检测" "$out" "NetQuality"
 out=$(printf '3\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单3命令合集" "$out" "精选VPS常用命令合集"
 assert_contains "菜单3七分类" "$out" "07 SSH、安全与时间"
-out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、h 详细说明、0 退出"
+out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、d 按症状排查、h 详细说明、0 退出"
 out=$(printf 'h\n\n0\n' | "${BIN[@]}"); assert_contains "菜单h详细说明入口" "$out" "详细说明（vpsdazi"
-out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、h 详细说明、0 退出"
+out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、d 按症状排查、h 详细说明、0 退出"
 out=$(printf '0\n' | "${BIN[@]}"); assert_contains "菜单退出" "$out" "再见"
 out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS 搭子"
 unset VPSDAZI_FIXTURE_DIR
@@ -240,7 +240,7 @@ HOME_TMP=$(mktemp -d)
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
 export VPSDAZI_STATE_DIR="$HOME_TMP/first"
 out=$(printf '0\n' | COLUMNS=80 NO_COLOR=1 "${BIN[@]}")
-for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "[0] 退出" "Debian GNU/Linux 13" "请选择 [0-3]"; do
+for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "[0] 退出" "Debian GNU/Linux 13" "请选择 [0-3，d 排查]"; do
   assert_contains "首页含 $name" "$out" "$name"
 done
 for absent in "[4]" "[h]" "状态：" "提醒：" "推荐：" "故障排查" "操作记录与恢复" "详细说明"; do
@@ -301,7 +301,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（3.0.0：一行安装、三功能、常用十个、八大分类、命令合集七分类）
+# 13 README 正式版一致（3.0.1：一行安装、三功能、常用十个、八大分类、命令合集七分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -311,7 +311,7 @@ if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
 for absent in "只读预览" "公共预览" "待验收" "预留" "未验收"; do
   if grep -qF "$absent" README.md; then bad "README 无旧表述 $absent"; else ok "README 无旧表述 $absent"; fi
 done
-for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "01 服务管理" "07 SSH、安全与时间" "必须 root" "3x-ui" "Speedtest CLI" "acme.sh" "常用精选里已有的工具不在分类里重复" "危险操作" "单独确认"; do
+for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "01 服务管理" "07 SSH、安全与时间" "必须 root" "3x-ui" "Speedtest CLI" "acme.sh" "常用精选里的工具在分类里也会重复出现" "危险操作" "单独确认"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
 for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明"; do
@@ -326,9 +326,10 @@ for row in '| 11 | 系统状态与磁盘 |' '| 12 | 网络检测与测速 |' '| 
   if grep -qF "$row" README.md; then ok "README编号表含 $row"; else bad "README编号表含 $row"; fi
 done
 if grep -q "MIT License" LICENSE; then ok "LICENSE MIT"; else bad "LICENSE MIT"; fi
-for wf in ci integration upstream-check release; do
+for wf in ci integration upstream-check; do
   if [ -f ".github/workflows/$wf.yml" ]; then ok "工作流 $wf 存在"; else bad "工作流 $wf 存在"; fi
 done
+if [ ! -f ".github/workflows/release.yml" ]; then ok "release工作流已删（只推main不建Release）"; else bad "release工作流应删除"; fi
 # sudo -i 提示：需要管理员时先切管理员再运行，不 sudo 家目录脚本
 if grep -q 'sudo -i' core/ui.sh && grep -q 'sudo -i' core/exec.sh && grep -q 'sudo -i' core/toolbox.sh; then ok "sudo -i 切管理员提示"; else bad "sudo -i 提示"; fi
 # Ubuntu 22.04/24.04 supported，未测版本仍只读
@@ -344,7 +345,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "3.0.0" ]; then ok "正式版版本 3.0.0"; else bad "正式版版本 3.0.0（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "3.0.1" ]; then ok "正式版版本 3.0.1"; else bad "正式版版本 3.0.1（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
@@ -383,7 +384,7 @@ for w in 80 60 40; do
 done
 # 已开放条目不含计划接入；只读确认分流；SSH 回滚同步 ufw delete
 if awk -F'\t' '!/^#/ && ($16=="reviewed"||$16=="restricted"||$16=="enabled") && $0 ~ /计划接入/{f=1} END{exit f}' catalog/tools.tsv; then ok "已开放条目无计划接入字样"; else bad "已开放条目无计划接入字样"; fi
-if grep -q 'xui|tcpfit|nodequality|netquality|warp|yabs) danger=1' core/toolbox.sh && grep -q '测速耗流量，这是危险确认' core/toolbox.sh && grep -q '普通工具选了就直接运行' core/toolbox.sh && grep -qF "confirm_danger \"确认运行 \$id 吗？输入 y 继续。\"" core/toolbox.sh && grep -q 'confirm_danger "确认用官方 apt 源安装 Docker 吗？' core/toolbox.sh; then ok "普通直跑/受限与耗流量危险确认"; else bad "确认分流"; fi
+if grep -q 'xui|tcpfit|nodequality|netquality|warp|yabs|hardwarequality|unlock-media) danger=1' core/toolbox.sh && grep -q '测速耗流量，这是危险确认' core/toolbox.sh && grep -q '普通工具选了就直接运行' core/toolbox.sh && grep -qF "confirm_danger \"确认运行 \$id 吗？输入 y 继续。\"" core/toolbox.sh && grep -q 'confirm_danger "确认用官方 apt 源安装 Docker 吗？' core/toolbox.sh; then ok "普通直跑/受限与耗流量危险确认"; else bad "确认分流"; fi
 if grep -q '_exec_ssh_port_rollback' core/exec.sh && grep -q 'ufw delete allow'  core/exec.sh; then ok "SSH回滚同步ufw delete"; else bad "SSH回滚ufw"; fi
 
 if grep -q -- '--rsh' core/toolbox.sh && grep -q '不透传' core/toolbox.sh; then ok "rsync危险参数不透传"; else bad "rsync危险参数"; fi
@@ -456,6 +457,10 @@ for sub in test-detect test-exec test-install test-toolbox test-commands; do
   echo "== 子测试 $sub =="
   if bash "tests/$sub.sh"; then ok "子测试 $sub"; else bad "子测试 $sub"; fi
 done
+
+echo ""
+echo "== 子测试 test-v201.py =="
+if python3 tests/test-v201.py; then ok "子测试 test-v201.py"; else bad "子测试 test-v201.py"; fi
 
 echo ""
 echo "总入口通过 $PASS，失败 $FAIL（子测试数字见上方各段）"

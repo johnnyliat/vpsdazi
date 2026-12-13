@@ -49,22 +49,52 @@ fixture_get_all() {
 }
 
 # 安全运行只读命令，失败输出空
-ro() { "$@" 2>/dev/null || true; }
+ro() { LC_ALL=C "$@" 2>/dev/null || true; }
+# systemd 三分判定（canonical）：命令存在 / 已 boot（/run/systemd/system）
+# / 可用（boot 且 systemctl 能答）。各处不要再各写一套。
+detect_has_systemd_cmd() { command -v systemctl >/dev/null 2>&1; }
+detect_systemd_booted() { [ -d /run/systemd/system ] || [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; }
+detect_systemd_usable() { detect_has_systemd_cmd && detect_systemd_booted; }
+# Provides 精确 token 比较：stdin=dpkg-query 输出行，$1=包名。
+# Provides 字段逗号分隔、可能带版本 ( = x)，拆 token 去版本后精确比，
+# 不用 \b 子串（dnsutils-extra 不算 dnsutils）。
+detect_provides_match() {
+  awk -v pkg="$1" '
+    /install ok installed/ {
+      # Provides 在 Status 三词之后
+      line=$0; sub(/^[^ ]+ install ok installed ?/,"",line)
+      n=split(line, parts, ",")
+      for(i=1;i<=n;i++){ t=parts[i]; gsub(/^[ \t]+|[ \t]+$/,"",t); sub(/[ \t]*\(.*$/,"",t); if(t==pkg) found=1 }
+    }
+    END{ exit !found }'
+}
+# NAT 纯解析：stdin=nft ruleset，认动作不认 type nat 声明；
+# 排除 DOCKER* 链上下文内的规则（链名含 docker/DOCKER 跳过整链）。
+detect_nat_nft_parse() {
+  awk '
+    /^[[:space:]]*chain[[:space:]]/ { chain=$2; in_docker=(tolower(chain) ~ /docker/); next }
+    in_docker { next }
+    /docker0|br-[0-9a-f]/ { next }
+    /(^|[[:space:]])(dnat|redirect|masquerade|snat)([[:space:]]|$)/ { found=1 }
+    END{ exit !found }'
+}
+# OOM 纯解析：stdin 日志行，输出匹配行（关键词扩展）
+detect_oom_parse() { grep -iE 'out of memory|oom-kill|oom_reaper|killed process|memory cgroup out of memory|invoked oom-killer' || true; }
 
 # 系统路径：仅测试模式且 SYSROOT 为绝对路径时加前缀
 # 基础包单一来源：detect 与 exec 共用，避免两份清单漂移
 VPSDAZI_BASE_PACKAGES=(sudo curl wget vim htop mtr-tiny ca-certificates gnupg tmux unzip tar jq lsof bind9-dnsutils bc netcat-openbsd iproute2)
 detect_pkg_installed() { # pkg
   local pkg="$1" out
-  out=$(dpkg -s "$pkg" 2>/dev/null)
+  out=$(LC_ALL=C dpkg -s "$pkg" 2>/dev/null)
   if printf '%s\n' "$out" | grep -q '^Status: install ok installed'; then return 0; fi
   # 虚拟包：已装包 Provides 它（如 bind9-dnsutils Provides dnsutils）
-  if dpkg-query -W -f='${Package} ${Status} ${Provides}\n' 2>/dev/null | grep -q "install ok installed.*\b$pkg\b"; then return 0; fi
+  if LC_ALL=C dpkg-query -W -f='${Package} ${Status} ${Provides}\n' 2>/dev/null | detect_provides_match "$pkg"; then return 0; fi
   # 命令兜底：dig 在即 dnsutils 系已可用
   case "$pkg" in bind9-dnsutils|dnsutils) command -v dig >/dev/null 2>&1 && return 0 ;; esac
   # 同功能替代包：装了完整版 mtr 就不装 mtr-tiny（两者冲突，
   # --no-remove 会整步失败；真机实证 NetQuality 装过 mtr 后中招）
-  case "$pkg" in mtr-tiny) dpkg -s mtr 2>/dev/null | grep -q '^Status: install ok installed' && return 0 ;; esac
+  case "$pkg" in mtr-tiny) LC_ALL=C dpkg -s mtr 2>/dev/null | grep -q '^Status: install ok installed' && return 0 ;; esac
   return 1
 }
 # journalctl --disk-usage 单位换算 MB（B/K/M/G/T，1024 进制）
@@ -72,7 +102,7 @@ detect_journal_mb_parse() {
   awk '{ for(i=1;i<=NF;i++) if ($i ~ /^[0-9.]+[BKMGT]$/) {
     n=substr($i,1,length($i)-1); u=substr($i,length($i),1)
     m=(u=="B"?n/1048576:u=="K"?n/1024:u=="M"?n:u=="G"?n*1024:n*1048576)
-    printf "%.1f", m; exit } }'
+    printf "%d", m; exit } }'
 }
 detect_sys_path() {
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_SYSROOT:-}" ]; then
@@ -126,7 +156,7 @@ detect_collect() {
   D_FAILED_SERVICES="unknown"; D_REBOOT_REQUIRED="unknown"
   D_HAS_3XUI="unknown"; D_HAS_DOCKER="unknown"; D_HAS_NGINX="unknown"; D_TCPFIT="unknown"; D_TCPFIT_MANAGED="unknown"
   D_DOCKER_PUBLISHED="unknown"
-  D_LISTENERS="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
+  D_LISTENERS="unknown"; D_LISTENERS_TCP="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
   D_CONFIG_SOURCE="unknown"; D_PROTECT_MODE="unknown"; D_PROTECT_REASONS="unknown-evidence"
   D_CLOUD_INIT="unknown"; D_CLOUD_INIT_RUNNING="unknown"
   D_APT_BUSY="unknown"; D_PKG_MISSING="unknown"; D_FAIL2BAN="unknown"
@@ -511,9 +541,10 @@ detect_basic() {
     # OOM 记录：只数最近日志里有没有，不下结论
     local _oom_out _oom_rc
     _oom_out=$(journalctl -k --no-pager -n 2000 2>/dev/null); _oom_rc=$?
-    if [ "$_oom_rc" -eq 0 ]; then
-      D_OOM_COUNT=$(printf '%s' "$_oom_out" | grep -ci 'out of memory' || true)
+    if [ "$_oom_rc" -eq 0 ] && [ -n "$(printf '%s' "$_oom_out" | tr -d ' \n\r\t')" ]; then
+      D_OOM_COUNT=$(printf '%s\n' "$_oom_out" | detect_oom_parse | grep -c . || true)
     else
+      # 容器里 journal 无条目/查询失败：unknown，不写 0 冒充没发生
       D_OOM_COUNT="unknown"
     fi
   fi
@@ -554,13 +585,13 @@ detect_identity() {
 detect_listeners() {
   local tcp_out udp_out rc
   if ! command -v ss >/dev/null 2>&1; then
-    D_LISTENERS="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
+    D_LISTENERS="unknown"; D_LISTENERS_TCP="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
     return 0
   fi
   tcp_out=$(ss -tlnp 2>/dev/null); rc=$?
   if [ "$rc" -ne 0 ]; then tcp_out=$(ss -tln 2>/dev/null); rc=$?; fi
   if [ "$rc" -ne 0 ]; then
-    D_LISTENERS="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
+    D_LISTENERS="unknown"; D_LISTENERS_TCP="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
     return 0
   fi
   _detect_ss_tcp="$tcp_out"; _detect_ss_ok="yes"
@@ -571,9 +602,12 @@ detect_listeners() {
     if [ "$rc" -ne 0 ]; then udp_out=""; _detect_udp_ok="no"; fi
   fi
   detect_parse_listeners "$tcp_out" tcp
-  local tcp_ports="$_detect_listener_ports" detail="$_detect_listener_detail"
+  local tcp_ports="$_detect_listener_nonloop_ports" detail="$_detect_listener_detail"
   local unknown_candidates="$_detect_unknown_candidates"
+  # SSH 选端口避让只看 TCP：单独保留 TCP 非回环监听
+  D_LISTENERS_TCP=$(printf '%s' "$tcp_ports" | detect_ports_normalize); [ -n "$D_LISTENERS_TCP" ] || D_LISTENERS_TCP="none"
   detect_parse_listeners "$udp_out" udp
+  tcp_ports="$tcp_ports $_detect_listener_nonloop_ports"
   detail="${detail:+$detail
 }$_detect_listener_detail"
   detail=$(printf '%s\n' "$detail" | sed '/^$/d')
@@ -591,7 +625,7 @@ detect_listeners() {
 # 解析一份 ss 输出：填 _detect_listener_ports/_detail/_unknown_candidates
 detect_parse_listeners() {
   local output="$1" proto="$2"
-  _detect_listener_ports=""; _detect_listener_detail=""; _detect_unknown_candidates=""
+  _detect_listener_ports=""; _detect_listener_detail=""; _detect_unknown_candidates=""; _detect_listener_nonloop_ports=""
   [ -n "$output" ] || return 0
   # 真机 ss -tlnp 无 Netid 列；按地址模式匹配，不靠固定列位
   local line local_addr proc port
@@ -604,6 +638,11 @@ detect_parse_listeners() {
     proc=$(printf '%s' "$line" | sed -n 's/.*(("\([^"]*\)".*/\1/p')
     [ -n "$proc" ] || proc="unknown"
     _detect_listener_ports="$_detect_listener_ports $port"
+    # 非回环才进 D_LISTENERS：127.0.0.0/8、::1 纯本机监听不算对外业务
+    case "$local_addr" in
+      127.*:*|\[::1\]:*) ;;
+      *) _detect_listener_nonloop_ports="$_detect_listener_nonloop_ports $port" ;;
+    esac
     _detect_listener_detail="${_detect_listener_detail:+$_detect_listener_detail
 }$proto $local_addr $proc"
     [ "$proc" = "unknown" ] && _detect_unknown_candidates="$_detect_unknown_candidates $port"
@@ -620,6 +659,8 @@ detect_unknown_listeners() {
   [ "$D_SSH_PORTS" != "unknown" ] && known="$known,$D_SSH_PORTS"
   # shellcheck disable=SC2086 # 候选端口是空格分隔串，故意分词
   for p in $_detect_unknown_candidates; do
+    # 纯回环未知监听不算对外未知业务
+    case ",$D_LISTENERS," in *",$p,"*) ;; *) continue ;; esac
     if ! detect_ports_intersect "$p" "$known"; then
       result="$result $p"
     fi
@@ -646,7 +687,7 @@ detect_ssh() {
       local v
       v=$(printf '%s\n' "$sshd_t" | awk '$1=="passwordauthentication"{print $2}')
       local _kbd
-      _kbd=$(printf '%s\n' "$sshd_t" | awk '$1=="kbdinteractiveauthentication"{print $2}')
+      _kbd=$(printf '%s\n' "$sshd_t" | awk '$1=="kbdinteractiveauthentication"||$1=="challengeresponseauthentication"{print $2}' | tail -n1)
       # 统一计算：两种都关才算关，任一开/未知不算关
       if [ "$v" = "no" ] && [ "$_kbd" = "no" ]; then D_SSH_PASSWORD="no";
       elif [ "$v" = "yes" ] || [ "$_kbd" = "yes" ]; then D_SSH_PASSWORD="yes";
@@ -669,8 +710,11 @@ detect_ssh() {
     local _match_out
     # shellcheck disable=SC2086
     if _match_out=$(awk '
-      /^[[:space:]]*Match[[:space:]]/ { inmatch=1; any=1; next }
-      inmatch && /^[[:space:]]*(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PubkeyAuthentication|AuthenticationMethods)[[:space:]]/ { auth=1 }
+      FNR==1 { inmatch=0 }
+      { low=tolower($0) }
+      low ~ /^[[:space:]]*match[[:space:]]+all([[:space:]]|$)/ { inmatch=0; next }
+      low ~ /^[[:space:]]*match[[:space:]]/ { inmatch=1; any=1; next }
+      inmatch && low ~ /^[[:space:]]*(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|authenticationmethods)[[:space:]]/ { auth=1 }
       END { printf "%s %s", (any?"yes":"no"), (auth?"yes":"no") }
     ' $_ssh_files 2>/dev/null); then
       _readable="yes"
@@ -870,9 +914,9 @@ detect_nat() {
     out=$(LC_ALL=C nft list ruleset 2>/dev/null); rc=$?
     if [ "$rc" -eq 0 ]; then
       readable=$((readable + 1))
-      # 排除 Docker 自身 MASQUERADE（docker0/br-/容器子网），
-      # 仅公网 DNAT/REDIRECT 或非 Docker 的 NAT 才标 present
-      if printf '%s\n' "$out" | grep -Evi 'docker0|br-[0-9a-f]|172\.(1[6-9]|2[0-9]|3[01])\.' | grep -Eqi 'type[[:space:]]+nat|\bdnat\b|redirect'; then
+      # 只认 NAT 动作（dnat/redirect/masquerade/snat），不认
+      # "type nat" 链声明（Docker 空 nat 链会误报）；排除 DOCKER 链
+      if printf '%s\n' "$out" | detect_nat_nft_parse; then
         present="yes"
       fi
     else

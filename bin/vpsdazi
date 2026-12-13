@@ -1,6 +1,6 @@
 #!/bin/bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 3.0.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 3.0.1 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行；
 # 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="3.0.0"
+VPSDAZI_VERSION="3.0.1"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -41,10 +41,10 @@ case "$VPSDAZI_HOME" in */lib/vpsdazi/versions/*|*/lib/vpsdazi/current) unset VP
 if [ "${VPSDAZI_TEST_MODE:-}" != 1 ]; then
   unset CATALOG_FILE LOCKS_FILE
   if [ "$(id -u)" = 0 ]; then
-    # 程序文件 other 可写拒绝；组写仅 staff 组（Debian 标准）放行
+    # 程序文件 other 可写拒绝；组写仅 gid 50（Debian staff 组，老系统可能无此组名，用数字）放行
     _bad=$(find "$VPSDAZI_HOME/bin" "$VPSDAZI_HOME/core" "$VPSDAZI_HOME/catalog" \( -type l -o ! -user root -o -perm /002 \) -print -quit 2>/dev/null) || exit 2
     if [ -z "$_bad" ]; then
-      _bad=$(find "$VPSDAZI_HOME/bin" "$VPSDAZI_HOME/core" "$VPSDAZI_HOME/catalog" -perm /020 ! -group staff -print -quit 2>/dev/null) || exit 2
+      _bad=$(find "$VPSDAZI_HOME/bin" "$VPSDAZI_HOME/core" "$VPSDAZI_HOME/catalog" -perm /020 ! -group 50 -print -quit 2>/dev/null) || exit 2
     fi
     if [ -n "$_bad" ] || [ "$(stat -c %u "$VPSDAZI_HOME")" != 0 ] || [ -n "$(find "$VPSDAZI_HOME" -maxdepth 0 -perm /002 -print)" ] || { [ -n "$(find "$VPSDAZI_HOME" -maxdepth 0 -perm /020 -print)" ] && [ "$(stat -c %g "$VPSDAZI_HOME")" != 50 ]; }; then
       echo '拒绝以 root 运行：程序目录或模块不受 root 独占控制。请核验发行包并安装到系统目录。' >&2; exit 2
@@ -68,6 +68,8 @@ fi
 # shellcheck source=core/commands.sh
 . "$VPSDAZI_HOME/core/commands.sh"
 
+# 生产环境清危险开关：外部环境不得跳过危险确认/改 acme 目录
+if [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then unset VPSDAZI_SKIP_DANGER_CONFIRM ACME_HOME; fi
 usage() {
   cat <<'EOF'
 VPS 搭子 · VPS新开机一条龙优化，精选常用VPS脚本合集，精选VPS常用命令合集
@@ -76,13 +78,15 @@ VPS 搭子 · VPS新开机一条龙优化，精选常用VPS脚本合集，精选
   vpsdazi check           逐项优化（交互、需 root）
   vpsdazi toolbox         查看常用工具与八类目录
   vpsdazi commands        打开精选VPS常用命令合集（需 root）
-  vpsdazi toolbox 11-18   查看分类
+  vpsdazi toolbox 11-18   查看分类（常用工具可在分类里重复出现）
+  vpsdazi toolbox 20|21   候选库/高风险说明（仅命令行，不进交互菜单）
+  vpsdazi toolbox search <词> / detail <ID> / fav / recent  搜索/说明卡/收藏/最近（仅命令行）
   vpsdazi run <ID>        启动工具（同一安全门禁）
   vpsdazi status          只读状态
   vpsdazi doctor          程序自检
   vpsdazi history         查看/恢复备份（交互终端真恢复，--raw 只读）
   vpsdazi diagnose <类型> 按症状排查（slow|disk|panel|line|ssh|ipv6|reboot|oom）
-  vpsdazi wizard <new|network|xui> 任务向导（逐步确认，可跳过）
+  vpsdazi wizard <new|network|xui> 任务向导（脚本合集页 [19] 也可进，逐步确认，可跳过）
   vpsdazi update --check  查看发行入口
   vpsdazi --version       版本
 SSH/UFW 等高风险修改会逐步确认并带安全网；未确认状态会暂停后续危险操作。
@@ -102,8 +106,8 @@ menu_group_title() {
 menu_group_cats() {
   case "$1" in 11) echo 01;; 12) echo '02|03';; 13) echo 04;; 14) echo 05;; 15) echo 06;; 16) echo 07;; 17) echo 08;; 18) echo 09;; *) return 2;; esac
 }
-# 常用精选编号（01-09）；不在常用里返回 1。分类页靠它过滤常用工具，
-# 只留灰色「常用0X」提示，不给分类页编号、不可在分类页重复执行。
+# 常用精选编号（01-10）；不在常用里返回 1。定版：常用工具可在分类
+# 里重复出现并可执行，分类页不再过滤。
 menu_common_no() {
   local i
   for i in "${!menu_common_ids[@]}"; do
@@ -115,13 +119,11 @@ menu_group_ids() {
   local cats
   cats=$(menu_group_cats "$1") || return 2
   awk -F '\t' -v cats="^($cats)$" '!/^#/ && $2~cats && ($16=="enabled" || $16=="reviewed" || $16=="restricted") {print $19 "\t" $1}' "$CATALOG_FILE" | sort -n | cut -f2 | while IFS= read -r id; do
-    menu_common_no "$id" >/dev/null && continue
     tool_front_available "$id" && printf '%s\n' "$id"
   done
 }
-# 本分类里的常用工具（按常用编号序），分类页只作灰色提示行展示。
 # 分类页渲染（交互菜单与 CLI toolbox 11-18 共用同一份，避免两处漂移）：
-# 分类页只列本类工具，常用精选已有的不在此重复。
+# 常用工具可在分类里重复出现（定版），分类页列本类全部可执行工具。
 # 可选 ID 写入全局数组 menu_group_current_ids 供交互选择对应。
 menu_group_current_ids=()
 menu_render_group() {
@@ -183,6 +185,7 @@ menu_toolbox_home() {
     for i in 11 12 13 14 15 16 17 18; do ui_menu_item "$i" "$(menu_group_title "$i")" ''; done
   fi
   echo ""
+  ui_menu_item 19 '任务向导' '新机/网络/3x-ui 逐步确认，可跳过'
   ui_menu_item 0 '返回首页' ''
   echo ""
 }
@@ -224,6 +227,16 @@ menu_toolbox() {
           menu_tool_detail "$id"
           tool_run "$id" || true; ui_pause; break ;;
         11|12|13|14|15|16|17|18) menu_toolbox_cat "$n"; break ;;
+        19)
+          echo "任务向导：1 新机  2 网络  3 3x-ui（回车返回）"
+          printf '请选择：'; IFS= read -r _wz || _wz=""
+          case "$_wz" in
+            1) tool_wizard new || true ;;
+            2) tool_wizard network || true ;;
+            3) tool_wizard xui || true ;;
+            *) ui_notice '已返回。' ;;
+          esac
+          ui_pause; break ;;
         *) ui_notice '请输入列表中的数字，0 返回。' ;;
       esac
     done
@@ -231,7 +244,7 @@ menu_toolbox() {
 }
 
 cmd_rollback() {
-  echo '自动回退暂不开放：旧版本缺少独立完整性记录。请核验旧发行包后重新安装。'; return 2
+  echo '不提供自动回退到旧版本：更新或修复请重跑一行安装命令重新安装（安装器会校验完整性）。'; return 2
 }
 
 cmd_doctor() {
@@ -307,15 +320,26 @@ menu_main() {
   while true; do
     ui_clear; ui_home
     while true; do
-      ui_prompt '请选择 [0-3]：'
+      ui_prompt '请选择 [0-3，d 排查]：'
       IFS= read -r input || return 0
-      case "$input" in h|H) ui_home_detail; ui_pause; break ;; esac
+      case "$input" in
+        h|H) ui_home_detail; ui_pause; break ;;
+        d|D)
+          echo "按症状排查：1 慢  2 磁盘满  3 面板打不开  4 线路差  5 SSH 连不上  6 IPv6  7 重启后异常  8 OOM 被杀（回车返回）"
+          printf '请选择：'; IFS= read -r _dg || _dg=""
+          case "$_dg" in
+            1) diagnose slow ;; 2) diagnose disk ;; 3) diagnose panel ;; 4) diagnose line ;;
+            5) diagnose ssh ;; 6) diagnose ipv6 ;; 7) diagnose reboot ;; 8) diagnose oom ;;
+            *) ui_notice '已返回。' ;;
+          esac
+          ui_pause; break ;;
+      esac
       case "$(menu_number "$input" || echo invalid)" in
         1) run_oneclick; ui_pause; break ;;
         2) menu_toolbox; break ;;
         3) vpscmd_menu; break ;;
         0) echo "再见。"; return 0 ;;
-        *) ui_notice '输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、h 详细说明、0 退出。' ;;
+        *) ui_notice '输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、d 按症状排查、h 详细说明、0 退出。' ;;
       esac
     done
   done
@@ -324,8 +348,8 @@ menu_main() {
 # 安装器固定 commit 并逐文件校验，不悄悄替换正在运行的代码。
 cmd_update() {
   if [ "${1:-}" = '--check' ]; then
-    echo "当前版本：$VPSDAZI_VERSION。请查看 GitHub Releases 中经过维护者核验的发行版。"
-    echo 'https://github.com/johnnyliat/vpsdazi/releases'
+    echo "当前版本：$VPSDAZI_VERSION。发行入口是 main 分支的一行安装（固定 commit 并逐文件校验），不走 Releases。"
+    echo 'bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)'
     return 0
   fi
   echo "更新方式：重跑一行安装命令主动更新到固定版本；vpsdazi update --check 只查看发行入口，不会更新。"
@@ -381,7 +405,9 @@ main() {
     ports) ui_ports ;;
     report) ui_report ;;
     history)
-      if [ "${2:-}" = "--raw" ] || ! { [ -t 0 ] && [ -t 1 ]; }; then ui_history --raw; else ui_history_menu; fi ;;
+      if [ "${2:-}" = "--raw" ] || ! { [ -t 0 ] && [ -t 1 ]; }; then ui_history --raw;
+      elif [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$EUID" -ne 0 ]; then echo "[错误] history 恢复备份必须以 root 运行！请先执行 sudo -i（只看记录用 vpsdazi history --raw）" >&2; return 1;
+      else ui_history_menu; fi ;;
     update) cmd_update "${2:-}" ;;
     rollback) cmd_rollback ;;
     doctor) cmd_doctor ;;

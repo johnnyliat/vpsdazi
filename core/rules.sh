@@ -190,9 +190,9 @@ plan_generate() {
     echo "later|内存保护|这是容器（${D_VIRT}），Swap/ZRAM 通常由宿主机决定，本机改不了，保持现状"
   elif [ "${D_OOM_COUNT:-unknown}" != "unknown" ] && [ "${D_OOM_COUNT:-0}" -gt 0 ] 2>/dev/null; then
     echo "suggest|内存保护|没有 Swap 且有 OOM 记录，建议结合内存、磁盘余量（可用约 ${disk_free} GB）和根文件系统（${D_ROOT_FS:-unknown}，btrfs 上 swapfile 有额外限制）配置内存兜底（小内存优先 ZRAM）；swapfile 要写 fstab 持久化，重启后需复查是否自动启用"
-  elif [ "${D_MEM_MB:-unknown}" != "unknown" ] && [ "${D_MEM_MB:-0}" -le 2048 ] 2>/dev/null; then
+  elif [ "${D_MEM_EFFECTIVE_MB:-${D_MEM_MB:-unknown}}" != "unknown" ] && [ "${D_MEM_EFFECTIVE_MB:-${D_MEM_MB:-0}}" -le 2048 ] 2>/dev/null; then
     echo "suggest|内存保护|内存较小且没有 Swap，建议优先评估 ZRAM（不占磁盘；启用前验配置语法与服务存在），避免程序被系统杀掉；退回 swapfile 时查文件系统兼容、磁盘余量与 fstab 持久化，重启后复查"
-  elif [ "${D_MEM_MB:-unknown}" = "unknown" ] || [ "${D_SWAP_MB:-unknown}" = "unknown" ]; then
+  elif [ "${D_MEM_EFFECTIVE_MB:-${D_MEM_MB:-unknown}}" = "unknown" ] || [ "${D_SWAP_MB:-unknown}" = "unknown" ]; then
     echo "later|内存保护|无法确认内存或 Swap 状态，先确认再决定"
   else
     echo "later|内存保护|暂无明显内存压力证据（内存较充足、无 OOM 记录），保持现状；有 OOM 或卡顿时再评估"
@@ -360,6 +360,8 @@ journal_limit_mb_for_disk_gb() {
 }
 
 # ---------- 可执行计划（plan_actions）----------
+# 第5步定版：只用 tcpfit（回车运行、n 跳过），无三选一；swap/bbr 行是
+# tcpfit 未接管时的兜底判断预览，执行层以 tcpfit 为准。
 # plan_generate 是给人看的方案（suggest/ok/later，对外兼容不变）；
 # plan_actions 是给执行引擎的同一份判断，逐个可执行步骤给出状态：
 #   apply    将执行（危险项执行前仍有各自的危险确认）
@@ -376,7 +378,7 @@ plan_actions() {
   local ssh_conf="${D_SSH_PORTS_CONFIDENCE:-unknown}"
 
   # 内存兜底
-  local mem="${D_MEM_MB:-unknown}" swap_mb="${D_SWAP_MB:-unknown}" oom="${D_OOM_COUNT:-unknown}"
+  local mem="${D_MEM_EFFECTIVE_MB:-${D_MEM_MB:-unknown}}"; [ "$mem" = "unknown" ] && mem="${D_MEM_MB:-unknown}"; local swap_mb="${D_SWAP_MB:-unknown}" oom="${D_OOM_COUNT:-unknown}"
   local is_container=no
   case "${D_VIRT:-unknown}" in
     lxc|docker|openvz|podman|container*|systemd-nspawn) is_container=yes ;;

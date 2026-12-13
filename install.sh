@@ -1,11 +1,11 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 3.0.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 3.0.1 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
 #       更新重跑这一行安装命令，日常使用不用重跑；vpsdazi update --check 只查看发行入口。
 # 代价：需要联网下载；默认安装必须以 root 运行，装到 /usr/local。
-#       只装搭子本身，不改服务器配置；旧版本保留，可用 --rollback 切回。
+#       只装搭子本身，不改服务器配置；不提供自动回退，修复/更新重跑一行安装重新安装。
 #       同版本重跑且校验一致直接报已是当前版本，不重装、不留 .old 副本；
 #       同版本内容不一致时备份旧目录并重装修复，如实提示。
 #
@@ -23,7 +23,7 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="3.0.0"
+VPSDAZI_RELEASE_VERSION="3.0.1"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
 VPSDAZI_PIN_COMMIT="2e0953ca96b5f59ec00f35159ba0fa5b30487a41"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
@@ -81,7 +81,7 @@ for arg in "$@"; do
       echo "  默认下载固定版本 $VPSDAZI_RELEASE_VERSION、校验、安装后直接打开菜单。"
       echo "  --no-run    只安装不打开菜单。"
       echo "  --local     使用已核验的本地发行包，不联网。"
-      echo "  --rollback  切回上一个已安装版本（current 与 previous 互换，不下载；没有上一个版本时报错不改动）。"
+      echo "  --rollback  不提供自动回退：请重跑一行安装命令重新安装修复。"
       echo "安装位置：/usr/local。默认安装必须以 root 运行，请先执行 sudo -i。"
       echo "首次安装：解包并核验来源后 bash install.sh --local。日常启动：vpsdazi。"
       echo "更新方式：重跑一行安装命令，就是你主动更新到固定版本；vpsdazi update --check 只查看发行入口，不会更新。"
@@ -318,6 +318,7 @@ fi
 if [ -L "$LIB_DIR/previous" ]; then
 prev_raw=$(readlink "$LIB_DIR/previous")
 OLD_PREVIOUS_REL=$(normalize_version_target "$prev_raw") || OLD_PREVIOUS_REL=""
+  [ -n "$OLD_PREVIOUS_REL" ] && echo "检测到已有版本 $OLD_PREVIOUS_REL，将升级到 $VPSDAZI_RELEASE_VERSION。"
 fi
 
 if [ "$OLD_LABEL" = "未安装" ]; then
@@ -569,16 +570,14 @@ if ! atomic_link "../lib/vpsdazi/current/bin/vpsdazi" "$BIN_LINK"; then
   die "新版本已切换到 current，但命令链接 $BIN_LINK 更新失败。请手动执行：ln -sf ../lib/vpsdazi/current/bin/vpsdazi $BIN_LINK"
 fi
 
-# 成功后清理：被新 previous 取代的旧 .old 副本删除（只删本安装器
-# 命名的 .old-* 目录；已是当前版本时 previous 不动，也不删它指向的）。
+# 成功后清理历史 .bak-* 备份目录：只保留本次修复刚备份的那一份，
+# 更旧的删除（已是当前版本时不动，避免删掉唯一恢复点）。
 if [ "$ALREADY_CURRENT" -eq 0 ]; then
-  case "$OLD_PREVIOUS_REL" in
-    versions/"$VPSDAZI_RELEASE_VERSION".old-*)
-      if [ "$OLD_PREVIOUS_REL" != "$PREVIOUS_TARGET" ] && [ "$OLD_PREVIOUS_REL" != "versions/$VPSDAZI_RELEASE_VERSION" ]; then
-        rm -rf "$LIB_DIR/${OLD_PREVIOUS_REL:?}"
-      fi
-      ;;
-  esac
+  for _old_bak in "$LIB_DIR"/versions/*.bak-*; do
+    [ -d "$_old_bak" ] || continue
+    [ "${_bak:-}" = "$_old_bak" ] && continue
+    rm -rf "$_old_bak"
+  done
 fi
 
 if [ "$REPAIRED" -eq 1 ]; then

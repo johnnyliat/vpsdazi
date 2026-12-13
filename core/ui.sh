@@ -24,9 +24,16 @@ ui_width() {
 }
 # 按终端宽度折行：中文按双宽、ASCII 按单宽估算，续行带缩进。
 # $1=文本 $2=缩进空格数（默认0）。宽度取 COLUMNS（40-80），无 COLUMNS 按 80。
+_UI_LOCALE_OK=""
+ui_locale_ok() {
+  if [ -z "$_UI_LOCALE_OK" ]; then
+    if locale -a 2>/dev/null | grep -qiE 'C\.UTF-?8|en_US\.UTF-?8'; then _UI_LOCALE_OK=yes; else _UI_LOCALE_OK=no; fi
+  fi
+  [ "$_UI_LOCALE_OK" = "yes" ]
+}
 ui_wrap_text() {
   # locale 无 C.UTF-8 时不劈中文：退回不折行整行输出
-  if ! locale -a 2>/dev/null | grep -qiE 'C\.UTF-?8|en_US\.UTF-?8'; then printf '%s%s\n' "$(printf '%*s' "${2:-0}" '')" "$1"; return 0; fi
+  if ! ui_locale_ok; then printf '%s%s\n' "$(printf '%*s' "${2:-0}" '')" "$1"; return 0; fi
   local LC_ALL=C.UTF-8
   local text="$1" indent="${2:-0}" w line="" lw=0 i ch cw cp pad=""
   local break_at=-1 break_lw=0 j
@@ -221,7 +228,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-3.0.0}"
+  echo "${VPSDAZI_VERSION:-3.0.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -373,7 +380,7 @@ ui_home() {
     echo ""
     ui_menu_item 0 '退出' ''
     echo ""
-    ui_paint '2' '急救：vpsdazi doctor（排查）' 2
+    ui_paint '2' '急救：按 d 排查（慢/磁盘/面板/SSH/OOM）· doctor' 2
     ui_paint '2' '恢复：vpsdazi history（备份）' 2
   else
     ui_paint '2' "${D_OS_PRETTY:-未知系统} · ${D_ARCH} · ${D_CPU} 核 / ${mem_gb}" 2
@@ -386,7 +393,7 @@ ui_home() {
     echo ""
     ui_menu_item 0 '退出' ''
     echo ""
-    ui_paint '2' '急救：vpsdazi history（恢复备份）· vpsdazi doctor（排查）' 2
+    ui_paint '2' '急救：按 d 按症状排查（慢/磁盘满/面板/SSH 连不上/OOM）· history 恢复 · doctor' 2
   fi
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
     ui_paint '1;33' '需要管理员的操作请先 sudo -i 切管理员，再运行 vpsdazi。' 2
@@ -606,25 +613,6 @@ ui_category_intro() {
   esac
 }
 
-# 旧函数名保留为别名，避免其他调用方断裂；语义已是九分类
-# 分类一句话说明（菜单选项旁，窄终端也一行）
-ui_category_short() {
-  case "$(ui_category_norm "$1")" in
-    01) echo "卡顿、磁盘满先看这里" ;;
-    02) echo "刚买 VPS 先测 IP" ;;
-    03) echo "晚上慢查三网线路" ;;
-    04) echo "新机验收跑个分" ;;
-    05) echo "防登不上、防试密码" ;;
-    06) echo "管 3x-ui 和应用" ;;
-    07) echo "内存不够、网络调优" ;;
-    08) echo "域名解析与证书" ;;
-    09) echo "备份好、能退回" ;;
-    10) echo "DD/换内核，隔离不执行" ;;
-    *) echo "" ;;
-  esac
-}
-ui_group_name() { ui_category_name "$1"; }
-ui_group_intro() { ui_category_intro "$1"; }
 
 # 查工具的执行状态 / 中文名；找不到输出空
 ui_tool_status() {
@@ -841,7 +829,7 @@ ui_toolbox_group() {
     n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && ($16=="reference" || $16=="reviewed-closed"){n++} END{print n+0}' "$CATALOG_FILE")
     if [ "$n_ref" -gt 0 ]; then
       echo ""
-      echo "这一类另有 ${n_ref} 个未开放工具（未审候选/已审未开放），在候选库里看说明：菜单选 20。"
+      echo "这一类另有 ${n_ref} 个未开放工具（未审候选/已审未开放），命令行 vpsdazi toolbox 20 看候选库说明。"
     fi
   fi
 }
@@ -874,22 +862,6 @@ ui_toolbox_candidates() {
   fi
 }
 
-# 我的常用五工具：固定顺序 1 3x-ui / 2 IPQuality / 3 TcpQuality / 4 NodeQuality / 5 tcpfit，
-# 不被 stars 或 priority 调位；编号与工具箱菜单一致，状态以目录实际记录为准
-ui_favorite_five() {
-  local n=0 id info name status
-  for id in xui ipquality tcpquality nodequality tcpfit; do
-    n=$((n + 1))
-    info=$(awk -F'\t' -v id="$id" "$UI_AWK_STATUS"'!/^#/ && $1==id{print $3 "\t" status_zh($16,$15); exit}' "$CATALOG_FILE")
-    if [ -n "$info" ]; then
-      name=$(printf '%s' "$info" | cut -f1)
-      status=$(printf '%s' "$info" | cut -f2)
-      echo "  $n $name（$id）— $status"
-    else
-      echo "  $n $id — 目录里没找到，无法确认"
-    fi
-  done
-}
 
 # 收藏 / 最近使用的工具 ID（过滤掉目录里已不存在的，去重保序）
 ui_saved_tool_ids() {
@@ -928,48 +900,6 @@ ui_toolbox_saved() {
   ui_tool_id_rows $ids
 }
 
-# 工具箱总览（CLI vpsdazi toolbox）：编号与交互菜单同一套，一屏看清
-ui_toolbox_list() {
-  local cat menu_no n_exec n_ref n_cand n_high fav recent
-  ui_title "精选常用VPS脚本合集"
-  echo "先看说明卡再决定用不用；未开放的只能看说明。"
-  echo ""
-  ui_section "我的常用"
-  ui_favorite_five
-  echo ""
-  ui_section "按用途找"
-  for cat in $(ui_categories_sorted); do
-    menu_no=$((10 + 10#$cat))
-    n_exec=$(ui_category_tool_ids "$cat" | grep -c . || true)
-    n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && ($16=="reference" || $16=="reviewed-closed"){n++} END{print n+0}' "$CATALOG_FILE")
-    if [ "$n_ref" -gt 0 ]; then
-      echo "  $menu_no $(ui_category_name "$cat")（可执行 ${n_exec} 个，计划接入 ${n_ref} 个）"
-    else
-      echo "  $menu_no $(ui_category_name "$cat")（可执行 ${n_exec} 个）"
-    fi
-  done
-  n_cand=$(ui_candidate_ids reference | grep -c . || true)
-  n_high=$(ui_candidate_ids disabled | grep -c . || true)
-  echo ""
-  ui_section "按任务检查"
-  echo "  25 新机验收  26 网络排查  27 3x-ui 安装后检查"
-  echo ""
-  echo "  20 候选库（${n_cand} 个未开放） 21 高风险（${n_high} 个隔离） 22 搜索"
-  fav=$(ui_saved_tool_ids fav)
-  recent=$(ui_saved_tool_ids recent)
-  if [ -n "$fav" ]; then
-    echo "  23 我的收藏（$(printf '%s\n' "$fav" | grep -c .) 个）"
-  else
-    echo "  23 我的收藏（暂无，用 vpsdazi toolbox fav <工具ID> 收藏）"
-  fi
-  if [ -n "$recent" ]; then
-    echo "  24 最近使用（$(printf '%s\n' "$recent" | grep -c .) 个）"
-  else
-    echo "  24 最近使用（暂无记录）"
-  fi
-  echo ""
-  echo "命令行：toolbox 11-18 分类 · toolbox <ID> 说明卡 · run <ID> 运行 · wizard new|network|xui 向导"
-}
 
 # 搜索命中的工具 ID（每行一个，顺序与展示一致）
 ui_search_ids() {
@@ -1042,7 +972,7 @@ ui_history() {
   echo "    不取消则到时自动恢复旧配置并重载，防把自己关在门外。"
   echo "  · 手动恢复某个配置文件：先看 backups/ 里对应目录的 manifest.tsv，确认原路径和"
   echo "    修改前校验和，对比有没有手改，再把备份文件放回原路径并验证服务。"
-  echo "  · 程序本身出问题：重跑一行安装更新，或用安装脚本的 --rollback 切回上一版本"
+  echo "  · 程序本身出问题：重跑一行安装命令重新安装修复（不提供自动回退到旧版本）"
   echo "    （见恢复指南 docs/recovery-guide.md）。卸载、恢复配置、删备份是三件分开的事。"
   echo ""
   echo "备份分三层：配置恢复、应用恢复（如 3x-ui 数据库）、异地备份。本机副本不是异地容灾，机器坏了本机备份也跟着没。"
@@ -1114,14 +1044,12 @@ ui_hist_sha() {
   fi
 }
 
-# 备份目录列表（每行一个，按名字即时间升序；只列目录不列总清单文件）
+# 备份目录列表（每行一个，按 mtime 升序，名字不保证时间序；只列目录）
 ui_hist_backup_dirs() {
-  local base entry
+  local base
   base="$(state_dir)/backups"
   [ -d "$base" ] || return 0
-  for entry in "$base"/*; do
-    [ -d "$entry" ] && printf '%s\n' "$entry"
-  done | sort
+  find "$base" -mindepth 1 -maxdepth 1 -type d -printf '%T@\t%p\n' 2>/dev/null | sort -n -k1,1 | cut -f2-
 }
 
 ui_hist_backup_kind() {

@@ -112,6 +112,10 @@ vpscmd_critical_service() { # 输出后果说明，非关键返回 1
       echo "这是容器运行时，停掉后所有容器业务会中断" ;;
     x-ui.service)
       echo "这是 3x-ui 面板服务，停掉后节点面板和代理可能中断" ;;
+    nftables.service|firewalld.service)
+      echo "这是防火墙服务，停掉后入站防护失效或规则被清空" ;;
+    wg-quick@*.service|tailscaled.service|openvpn*.service)
+      echo "这是 VPN/组网服务，停掉后隧道和远程访问会中断" ;;
     *) return 1 ;;
   esac
 }
@@ -515,62 +519,70 @@ vpscmd_fw_ufw_rules() {
   ui_notice "删规则时按端口删，不用记编号（编号会随增删变化）。"
 }
 
-# 规则判定：$1=端口 $2=tcp|udp。按 UFW 首匹配顺序解析。
-# 返回 0=已放行(ALLOW/LIMIT,来源Anywhere) 1=无放行规则 2=无法确认
-#      3=被更靠前的 DENY/REJECT 遮蔽。VPSCMD_RULE_KIND=allow|limit
+# UFW 规则首匹配解析（active/inactive 与 exec 侧共用同一口径）：
+# 输入 stdin 为 ufw status verbose/numbered 或 ufw show added 输出。
+# $1=端口 $2=tcp|udp $3=active|inactive [$4=v6only]
+# 返回 0=首条相关入站全来源规则为 ALLOW/LIMIT；3=首条为 DENY/REJECT
+# （含裸端口、裸 (v6)、OpenSSH/ssh 应用名）；1=无相关规则。
+# 来源限定规则不算全放行，也不遮蔽全来源流量，跳过继续看。
+# 裸端口规则同时覆盖 tcp+udp；(v6) 行只覆盖 IPv6，v4 查询时不算、
+# v6only 查询时只认 (v6) 行或无族标记的裸规则（show added 无族标记）。
+vpscmd_ufw_parse_rules() {
+  awk -v port="$1" -v proto="$2" -v mode="$3" -v v6only="${4:-}" '
+    function act_of(   i){ for(i=1;i<=NF;i++) if($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT") return $i; return "" }
+    function verdict(a){ done=1; if(a=="ALLOW"||a=="LIMIT"){print tolower(a); exit 0} if(a=="DENY"||a=="REJECT") exit 3 }
+    {
+      line=$0
+      if (mode=="inactive") {
+        # ufw allow 22/tcp | ufw limit 22 | ufw deny OpenSSH | ufw allow ssh
+        if ($1!="ufw") next
+        a=$2; tgt=$3
+        if (a!="allow"&&a!="limit"&&a!="deny"&&a!="reject") next
+        # 来源限定（from ...）不算全来源
+        if (line ~ / from /) next
+        if (tgt==port || tgt==port"/"proto) verdict(toupper(a))
+        if ((tgt=="OpenSSH"||tgt=="ssh") && port==22 && proto=="tcp") verdict(toupper(a))
+        next
+      }
+      # active: [ 1] 22/tcp ALLOW IN Anywhere / 22 (v6) DENY IN Anywhere (v6)
+      #         22/tcp (OpenSSH) LIMIT IN Anywhere / OpenSSH ALLOW IN Anywhere
+      sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/,"",line); $0=line
+      a=act_of(); if (a=="") next
+      # 只看入站：动作后 IN（旧格式无 IN 也认）；OUT 不算
+      for(i=1;i<=NF;i++) if($i==a){ if($(i+1)=="OUT") next; break }
+      if (line !~ / Anywhere( \(v6\))?[[:space:]]*$/) next
+      isv6 = (line ~ /\(v6\)/)
+      if (v6only=="v6only" && !isv6) next
+      tgt=$1
+      if (tgt==port || tgt==port"/"proto) verdict(a)
+      if ((tgt=="OpenSSH"||tgt=="ssh") && port==22 && proto=="tcp") verdict(a)
+    }
+    END{ if(!done) exit 1 }
+  '
+}
+# 规则判定：$1=端口 $2=tcp|udp [$3=v6only]。按 UFW 首匹配顺序解析。
+# 返回 0=已放行 1=无放行规则 2=无法确认 3=被更靠前 DENY/REJECT 遮蔽。
+# VPSCMD_RULE_KIND=allow|limit
 vpscmd_ufw_rule_exists() {
-  local port="$1" proto="$2" state out line act
+  local port="$1" proto="$2" state out kind rc
   VPSCMD_RULE_KIND=""
   state=$(vpscmd_ufw_state)
   if [ "$state" = "active" ]; then
     out=$(LC_ALL=C ufw status verbose 2>/dev/null) || return 2
     [ -n "$out" ] || return 2
-    while IFS= read -r line; do
-      # 形如 22/tcp ALLOW IN Anywhere / 22/tcp (v6) LIMIT IN Anywhere (v6)
-      #      22/tcp (OpenSSH) ALLOW IN Anywhere；来源限定不算全放行
-      case "$line" in
-        "${port}/${proto} "*|"${port}/${proto} ("*)
-          act=$(printf '%s' "$line" | awk '{for(i=1;i<=NF;i++) if($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT"){print $i; exit}}')
-          case "$line" in *" Anywhere"*) ;; *) continue ;; esac
-          case "$act" in
-            ALLOW) VPSCMD_RULE_KIND=allow; return 0 ;;
-            LIMIT) VPSCMD_RULE_KIND=limit; return 0 ;;
-            DENY|REJECT) return 3 ;;
-          esac
-          ;;
-      esac
-    done <<EOF
-$out
-EOF
-    return 1
+    kind=$(printf '%s\n' "$out" | vpscmd_ufw_parse_rules "$port" "$proto" active "${3:-}"); rc=$?
   elif [ "$state" = "inactive" ]; then
     out=$(LC_ALL=C ufw show added 2>/dev/null) || return 2
     [ -n "$out" ] || return 2
-    while IFS= read -r line; do
-      # ufw allow 22/tcp / ufw limit 22 / ufw deny 22/tcp / ufw allow OpenSSH
-      case "$line" in
-        "ufw allow ${port}/${proto}"|"ufw allow ${port}/${proto} "*)
-          VPSCMD_RULE_KIND=allow; return 0 ;;
-        "ufw limit ${port}/${proto}"|"ufw limit ${port}/${proto} "*)
-          VPSCMD_RULE_KIND=limit; return 0 ;;
-        "ufw allow ${port}"|"ufw allow ${port} "*)
-          VPSCMD_RULE_KIND=allow; return 0 ;;
-        "ufw limit ${port}"|"ufw limit ${port} "*)
-          VPSCMD_RULE_KIND=limit; return 0 ;;
-        "ufw deny ${port}/${proto}"*|"ufw reject ${port}/${proto}"*|\
-        "ufw deny ${port}"|"ufw deny ${port} "*|"ufw reject ${port}"|"ufw reject ${port} "*)
-          return 3 ;;
-        "ufw allow OpenSSH"*|"ufw limit OpenSSH"*|"ufw allow ssh"*|"ufw limit ssh"*)
-          if [ "$port" -eq 22 ] && [ "$proto" = "tcp" ]; then
-            VPSCMD_RULE_KIND=allow; return 0
-          fi ;;
-      esac
-    done <<EOF
-$out
-EOF
-    return 1
+    kind=$(printf '%s\n' "$out" | vpscmd_ufw_parse_rules "$port" "$proto" inactive "${3:-}"); rc=$?
+  else
+    return 2
   fi
-  return 2
+  case "$rc" in
+    0) VPSCMD_RULE_KIND="$kind"; return 0 ;;
+    3) return 3 ;;
+    *) return 1 ;;
+  esac
 }
 
 # UFW 默认入站策略：启用时读 status verbose，未启用读 /etc/default/ufw。
@@ -835,6 +847,17 @@ vpscmd_fw_ufw_enable() {
     vpscmd_result skipped "SSH 放行规则不完整，缺少：${missing}。先到「开放 TCP 端口」把 SSH 端口放行，再启用；现在启用可能把自己关在门外。"
     return 0
   fi
+  # IPV6=no + 有全局 IPv6：自动改开（备份后改），改失败拦截不启用
+  if [ "$ipv6_cfg" = "no" ] && ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
+    local _bak; _bak="${ufw_default_file}.bak-vpsdazi-$(date +%Y%m%d%H%M%S)"
+    if cp -p "$ufw_default_file" "$_bak" 2>/dev/null && sed -i 's/^IPV6=no/IPV6=yes/' "$ufw_default_file" 2>/dev/null && grep -Eq '^IPV6=yes' "$ufw_default_file"; then
+      ipv6_cfg="yes"
+      echo "已把 UFW 的 IPV6 开关改开（旧文件备份 $_bak），启用后核对双栈规则。"
+    else
+      vpscmd_result skipped "IPV6 开关改开失败，拦截不启用 UFW（防 IPv6 入站裸奔）。手动改 /etc/default/ufw 的 IPV6=yes 后再启用。"
+      return 0
+    fi
+  fi
   echo "SSH 放行已确认：端口 $VPSCMD_SSH_PORTS 的 TCP 规则存在（IPv6 开关：$ipv6_cfg）。"
   # 4) Docker 绕过评估
   local docker_state
@@ -873,11 +896,9 @@ vpscmd_fw_ufw_enable() {
   if [ "$state" = "active" ]; then
     local v6_missing=""
     if [ "$ipv6_cfg" = "yes" ]; then
-      local verbose; verbose=$(LC_ALL=C ufw status verbose 2>/dev/null)
       for p in "${ports[@]}"; do
-        if ! printf '%s\n' "$verbose" | grep -Eq "^${p}/tcp \(v6\)[[:space:]]+(ALLOW|LIMIT)[[:space:]]+IN"; then
-          v6_missing="$v6_missing ${p}/tcp(v6)"
-        fi
+        # 裸端口 (v6) 行同样算 IPv6 放行；首匹配 DENY 遮蔽不算
+        vpscmd_ufw_rule_exists "$p" tcp v6only || v6_missing="$v6_missing ${p}/tcp(v6)"
       done
     fi
     if [ -n "$v6_missing" ]; then
@@ -1144,6 +1165,19 @@ vpscmd_net_dns() {
   fi
 }
 
+# HTTP 状态码分类文案（curl/wget 一致）：能连上对方并拿到状态码，
+# 就不是「访问失败」；2xx/3xx 可访问，4xx 对方拒绝/不存在，5xx 对方故障。
+vpscmd_http_classify() { # $1=状态码 $2=耗时说明(可空)
+  case "$1" in
+    2??) echo "网站可以访问：HTTP $1（成功）${2:+，$2}" ;;
+    3??) echo "网站可以访问：HTTP $1（重定向，浏览器会跳到新地址）${2:+，$2}" ;;
+    401|403) ui_notice "能连上对方服务器，但对方拒绝访问：HTTP $1（需要登录或无权限）。网络是通的，是对方不让看。" ;;
+    404) ui_notice "能连上对方服务器，但页面不存在：HTTP 404。网络是通的，检查网址路径有没有写错。" ;;
+    4??) ui_notice "能连上对方服务器，但请求被拒：HTTP $1。网络是通的，看对方提示处理。" ;;
+    5??) ui_notice "能连上对方服务器，但对方出故障：HTTP $1。不是你的网络问题，稍后再试。" ;;
+    *) ui_notice "拿到 HTTP 状态码 $1，无法归类，请结合浏览器实际打开结果判断。" ;;
+  esac
+}
 vpscmd_net_website() {
   local url
   vpscmd_read "网站地址（http:// 或 https:// 开头）： " url || return 0
@@ -1152,21 +1186,19 @@ vpscmd_net_website() {
     return 0
   fi
   if vpscmd_have curl; then
-    local result rc
-    result=$(curl -sS -o /dev/null -m 10 -w 'HTTP 状态码 %{http_code}，总耗时 %{time_total} 秒' -- "$url" 2>&1)
+    local result rc code
+    result=$(curl -sS -o /dev/null -m 10 -w '%{http_code} %{time_total}' -- "$url" 2>&1)
     rc=$?
-    if [ "$rc" -eq 0 ]; then
-      echo "网站可以访问：$result"
-    else
-      ui_notice "访问失败（curl 退出码 $rc）：$result"
-      ui_notice "可能是域名解析、连接、TLS 证书或对方服务器问题；Ping 通不等于网站能打开，反之亦然。"
-    fi
+    code=$(printf '%s' "$result" | awk '{print $1}')
+    case "$code" in [0-9][0-9][0-9]) [ "$code" != "000" ] && { vpscmd_http_classify "$code" "总耗时 $(printf '%s' "$result" | awk '{print $2}') 秒"; return 0; } ;; esac
+    ui_notice "访问失败（curl 退出码 $rc）：$result"
+    ui_notice "没拿到 HTTP 状态码：可能是域名解析、连接、TLS 证书或对方服务器问题；Ping 通不等于网站能打开，反之亦然。"
   elif vpscmd_have wget; then
-    if timeout 15 wget -q --spider --timeout=10 --tries=1 -- "$url"; then
-      echo "网站可以访问（wget 探测成功）。"
-    else
-      ui_notice "访问失败或超时，无法确认是网络还是对方服务器问题。"
-    fi
+    local wout wrc wcode
+    wout=$(timeout 15 wget -S --spider --timeout=10 --tries=1 -- "$url" 2>&1); wrc=$?
+    wcode=$(printf '%s\n' "$wout" | sed -n 's/.*HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n1)
+    case "$wcode" in [0-9][0-9][0-9]) vpscmd_http_classify "$wcode" ""; return 0 ;; esac
+    ui_notice "访问失败或超时（wget 退出码 $wrc），没拿到 HTTP 状态码，无法确认是网络还是对方服务器问题。"
   else
     ui_notice "缺少 curl/wget，无法测试网站。本功能不会自动安装。"
   fi
@@ -1326,7 +1358,7 @@ vpscmd_apt_guard() { # 修改类 APT 操作前置：工具存在+锁空闲
 vpscmd_pkg_installed() { # $1=包名；0=已装 1=未装 2=无法确认
   local out err
   err=$(mktemp) || return 2
-  out=$(dpkg-query -W -f='${Status}' -- "$1" 2>"$err")
+  out=$(LC_ALL=C dpkg-query -W -f='${Status}' -- "$1" 2>"$err")
   local rc=$?
   if [ "$rc" -ne 0 ]; then
     if grep -q 'no packages found' "$err"; then rm -f "$err"; return 1; fi
@@ -1343,7 +1375,8 @@ vpscmd_pkg_installed() { # $1=包名；0=已装 1=未装 2=无法确认
 # APT 模拟：输出到 stdout，退出码透传；失败时首行错误进 stderr 展示
 vpscmd_apt_simulate() { # <apt-get 参数...>
   local out rc=0
-  out=$(apt-get -s "$@" 2>&1) || rc=$?
+  out=$(LC_ALL=C apt-get -s "$@" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] && { printf '%s\n' "$out"; return "$rc"; }
   printf '%s\n' "$out"
   return "$rc"
 }
@@ -1374,7 +1407,7 @@ vpscmd_pkg_update_list() {
     vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有更新列表，等占用结束再试。"
     return 0
   fi
-  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update </dev/null || rc=$?
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update </dev/null || rc=$?
   local lists_mtime=""
   lists_mtime=$(stat -c '%y' "$(vpscmd_sys_path /var/lib/apt/lists)" 2>/dev/null | cut -d. -f1)
   state_mutation_unlock
@@ -1437,7 +1470,7 @@ vpscmd_pkg_upgrade() {
     vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有升级，等占用结束再试。"
     return 0
   fi
-  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get upgrade -y </dev/null || rc=$?
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get upgrade -y </dev/null || rc=$?
   local remain sim2 sim2_rc=0
   sim2=$(vpscmd_apt_simulate upgrade) || sim2_rc=$?
   remain=$(printf '%s\n' "$sim2" | grep -c '^Inst ' || true)
@@ -1508,7 +1541,7 @@ vpscmd_pkg_install() {
     vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有安装。"
     return 0
   fi
-  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -- "$pkg" </dev/null || rc=$?
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y -- "$pkg" </dev/null || rc=$?
   vpscmd_pkg_installed "$pkg"; installed=$?
   state_mutation_unlock
   if [ "$installed" -eq 0 ] && [ "$rc" -eq 0 ]; then
@@ -1531,7 +1564,7 @@ vpscmd_critical_package() { # $1=包名；0=关键
       return 0 ;;
   esac
   local meta
-  meta=$(dpkg-query -W -f='${Essential} ${Priority}' -- "$1" 2>/dev/null) || return 1
+  meta=$(LC_ALL=C dpkg-query -W -f='${Essential} ${Priority}' -- "$1" 2>/dev/null) || return 1
   case "$meta" in
     "yes "*|*" required") return 0 ;;
   esac
@@ -1539,7 +1572,18 @@ vpscmd_critical_package() { # $1=包名；0=关键
 }
 
 vpscmd_pkg_remove_refuse() { # $1=包名 $2=连带名单(可空)
-  vpscmd_warn_red "$1 是系统关键包，卸载会让机器失去远程登录、包管理或基础功能，甚至无法开机，本功能拒绝卸载。"
+  # 文案分档如实：防火墙/防护/定时/时区类卸掉不会无法开机，不吓唬人
+  case "$1" in
+    ufw) vpscmd_warn_red "ufw 是防火墙，卸载后本机入站不再受它拦截（规则文件可能保留），本功能拒绝卸载，防新手误卸失去防护。" ;;
+    fail2ban) vpscmd_warn_red "fail2ban 是 SSH 防爆破防护，卸载后反复试密码不再被自动封禁，本功能拒绝卸载。" ;;
+    cron) vpscmd_warn_red "cron 是定时任务服务，卸载后所有定时任务（续期、备份等）不再运行，本功能拒绝卸载。" ;;
+    tzdata) vpscmd_warn_red "tzdata 是时区数据，卸载后时间显示和日志时间会错乱，本功能拒绝卸载。" ;;
+    *) vpscmd_warn_red "$1 是系统关键包，卸载会让机器失去远程登录、包管理或基础功能，甚至无法开机，本功能拒绝卸载。" ;;
+  esac
+  case "$1" in
+    ufw) echo "真要手动卸载：先 systemctl stop ufw 或 ufw disable 并确认云安全组能挡住不需要的端口，再 apt-get remove ufw，逐项核对连带清单。" ;;
+    fail2ban) echo "真要手动卸载：先确认 SSH 已关密码或有其他防护，再 apt-get remove fail2ban，逐项核对连带清单；只是想停用去「01 服务管理」停服务即可。" ;;
+  esac
   if [ -n "${2:-}" ]; then
     echo "模拟预览发现卸载还会连带带走关键包：$2"
   fi
@@ -1600,7 +1644,7 @@ vpscmd_pkg_remove() {
     vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有卸载。"
     return 0
   fi
-  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get remove -y -- "$pkg" </dev/null || rc=$?
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get remove -y -- "$pkg" </dev/null || rc=$?
   vpscmd_pkg_installed "$pkg"; installed=$?
   state_mutation_unlock
   if [ "$installed" -eq 1 ] && [ "$rc" -eq 0 ]; then
@@ -1688,13 +1732,13 @@ vpscmd_log_kernel() {
 vpscmd_log_oom() {
   ui_section "OOM 内存不足记录"
   if vpscmd_have journalctl; then
-    local raw rc=0 out
-    raw=$(journalctl -k --no-pager 2>&1) || rc=$?
+    local rc=0 out
+    # 流式过滤：大 journal 不整份进变量；PIPESTATUS 保 journalctl 失败判定
+    out=$(journalctl -k --no-pager 2>/dev/null | grep -iE 'out of memory|oom-kill|oom_reaper|killed process|memory cgroup out of memory|invoked oom-killer' | tail -n 20; exit "${PIPESTATUS[0]}") || rc=$?
     if [ "$rc" -ne 0 ]; then
       ui_notice "journalctl 查询失败（退出码 $rc），OOM 记录无法获取，不能当成没有发生过。"
       return 0
     fi
-    out=$(printf '%s\n' "$raw" | grep -iE 'out of memory|oom-kill|killed process' | tail -n 20)
     if [ -n "$out" ]; then
       printf '%s\n' "$out"
       ui_notice "上面是内核 OOM 记录：内存不够时系统杀掉了进程。看「服务器状态」的内存和 Swap。"
@@ -1704,13 +1748,12 @@ vpscmd_log_oom() {
     return 0
   fi
   if vpscmd_have dmesg; then
-    local raw rc=0 out
-    raw=$(dmesg 2>/dev/null) || rc=$?
+    local rc=0 out
+    out=$(dmesg 2>/dev/null | grep -iE 'out of memory|oom-kill|oom_reaper|killed process|memory cgroup out of memory|invoked oom-killer' | tail -n 20; exit "${PIPESTATUS[0]}") || rc=$?
     if [ "$rc" -ne 0 ]; then
       ui_notice "dmesg 查询失败（退出码 $rc，可能无权限），OOM 记录无法获取。"
       return 0
     fi
-    out=$(printf '%s\n' "$raw" | grep -iE 'out of memory|oom-kill|killed process' | tail -n 20)
     if [ -n "$out" ]; then printf '%s\n' "$out";
     else echo "dmesg 里没有查到 OOM 记录（缓冲区有限，旧记录可能已被冲掉）。"; fi
     return 0
@@ -1781,8 +1824,11 @@ vpscmd_ssh_login_history() { # <success|fail>
   ui_section "$title"
   local out=""
   if vpscmd_have journalctl; then
-    out=$(journalctl -u ssh.service -u sshd.service --no-pager 2>/dev/null \
-      | grep -E "$pattern" | tail -n 20)
+    out=$(journalctl -u ssh.service -u sshd.service --since '-30 days' -n 5000 --no-pager 2>/dev/null \
+      | grep -E "$pattern" | tail -n 20; exit "${PIPESTATUS[0]}"); local _jrc=$?
+    if [ "$_jrc" -ne 0 ] && [ -z "$out" ]; then
+      ui_notice "journalctl 查询失败（退出码 $_jrc），登录记录无法获取，不能当成没有记录。"
+    fi
     if [ -n "$out" ]; then
       echo "数据来源：journald（ssh/sshd 服务日志，范围为日志保留期内）。"
       printf '%s\n' "$out"
@@ -1797,7 +1843,7 @@ vpscmd_ssh_login_history() { # <success|fail>
       ui_notice "auth.log 存在但无权读取，登录记录无法获取，不能当成没有记录。"
       return 0
     fi
-    out=$(grep -E "$pattern" "$authlog" 2>/dev/null | tail -n 20)
+    out=$(tail -n 20000 "$authlog" 2>/dev/null | grep -E "$pattern" | tail -n 20)
     echo "数据来源：/var/log/auth.log（当前文件，轮转前的旧记录不在内）。"
     if [ -n "$out" ]; then printf '%s\n' "$out";
     else echo "没有查到相关记录（已查 auth.log）。"; fi

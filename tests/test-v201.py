@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='vpsdazi-v210-') as temp:
         check('Bash syntax '+str(path.relative_to(ROOT)),run('bash','-n',str(path)).returncode==0)
     rows=[l.split('\t') for l in (ROOT/'catalog/tools.tsv').read_text().splitlines() if l and not l.startswith('#')]
     check('43 catalogue rows / unique IDs / 22 fields',len(rows)==43 and len({r[0] for r in rows})==43 and all(len(r)==22 and all(r) for r in rows))
-    check('version 3.0.0',run('bash','bin/vpsdazi','--version').stdout.strip()=='vpsdazi 3.0.0')
+    check('version 3.0.1',run('bash','bin/vpsdazi','--version').stdout.strip()=='vpsdazi 3.0.1')
     for w in (40,60,80):
         for mode, cmd, data in [('home',[], '0\n'),('toolbox',['toolbox'],''),('plan',['check','--plan'],'')]:
             result=run('bash','bin/vpsdazi',*cmd,data=data,extra={**env,'COLUMNS':str(w)})
@@ -38,8 +38,8 @@ with tempfile.TemporaryDirectory(prefix='vpsdazi-v210-') as temp:
             over=[l for l in s.splitlines() if width(l)>w]
             check(f'{mode} {w} columns / no ANSI / exit 0',result.returncode==0 and not over and '\x1b' not in s)
             if over: print('  overflowing:', over)
-            if mode=='home': check(f'home {w} two entries',all(x in s for x in ['[1] VPS新开机一条龙优化','[2] 精选常用VPS脚本合集','[0] 退出']) and not re.search(r'\[(3|4|h)\]',s))
-            if mode=='toolbox': check(f'toolbox {w} stable slots',all(f'[{i}]' in s for i in range(1,19)))
+            if mode=='home': check(f'home {w} three entries',all(x in s for x in ['[1] VPS新开机一条龙优化','[2] 精选常用VPS脚本合集','[3] 精选VPS常用命令合集','[0] 退出']))
+            if mode=='toolbox': check(f'toolbox {w} stable slots',all(f'[{i}]' in s for i in list(range(1,19))+[19]))
     result=run('bash','bin/vpsdazi',data='2\n01\n0\n0\n',extra=env)
     check('numeric input 01 accepted / non-tty refusal and return',result.returncode==0 and '不是交互终端' in result.stdout and '[10] acme.sh' in result.stdout)
     result=run('bash','bin/vpsdazi','check',extra=env)
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='vpsdazi-v210-') as temp:
     check('local install',result.returncode==0)
     print(result.stdout,end='')
     binary=t/'prefix/bin/vpsdazi'
-    check('installed version',binary.exists() and run('bash',str(binary),'--version').stdout.strip()=='vpsdazi 3.0.0')
+    check('installed version',binary.exists() and run('bash',str(binary),'--version').stdout.strip()=='vpsdazi 3.0.1')
     result=run('bash','install.sh','--local','--no-run',cwd=src,extra=instenv)
     check('idempotent same version',result.returncode==0 and '已是当前版本' in result.stdout)
     current=t/'prefix/lib/vpsdazi/current'

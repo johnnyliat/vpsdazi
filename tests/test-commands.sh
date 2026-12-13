@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2181
 # vpsdazi 3.0.0「精选VPS常用命令合集」(core/commands.sh) 专项行为测试。
 # 独立可跑：bash tests/test-commands.sh，退出码反映成败。
 #
@@ -388,7 +389,7 @@ case "$url" in
   *)
     rc=$(cat "$S/website_rc" 2>/dev/null || echo 0)
     if [ "$rc" -eq 0 ]; then
-      printf 'HTTP 状态码 200，总耗时 0.012 秒'
+      printf '200 0.012'
       exit 0
     fi
     echo "curl: (7) Failed to connect to host" >&2
@@ -1086,7 +1087,7 @@ assert_contains "DNS 非法域名拒绝" "$OUT" '域名不合法'
 reset_state
 run_case 'https://example.com/\n' vpscmd_net_website
 assert_contains "网站访问成功" "$OUT" '网站可以访问'
-assert_contains "网站状态码显示" "$OUT" 'HTTP 状态码 200'
+assert_contains "网站状态码显示" "$OUT" 'HTTP 200'
 put "$FAKE_STATE/website_rc" '7\n'
 run_case 'https://example.com/\n' vpscmd_net_website
 assert_contains "网站访问失败" "$OUT" '访问失败'
@@ -1592,6 +1593,20 @@ put "$FAKE_STATE/apt_remove_extra" 'systemd\n'
 run_case 'somepkg\n' vpscmd_pkg_remove
 assert_contains "连带关键包拒绝" "$OUT" '连带'
 assert_log_not_contains "连带关键包未remove" 'apt-get remove -y'
+
+
+# shellcheck disable=SC2015,SC2181
+# --- 3.0.1 回归：UFW 裸规则首匹配 / 网站状态码 / NEEDRESTART / 关键包分档 ---
+printf '22 DENY IN Anywhere\n22/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_rules 22 tcp active >/dev/null; [ $? -eq 3 ] && ok "裸DENY在前遮蔽同端口" || bad "裸DENY在前遮蔽同端口"
+printf '22 ALLOW IN Anywhere\n' | vpscmd_ufw_parse_rules 22 udp active >/dev/null; [ $? -eq 0 ] && ok "裸端口覆盖udp" || bad "裸端口覆盖udp"
+printf 'OpenSSH ALLOW IN Anywhere\n' | vpscmd_ufw_parse_rules 22 tcp active >/dev/null; [ $? -eq 0 ] && ok "OpenSSH应用名识别" || bad "OpenSSH应用名识别"
+printf '22 (v6) ALLOW IN Anywhere (v6)\n' | vpscmd_ufw_parse_rules 22 tcp active v6only >/dev/null; [ $? -eq 0 ] && ok "裸v6放行识别" || bad "裸v6放行识别"
+printf 'ufw deny 22\nufw allow 22/tcp\n' | vpscmd_ufw_parse_rules 22 tcp inactive >/dev/null; [ $? -eq 3 ] && ok "inactive裸deny遮蔽" || bad "inactive裸deny遮蔽"
+out=$(vpscmd_http_classify 404 ""); case "$out" in *"页面不存在"*) ok "网站404分类" ;; *) bad "网站404分类" ;; esac
+out=$(vpscmd_http_classify 503 ""); case "$out" in *"对方出故障"*) ok "网站5xx分类" ;; *) bad "网站5xx分类" ;; esac
+out=$(vpscmd_http_classify 200 ""); case "$out" in *"可以访问"*) ok "网站2xx分类" ;; *) bad "网站2xx分类" ;; esac
+if grep -q 'NEEDRESTART_MODE=a' core/commands.sh; then bad "commands NEEDRESTART=l"; else ok "commands NEEDRESTART=l"; fi
+out=$(vpscmd_pkg_remove_refuse ufw "" 2>&1); case "$out" in *"无法开机"*) bad "ufw拒绝文案不吓唬" ;; *"手动卸载"*) ok "ufw拒绝文案分档给手动法" ;; *) bad "ufw拒绝文案分档给手动法" ;; esac
 
 echo ""
 echo "test-commands 通过 $PASS，失败 $FAIL"

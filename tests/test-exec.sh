@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2181
 # exec.sh / state.sh 独立测试：全部在临时目录 + PATH 假命令下运行，
 # 绝不修改本机真实系统。用法：bash tests/test-exec.sh（退出码 0=全过）
 # D_* 变量由被测的 exec.sh 消费、函数重定义是测试桩，属 shellcheck 误报
@@ -116,6 +117,7 @@ make_fake systemctl <<'EOF'
 #!/bin/sh
 echo "systemctl $*" >> "$FAKE_LOG"
 case "$1" in
+  is-enabled) echo enabled; exit 0 ;;
   is-active)
     case "$2" in
       *.timer)
@@ -406,7 +408,7 @@ set_d_defaults() {
   D_BBR_AVAILABLE=yes; D_QDISC=pfifo_fast; D_TIMEZONE=Etc/UTC
   D_TIMESYNC=yes; D_TIMESYNC_SERVICE=systemd-timesyncd
   D_FAILED_SERVICES=0; D_REBOOT_REQUIRED=no; D_HAS_3XUI=no
-  D_HAS_DOCKER=no; D_HAS_NGINX=no; D_LISTENERS=22; D_PROTECT_MODE=no
+  D_HAS_DOCKER=no; D_HAS_NGINX=no; D_LISTENERS=22; D_LISTENERS_TCP=22; D_MEM_EFFECTIVE_MB=8192; D_PROTECT_MODE=no
   D_JOURNAL_MB=100; D_JOURNAL_LIMIT="unset"; D_LOAD="0.1 0.1 0.1"
   D_PKG_MISSING=none; D_FAIL2BAN=absent; D_DOCKER_PUBLISHED=none
   D_UNKNOWN_LISTENERS=none; D_FW_RULES=0; D_FW_DEFAULT_IN=deny
@@ -419,7 +421,8 @@ set_d_defaults() {
 
 reset_case() {
   rm -rf "$VPSDAZI_SYSROOT" "$VPSDAZI_STATE_DIR" "$FAKE_STATE"
-  mkdir -p "$VPSDAZI_SYSROOT/proc" "$FAKE_STATE"
+  mkdir -p "$VPSDAZI_SYSROOT/proc" "$FAKE_STATE" "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
+  printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config"
   printf 'Filename\tType\tSize\tUsed\tPriority\n' > "$VPSDAZI_SYSROOT/proc/swaps"
   echo 0 > "$FAKE_STATE/ufw-active"
   echo 0 > "$FAKE_STATE/uid"
@@ -759,6 +762,7 @@ assert_eq "2" "$rc" "Swap 容器跳过"
 reset_case
 D_MEM_MB=8192; D_OOM_COUNT=0
 mkdir -p "$VPSDAZI_SYSROOT/etc"; printf '/dev/sda1 / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
+touch "$FAKE_STATE/peer-extra"
 out=$(step_swap 2>&1); rc=$?
 assert_eq "0" "$rc" "Swap 默认建1G"
 assert_eq "1073741824" "$(stat -c %s "$VPSDAZI_SYSROOT/swapfile")" "Swap 默认大小1G"
@@ -769,6 +773,7 @@ assert_eq "0" "$rc" "Swap 已有合理大小跳过已符合"
 reset_case
 D_MEM_MB=1024
 mkdir -p "$VPSDAZI_SYSROOT/etc"; printf '/dev/sda1 / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
+touch "$FAKE_STATE/peer-extra"
 out=$(step_swap 2048 2>&1); rc=$?
 assert_eq "0" "$rc" "Swap 自选大小成功"
 assert_eq "2147483648" "$(stat -c %s "$VPSDAZI_SYSROOT/swapfile")" "Swap 自选2048MB"
@@ -781,6 +786,7 @@ reset_case
 D_MEM_MB=1024
 touch "$FAKE_STATE/fail-swapon"
 mkdir -p "$VPSDAZI_SYSROOT/etc"; printf '/dev/sda1 / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
+touch "$FAKE_STATE/peer-extra"
 out=$(step_swap 2>&1); rc=$?
 assert_eq "1" "$rc" "swapfile 启用失败该步失败"
 assert_absent "$VPSDAZI_SYSROOT/swapfile" "swapfile 失败回滚删文件"
@@ -830,7 +836,7 @@ seed_pubkey
 out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
 assert_eq "0" "$rc" "关密码成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "PasswordAuthentication no" "关密码配置已写入"
-assert_file_contains "$FAKE_LOG" "systemd-run --on-active=10min" "关密码挂 10 分钟自动恢复"
+assert_file_contains "$FAKE_LOG" "systemd-run --collect --on-active=10min" "关密码挂 10 分钟自动恢复"
 assert_contains "$out" "vpsdazi doctor" "关密码提示用真实入口查看恢复状态"
 assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "ssh-password-off" "关密码有 history 记录"
 reset_case
@@ -869,7 +875,7 @@ assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "SSH
 reset_case
 out=$(printf '80\ny\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "2" "$rc" "改端口低端口拒绝"
-D_LISTENERS="22,2222"
+D_LISTENERS="22,2222"; D_LISTENERS_TCP="22,2222"
 out=$(printf '2222\ny\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "2" "$rc" "改端口新端口被占用拒绝"
 reset_case
@@ -934,7 +940,7 @@ if [ -n "$allow_line" ] && [ -n "$enable_line" ] && [ "$allow_line" -lt "$enable
 else
   not_ok "UFW 先放行 SSH 再启用"
 fi
-assert_file_contains "$FAKE_LOG" "systemd-run --on-active=10min" "UFW timer 安全网"
+assert_file_contains "$FAKE_LOG" "systemd-run --collect --on-active=10min" "UFW timer 安全网"
 reset_case
 touch "$FAKE_STATE/fail-ufw-enable"
 out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
@@ -954,7 +960,7 @@ reset_case
 rm -f "$FAKEBIN/ufw"
 out=$(printf 'y\n1\n' | step_ufw 2>&1); rc=$?
 assert_eq "0" "$rc" "UFW 未装时先安装再启用"
-assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 install -y ufw" "UFW 缺失时 apt 安装"
+assert_file_contains "$FAKE_LOG" "install --no-remove -y ufw" "UFW 缺失时 apt 安装"
 reset_case
 out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "2" "$rc" "UFW 危险确认回车取消"
@@ -1013,6 +1019,7 @@ FAKECURL
 chmod +x "$IDBIN/curl"
 ln -sf /bin/bash "$IDBIN/bash"
 mkdir -p "$VPSDAZI_SYSROOT/etc"; printf '/dev/sda1 / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
+touch "$FAKE_STATE/peer-extra"
 out=$(
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
@@ -1036,7 +1043,7 @@ assert_eq "1" "$(printf '%s\n' "$out" | grep -c '\[5/7\]')" "第5步标题只出
 assert_contains "$out" "性能现状：当前 Swap" "结果单回显真实性能状态"
 assert_contains "$out" "现状：" "逐项提示-现状"
 assert_contains "$out" "操作：" "逐项提示-操作"
-if grep -q "VPSDAZI_SKIP_DANGER_CONFIRM=1 tool_run tcpfit" core/exec.sh; then ok "tcpfit 一条龙内跳过二次确认"; else bad "tcpfit 一条龙内跳过二次确认"; fi
+if grep -q "_VPSDAZI_INTERNAL_SKIP_DANGER=1 tool_run tcpfit" core/exec.sh; then ok "tcpfit 一条龙内跳过二次确认"; else bad "tcpfit 一条龙内跳过二次确认"; fi
 assert_contains "$out" "回车=推荐" "逐项三行-回车推荐"
 assert_eq "7" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "执行步一行结果共7行"
 assert_contains "$out" "TOOL_RUN_CALLED tcpfit" "模块5 回车经锁定入口运行 tcpfit"
@@ -1812,6 +1819,35 @@ assert_eq "2" "$rc" "unattended已有配置跳过不覆盖"
 out=$(printf '' | { IFS= read -r _a || _a=""; case "$_a" in y|Y) echo RUN;; *) echo SKIP;; esac; })
 assert_eq "SKIP" "$out" "EOF可选步安全跳过"
 
+
+
+# shellcheck disable=SC2015,SC2181
+# --- 3.0.1 回归 ---
+if grep -q 'ChallengeResponseAuthentication no' core/exec.sh && grep -q 'KbdInteractiveAuthentication no' core/exec.sh; then ok "drop-in双名都写"; else bad "drop-in双名都写"; fi
+if grep -q 'nft insert rule' core/exec.sh && grep -q '_exec_nft_rule_before_drop' core/exec.sh; then ok "nft insert+位置验证"; else bad "nft insert+位置验证"; fi
+if grep -q 'ControlMaster=no' core/exec.sh; then ok "ControlMaster提醒"; else bad "ControlMaster提醒"; fi
+if grep -q 'NEEDRESTART_MODE=l _exec_apt_run "apt-install-ufw"' core/exec.sh && grep -q 'NEEDRESTART_MODE=l _exec_apt_run "apt-install-fail2ban"' core/exec.sh; then ok "step_ufw/fail2ban NEEDRESTART=l"; else bad "step_ufw/fail2ban NEEDRESTART=l"; fi
+if grep -q 'f2b_dropped' core/exec.sh; then ok "ignoreip丢弃出声"; else bad "ignoreip丢弃出声"; fi
+
+
+# shellcheck disable=SC2015,SC2181
+# --- 第二/四批 ---
+if grep -q 'permitrootlogin no' core/exec.sh; then ok "PermitRootLogin no拦截"; else bad "PermitRootLogin no拦截"; fi
+if grep -q 'IPV6=yes' core/exec.sh && grep -q 'IPV6 开关改开失败' core/exec.sh; then ok "UFW IPV6自动改开拦截"; else bad "UFW IPV6自动改开拦截"; fi
+n=$(grep -c 'sk-ecdsa-sha2-nistp256@openssh' core/exec.sh); assert_eq "1" "$n" "FIDO2字面量全仓一处"
+akf="$WORK/ak-test"; printf '# ssh-ed25519 AAAA comment\ncommand="echo hi" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl restricted\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ok # command= in comment\n' > "$akf"
+if _exec_ak_file_has_key "$akf"; then ok "公钥注释command不误杀受限钥不算"; else bad "公钥注释command不误杀受限钥不算"; fi
+printf 'command="x" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl r\n' > "$akf"
+if _exec_ak_file_has_key "$akf"; then bad "仅受限钥不算有钥"; else ok "仅受限钥不算有钥"; fi
+if grep -q '_exec_ssh_port_early_cleanup' core/exec.sh && grep -q '状态文件保留（不强删）' core/exec.sh; then ok "早期失败清理保留状态"; else bad "早期失败清理保留状态"; fi
+if grep -q 'verified.*rm -f.*_exec_ssh_state_file\|_v.*= verified.*rm -f' core/exec.sh; then ok "verified才删状态"; else bad "verified才删状态"; fi
+if grep -q '_EXEC_SAFETY_BOOT_VERIFIED' core/exec.sh; then ok "boot逐项核验并入宣称"; else bad "boot逐项核验并入宣称"; fi
+if grep -q 'cake|fq_codel' core/exec.sh; then ok "BBR cake/fq_codel接受"; else bad "BBR cake/fq_codel接受"; fi
+if grep -q 'dd 重建并启用' core/exec.sh; then ok "swap dd重建重试"; else bad "swap dd重建重试"; fi
+# 悬空链接备份记录目标
+ln -s /nonexistent-target-xyz "$WORK/dangling-link" 2>/dev/null || true
+out=$(backup_file "$WORK/dangling-link" testmod)
+if [ -L "$out" ] && grep -q 'nonexistent-target-xyz' "$VPSDAZI_STATE_DIR/backups/manifest.tsv"; then ok "悬空链接记录目标"; else bad "悬空链接记录目标"; fi
 
 # ---------- 汇总 ----------
 echo ""

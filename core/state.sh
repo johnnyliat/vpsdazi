@@ -38,6 +38,37 @@ _STATE_LOCK_MODE=""
 _STATE_LOCK_FD=""
 _STATE_LOCK_DIR=""
 
+# mkdir 锁 pid 复用防护：pid 文件写 "pid starttime"（/proc/<pid>/stat
+# 第 22 字段），陈旧判断核对 starttime 一致才算同一进程；pid 被复用
+# （starttime 不同）按陈旧清理，不永久锁死也不误删活锁。
+_state_proc_start() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
+_state_mkdir_write_pid() {
+  printf '%s %s\n' "$$" "$(_state_proc_start $$)" > "$1/pid" 2>/dev/null || true
+}
+_state_mkdir_stale_clear() { # lockdir
+  [ -f "$1/pid" ] || return 0
+  local _pid _start _now
+  read -r _pid _start < "$1/pid" 2>/dev/null || return 0
+  case "$_pid" in ''|*[!0-9]*) rm -rf "$1"; return 0 ;; esac
+  if ! kill -0 "$_pid" 2>/dev/null; then rm -rf "$1"; return 0; fi
+  _now=$(_state_proc_start "$_pid")
+  if [ -n "$_start" ] && [ -n "$_now" ] && [ "$_start" != "$_now" ]; then rm -rf "$1"; fi
+  return 0
+}
+
+# EXIT trap 共用安装：state 锁与 mutation 锁同一套，不互相覆盖；
+# 保存调用方原 trap 并链式执行，但只在安装它的那个 shell 退出时
+# 执行原 trap（子 shell 继承 trap 时不得提前触发调用方清理）。
+_state_install_exit_trap() {
+  # 子 shell 不装 EXIT trap（会提前触发调用方清理）；锁靠显式 unlock
+  [ "${BASHPID:-$$}" = "$$" ] || return 0
+  if [ -z "${_STATE_TRAP_INSTALLED:-}" ]; then
+    _STATE_PREV_EXIT_TRAP=$(trap -p EXIT 2>/dev/null | sed "s/^trap -- '//;s/' EXIT$//")
+    _STATE_TRAP_OWNER="${BASHPID:-$$}"
+    _STATE_TRAP_INSTALLED=yes
+    trap '_state_unlock; state_mutation_unlock; if [ "${BASHPID:-$$}" = "${_STATE_TRAP_OWNER:-}" ] && [ -n "${_STATE_PREV_EXIT_TRAP:-}" ]; then eval "$_STATE_PREV_EXIT_TRAP"; fi' EXIT
+  fi
+}
 _state_lock() {
   local dir waited=0 _fd
   # 重入保护：已持有直接返回，不覆盖原 FD（嵌套 flock 会与自己冲突）
@@ -55,11 +86,7 @@ _state_lock() {
     return 0
   fi
   _STATE_LOCK_DIR="$dir/.lock.d"
-  # 陈旧锁清理：锁目录里 PID 已死则清掉重抢
-  if [ -f "$_STATE_LOCK_DIR/pid" ]; then
-    local _oldpid; _oldpid=$(cat "$_STATE_LOCK_DIR/pid" 2>/dev/null)
-    case "$_oldpid" in ''|*[!0-9]*) ;; *) kill -0 "$_oldpid" 2>/dev/null || rm -rf "$_STATE_LOCK_DIR" ;; esac
-  fi
+  _state_mkdir_stale_clear "$_STATE_LOCK_DIR"
   while ! mkdir "$_STATE_LOCK_DIR" 2>/dev/null; do
     waited=$((waited + 1))
     if [ "$waited" -ge 150 ]; then
@@ -69,9 +96,9 @@ _state_lock() {
     fi
     sleep 0.1
   done
-  echo $$ > "$_STATE_LOCK_DIR/pid" 2>/dev/null || true
+  _state_mkdir_write_pid "$_STATE_LOCK_DIR"
   _STATE_LOCK_MODE="mkdir"
-  trap '_state_unlock; state_mutation_unlock' EXIT
+  _state_install_exit_trap
   return 0
 }
 
@@ -114,17 +141,14 @@ state_mutation_lock() {
     return 0
   fi
   _MUTATION_LOCK_DIR="$dir/.mutation.lock.d"
-  # 陈旧锁清理：pid 已死才清（强杀/断电残留不永久锁死）
-  if [ -f "$_MUTATION_LOCK_DIR/pid" ]; then
-    local _oldpid; _oldpid=$(cat "$_MUTATION_LOCK_DIR/pid" 2>/dev/null)
-    case "$_oldpid" in ''|*[!0-9]*) ;; *) kill -0 "$_oldpid" 2>/dev/null || rm -rf "$_MUTATION_LOCK_DIR" ;; esac
-  fi
+  _state_mkdir_stale_clear "$_MUTATION_LOCK_DIR"
   if ! mkdir "$_MUTATION_LOCK_DIR" 2>/dev/null; then
     _MUTATION_LOCK_DIR=""
     echo "拒绝并发修改：另一个 vpsdazi 正在改这台机器，等它结束再跑。" >&2
     return 1
   fi
-  echo $$ > "$_MUTATION_LOCK_DIR/pid" 2>/dev/null || true
+  _state_mkdir_write_pid "$_MUTATION_LOCK_DIR"
+  _state_install_exit_trap
   return 0
 }
 state_mutation_unlock() {
@@ -265,10 +289,22 @@ backup_file() {
   fi
   chmod 700 "$dir/backups" "$bdir" 2>/dev/null
   sha=$(_state_sha256 "$path")
+  # 哈希去重：同一路径同一内容已有备份则复用，不重复占盘
+  if [ "$sha" != "none" ] && [ -f "$dir/backups/manifest.tsv" ]; then
+    local _exist
+    _exist=$(awk -F'\t' -v p="$path" -v h="$sha" '$1==p && $3==h {d=$2} END{print d}' "$dir/backups/manifest.tsv")
+    if [ -n "$_exist" ] && [ -f "$_exist" ] && [ "$(_state_sha256 "$_exist")" = "$sha" ]; then
+      _state_unlock; echo "$_exist"; return 0
+    fi
+  fi
   # 软链接：解引用备份真实内容并在 manifest 记录链接目标
   local link_target=""
   [ -L "$path" ] && link_target=$(readlink "$path" 2>/dev/null || echo unknown)
-  if ! cp -aL "$path" "$dest" 2>/dev/null; then
+  if [ -L "$path" ] && [ ! -e "$path" ]; then
+    # 悬空软链接：记录链接目标本身，备份为同目标软链接，不假装有内容
+    ln -s "$link_target" "$dest" 2>/dev/null || { _state_unlock; return 1; }
+    sha="none"
+  elif ! cp -aL "$path" "$dest" 2>/dev/null; then
     _state_unlock
     return 1
   fi
@@ -280,7 +316,7 @@ backup_file() {
     return 1
   fi
   # 登记后复核：备份文件校验和与原文件一致才算备份完成
-  if [ "$(_state_sha256 "$dest")" != "$sha" ]; then
+  if [ "$sha" != "none" ] && [ "$(_state_sha256 "$dest")" != "$sha" ]; then
     echo "备份校验失败：备份文件与原文件校验和不一致：$dest" >&2
     _state_unlock
     return 1
@@ -323,7 +359,7 @@ baseline_save() {
     _state_unlock; return 1
   fi
   chmod 600 "$dest.sha256" 2>/dev/null
-  if [ "$(_state_sha256 "$dest")" != "$sha" ]; then
+  if [ "$sha" != "none" ] && [ "$(_state_sha256 "$dest")" != "$sha" ]; then
     _state_unlock; return 1
   fi
   if ! cp "$dest" "$dir/.baseline-latest.$$" || ! mv "$dir/.baseline-latest.$$" "$dir/baseline.txt"; then

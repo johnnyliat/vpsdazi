@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2181
 # detect.sh 独立测试：假命令注入 PATH + SYSROOT 临时目录，不真改系统、不联网。
 # PATH 必须受控：只放假命令目录 + 核心工具白名单（软链接），绝不把宿主机的
 # /usr/bin:/bin 整个放进来——CI runner 装有 docker 时，command -v docker 会探到
@@ -572,6 +573,25 @@ assert_eq "旧 config_source=cloud-init 归一" "yes/unknown" "$D_CLOUD_INIT/$D_
 assert_eq "缺键证据不完整保护 unknown（不当空机器）" "unknown" "$D_PROTECT_MODE"
 assert_eq "缺 docker_published 键默认 unknown" "unknown" "$D_DOCKER_PUBLISHED"
 unset VPSDAZI_FIXTURE_DIR
+
+
+# shellcheck disable=SC2015,SC2181
+# --- 3.0.1 回归：监听 TCP+UDP 非回环 / Match 跨文件 ---
+detect_parse_listeners 'tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))
+tcp LISTEN 0 4096 127.0.0.1:8080 0.0.0.0:* users:(("x",pid=2,fd=3))' tcp
+assert_eq "回环监听不进非回环集" " 22" "$_detect_listener_nonloop_ports"
+detect_parse_listeners 'udp UNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:(("named",pid=3,fd=3))' udp
+assert_eq "UDP公网监听计入" " 53" "$_detect_listener_nonloop_ports"
+
+
+# shellcheck disable=SC2015,SC2181
+# --- 第二批：NAT Docker误报 / Provides精确 / OOM关键词 ---
+printf 'table inet filter {\n chain DOCKER {\n  type nat hook prerouting priority -100; policy accept;\n  iifname "docker0" masquerade\n }\n chain input {\n  type filter hook input priority 0; policy drop;\n }\n}\n' | detect_nat_nft_parse; [ $? -ne 0 ] && ok "Docker nat链不误报NAT" || bad "Docker nat链不误报NAT"
+printf 'table inet nat {\n chain postrouting {\n  type nat hook postrouting priority 100; policy accept;\n  oifname "eth0" masquerade\n }\n}\n' | detect_nat_nft_parse && ok "真masquerade判NAT" || bad "真masquerade判NAT"
+printf 'bind9-dnsutils install ok installed dnsutils-extra, bind9-host\n' | detect_provides_match dnsutils; [ $? -ne 0 ] && ok "Provides子串不算" || bad "Provides子串不算"
+printf 'bind9-dnsutils install ok installed dnsutils (= 1:9.18), bind9-host\n' | detect_provides_match dnsutils && ok "Provides带版本精确命中" || bad "Provides带版本精确命中"
+out=$(printf 'memory cgroup out of memory: Killed process 1\ninvoked oom-killer\n' | detect_oom_parse | grep -c .)
+assert_eq "OOM关键词扩展" "2" "$out"
 
 echo ""
 echo "通过 $PASS，失败 $FAIL"
