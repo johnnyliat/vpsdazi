@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='vpsdazi-v210-') as temp:
         check('Bash syntax '+str(path.relative_to(ROOT)),run('bash','-n',str(path)).returncode==0)
     rows=[l.split('\t') for l in (ROOT/'catalog/tools.tsv').read_text().splitlines() if l and not l.startswith('#')]
     check('43 catalogue rows / unique IDs / 22 fields',len(rows)==43 and len({r[0] for r in rows})==43 and all(len(r)==22 and all(r) for r in rows))
-    check('version 4.0.4',run('bash','bin/vpsdazi','--version').stdout.strip()=='vpsdazi 4.0.4')
+    check('version 4.0.5',run('bash','bin/vpsdazi','--version').stdout.strip()=='vpsdazi 4.0.5')
     for w in (40,60,80):
         for mode, cmd, data in [('home',[], '0\n'),('toolbox',['toolbox'],''),('plan',['check','--plan'],'')]:
             result=run('bash','bin/vpsdazi',*cmd,data=data,extra={**env,'COLUMNS':str(w)})
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='vpsdazi-v210-') as temp:
     check('local install',result.returncode==0)
     print(result.stdout,end='')
     binary=t/'prefix/bin/vpsdazi'
-    check('installed version',binary.exists() and run('bash',str(binary),'--version').stdout.strip()=='vpsdazi 4.0.4')
+    check('installed version',binary.exists() and run('bash',str(binary),'--version').stdout.strip()=='vpsdazi 4.0.5')
     result=run('bash','install.sh','--local','--no-run',cwd=src,extra=instenv)
     check('idempotent same version',result.returncode==0 and '已是当前版本' in result.stdout)
     current=t/'prefix/lib/vpsdazi/current'
