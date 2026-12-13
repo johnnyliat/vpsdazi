@@ -42,8 +42,8 @@ ui_wrap_text() {
   printf -v pad '%*s' "$indent" ''
   for ((i=0;i<${#text};i++)); do
     ch=${text:i:1}
-    if [[ "$ch" == $'\n' ]] || { [ "$ch" = '\' ] && [ "${text:i+1:1}" = 'n' ]; }; then
-      [ "$ch" = '\' ] && i=$((i+1))
+    if [[ "$ch" == $'\n' ]] || { [ "$ch" = $'\\' ] && [ "${text:i+1:1}" = 'n' ]; }; then
+      [ "$ch" = $'\\' ] && i=$((i+1))
       printf '%s%s\n' "$pad" "$line"; line=""; lw=0; break_at=-1; continue
     fi
     printf -v cp '%d' "'$ch"
@@ -288,7 +288,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-3.0.5}"
+  echo "${VPSDAZI_VERSION:-3.0.6}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
