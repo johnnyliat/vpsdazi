@@ -42,7 +42,8 @@ ui_wrap_text() {
   printf -v pad '%*s' "$indent" ''
   for ((i=0;i<${#text};i++)); do
     ch=${text:i:1}
-    if [[ "$ch" == $'\n' ]]; then
+    if [[ "$ch" == $'\n' ]] || { [ "$ch" = '\' ] && [ "${text:i+1:1}" = 'n' ]; }; then
+      [ "$ch" = '\' ] && i=$((i+1))
       printf '%s%s\n' "$pad" "$line"; line=""; lw=0; break_at=-1; continue
     fi
     printf -v cp '%d' "'$ch"
@@ -87,7 +88,7 @@ ui_rule() {
   w=$(ui_width)
   printf -v line '%*s' "$w" ''
   line=${line// /─}
-  if ui_color_ok; then printf '\033[36;2m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
+  if ui_color_ok; then printf '\033[38;2;74;90;94m%s\033[0m\n' "$line"; else printf '%s\n' "$line"; fi
 }
 ui_title() {
   echo ""
@@ -115,25 +116,25 @@ ui_logo_paint() { # $1=文本 $2=段号0-6
   case "${COLORTERM:-}" in
     truecolor|24bit)
       case "$2" in
-        0) printf '\033[38;2;56;189;248m%s\033[0m' "$1" ;;
-        1) printf '\033[38;2;96;140;248m%s\033[0m' "$1" ;;
-        2) printf '\033[38;2;139;110;240m%s\033[0m' "$1" ;;
-        3) printf '\033[38;2;236;72;153m%s\033[0m' "$1" ;;
-        4) printf '\033[38;2;249;100;60m%s\033[0m' "$1" ;;
-        5) printf '\033[38;2;251;150;40m%s\033[0m' "$1" ;;
-        *) printf '\033[38;2;250;204;21m%s\033[0m' "$1" ;;
+        0) printf '\033[1;38;2;122;154;173m%s\033[0m' "$1" ;;
+        1) printf '\033[1;38;2;138;143;176m%s\033[0m' "$1" ;;
+        2) printf '\033[1;38;2;154;143;176m%s\033[0m' "$1" ;;
+        3) printf '\033[1;38;2;196;154;166m%s\033[0m' "$1" ;;
+        4) printf '\033[1;38;2;192;133;82m%s\033[0m' "$1" ;;
+        5) printf '\033[1;38;2;205;160;90m%s\033[0m' "$1" ;;
+        *) printf '\033[1;38;2;217;185;106m%s\033[0m' "$1" ;;
       esac ;;
     *)
       case "${TERM:-}" in
         *256color*)
           case "$2" in
-            0) printf '\033[38;5;75m%s\033[0m' "$1" ;;
-            1) printf '\033[38;5;111m%s\033[0m' "$1" ;;
-            2) printf '\033[38;5;140m%s\033[0m' "$1" ;;
-            3) printf '\033[38;5;205m%s\033[0m' "$1" ;;
-            4) printf '\033[38;5;209m%s\033[0m' "$1" ;;
-            5) printf '\033[38;5;214m%s\033[0m' "$1" ;;
-            *) printf '\033[38;5;220m%s\033[0m' "$1" ;;
+            0) printf '\033[1;38;5;109m%s\033[0m' "$1" ;;
+            1) printf '\033[1;38;5;103m%s\033[0m' "$1" ;;
+            2) printf '\033[1;38;5;139m%s\033[0m' "$1" ;;
+            3) printf '\033[1;38;5;175m%s\033[0m' "$1" ;;
+            4) printf '\033[1;38;5;180m%s\033[0m' "$1" ;;
+            5) printf '\033[1;38;5;180m%s\033[0m' "$1" ;;
+            *) printf '\033[1;38;5;222m%s\033[0m' "$1" ;;
           esac ;;
         *)
           case "$2" in
@@ -182,20 +183,20 @@ ui_gradient_line() { # $1=文本 $2=左缩进空格数
     read -r r g b seg <<EOF
 $(awk -v p="$pos" -v w="$cw" -v t="$total" 'BEGIN{
   x=(p+w/2)/t; if(x>1)x=1
-  split("56 189 248|139 110 240|236 72 153|249 115 22|250 204 21",st,"|")
+  split("122 154 173|154 143 176|196 154 166|192 133 82|217 185 106",st,"|")
   seg=int(x*4); if(seg>3)seg=3; f=x*4-seg
   split(st[seg+1],a," "); split(st[seg+2],b," ")
   printf "%d %d %d %d", a[1]+(b[1]-a[1])*f, a[2]+(b[2]-a[2])*f, a[3]+(b[3]-a[3])*f, seg
 }')
 EOF
     case "${COLORTERM:-}" in
-      truecolor|24bit) printf '\033[38;2;%s;%s;%sm%s' "$r" "$g" "$b" "$ch" ;;
+      truecolor|24bit) printf '\033[1;38;2;%s;%s;%sm%s' "$r" "$g" "$b" "$ch" ;;
       *)
         case "$seg" in
-          0) printf '\033[38;5;75m%s' "$ch" ;;
-          1) printf '\033[38;5;140m%s' "$ch" ;;
-          2) printf '\033[38;5;205m%s' "$ch" ;;
-          *) printf '\033[38;5;214m%s' "$ch" ;;
+          0) printf '\033[1;38;5;109m%s' "$ch" ;;
+          1) printf '\033[1;38;5;139m%s' "$ch" ;;
+          2) printf '\033[1;38;5;175m%s' "$ch" ;;
+          *) printf '\033[1;38;5;180m%s' "$ch" ;;
         esac ;;
     esac
     pos=$((pos+cw))
@@ -210,14 +211,14 @@ ui_logo() {
     # slant 字形：每字母 10 列（I 为 5 列），共 65 列，与副标题等宽；
     # 段间空格均匀，逐列核对过宽度。
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' '__     __ ' '    ____  ' '   _____  ' '    ____  ' '    ___   ' '   _____  ' '  ___'
+    ui_logo_line '  ' '  __   __ ' '    ____  ' '   _____  ' '    ____  ' '    ___   ' '     _____' '  ___'
     # shellcheck disable=SC1003
-    ui_logo_line '  ' '\ \   / / ' '   / __ \ ' '  / ___/  ' '   / __ \ ' '   /   |  ' '  /__  /  ' ' / _/'
+    ui_logo_line '  ' '   \    / ' '   / __ \ ' '  / ___/  ' '   / __ \ ' '   /   |  ' '    ___/ /' '   / '
     # shellcheck disable=SC1003
-    ui_logo_line '  ' ' \ \ / /  ' '  / /_/ / ' '  \__ \   ' '  / / / / ' '  / /| |  ' '    / /   ' '/ /  '
+    ui_logo_line '  ' '    \  /  ' '  / /_/ / ' '  \__ \   ' '  / / / / ' '  / /| |  ' '      / / ' '  /  '
     # shellcheck disable=SC1003
-    ui_logo_line '  ' '  \ V /   ' ' / ____/  ' ' ___/ /   ' ' / /_/ /  ' ' / ___ |  ' '   / /__  ' '/ /  '
-    ui_logo_line '  ' '   \_/    ' '/_/       ' '/____/    ' '/_____/   ' '/_/  |_|  ' '  /____/  ' '___/ '
+    ui_logo_line '  ' '     \ /  ' ' / ____/  ' ' ___/ /   ' ' / /_/ /  ' ' / ___ |  ' '     / /  ' ' /   '
+    ui_logo_line '  ' '      \/  ' '/_/       ' '/____/    ' '/_____/   ' '/_/  |_|  ' '    /____/' ' ___ '
     ui_gradient_line "$subtitle" 2
   else
     ui_paint '1;36' 'VPSDAZI' 2
@@ -231,6 +232,11 @@ ui_logo() {
 # Render wrapped text with colour applied after wrapping; ANSI never counts as width.
 ui_paint() {
   local style="$1" value="$2" indent="${3:-0}" line
+  # 莫兰迪低饱和：标题雾蓝、简介灰（truecolor/256 近似，16 色保留原码）
+  case "$style" in
+    '1;36') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;122;154;173' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;109' ;; esac ;; esac ;;
+    '2') case "${COLORTERM:-}" in truecolor|24bit) style='38;2;138;143;140' ;; *) case "${TERM:-}" in *256color*) style='38;5;245' ;; esac ;; esac ;;
+  esac
   while IFS= read -r line; do
     if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
   done < <(ui_wrap_text "$value" "$indent")
@@ -240,7 +246,7 @@ ui_menu_item() {
   local n="$1" label="$2" desc="${3:-}" line first=1
   while IFS= read -r line; do
     if [ "$first" = 1 ] && ui_color_ok; then
-      printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\n' "$n" "${line#"  [$n] "}"
+      printf '  \033[1;38;2;143;174;148m[%s]\033[0m \033[1;38;2;237;230;218m%s\033[0m\n' "$n" "${line#"  [$n] "}"
     else printf '%s\n' "$line"; fi
     first=0
   done < <(ui_wrap_text "[$n] $label" 2)
@@ -254,24 +260,24 @@ ui_tool_item() {
   local n="$1" name="$2" desc="$3" line first=1
   while IFS= read -r line; do
     if [ "$first" = 1 ] && ui_color_ok; then
-      printf '  \033[1;32m[%s]\033[0m \033[1m%s\033[0m\n' "$n" "${line#"  [$n] "}"
+      printf '  \033[1;38;2;143;174;148m[%s]\033[0m \033[1;38;2;237;230;218m%s\033[0m\n' "$n" "${line#"  [$n] "}"
     else printf '%s\n' "$line"; fi
     first=0
   done < <(ui_wrap_text "[$n] $name — $desc" 2)
 }
 ui_notice() { # 黄提醒
-  if ui_color_ok; then printf '\033[33m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
+  if ui_color_ok; then printf '\033[1;38;2;217;185;106m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
 }
 ui_error() { # 红错误（stderr）
-  if ui_color_ok; then printf '\033[31m错误：%s\033[0m\n' "$1" >&2; else printf '错误：%s\n' "$1" >&2; fi
+  if ui_color_ok; then printf '\033[1;38;2;196;120;100m错误：%s\033[0m\n' "$1" >&2; else printf '错误：%s\n' "$1" >&2; fi
 }
 ui_success() { # 绿成功
-  if ui_color_ok; then printf '\033[32m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
+  if ui_color_ok; then printf '\033[1;38;2;143;174;148m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
 }
 ui_dim() { # 灰说明
   if ui_color_ok; then printf '\033[37m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
 }
-ui_prompt() { if ui_color_ok; then printf '\033[1;33m%s\033[0m' "$1"; else printf '%s' "$1"; fi; }
+ui_prompt() { if ui_color_ok; then printf '\033[1;38;2;217;185;106m%s\033[0m' "$1"; else printf '%s' "$1"; fi; }
 ui_pause() { # 结果看完按回车再返回（仅交互终端）
   [ -t 0 ] && [ -t 1 ] || return 0
   printf '按回车返回…'
@@ -282,7 +288,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-3.0.4}"
+  echo "${VPSDAZI_VERSION:-3.0.5}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -418,10 +424,13 @@ ui_home_info_row() { # $1=标签 $2=值
   w=$(ui_width)
   while IFS= read -r line; do
     if [ "$first" = 1 ]; then
-      if [ -z "$label" ]; then printf '           %s\n' "${line#           }"
-      elif ui_color_ok; then printf '  \033[1;36m%-8s\033[0m: %s\n' "$label" "${line#           }"
+      if [ -z "$label" ] && ui_color_ok; then printf '           \033[1;38;2;237;230;218m%s\033[0m\n' "${line#           }"
+      elif [ -z "$label" ]; then printf '           %s\n' "${line#           }"
+      elif ui_color_ok; then printf '  \033[1;38;2;122;154;173m%-8s\033[0m\033[38;2;138;143;140m:\033[0m \033[1;38;2;237;230;218m%s\033[0m\n' "$label" "${line#           }"
       else printf '  %-8s: %s\n' "$label" "${line#           }"; fi
       first=0
+    elif ui_color_ok; then
+      printf '\033[1m%s\033[0m\n' "$line"
     else
       printf '%s\n' "$line"
     fi
@@ -459,11 +468,11 @@ ui_home_menu_items() {
   if [ "$(ui_width)" -lt 50 ]; then
     ui_menu_item 0 '退出' ''
     echo ""
-    ui_menu_item U '卸载 VPS 搭子' '不再需要时删除程序与记录'
+    ui_menu_item U '卸载' '不再需要时删除程序与记录'
   elif ui_color_ok; then
-    printf '  \033[1;32m[0]\033[0m \033[1m退出\033[0m       \033[1;32m[U]\033[0m \033[1m卸载 VPS 搭子\033[0m\n'
+    printf '  \033[1;38;2;143;174;148m[0]\033[0m \033[1;38;2;237;230;218m退出\033[0m                \033[1;38;2;143;174;148m[U]\033[0m \033[1;38;2;237;230;218m卸载\033[0m\n'
   else
-    printf '  [0] 退出       [U] 卸载 VPS 搭子\n'
+    printf '  [0] 退出                [U] 卸载\n'
   fi
 }
 
@@ -562,15 +571,15 @@ ui_home() {
     w1=$(ui_text_width "$v"); [ "$w1" -gt "$col2v" ] && col2v="$w1"
   done
   if [ "$(ui_width)" -lt 50 ]; then col1=$((col1+1)); col2v=$((col2v+1)); else col1=$((col1+2)); col2v=$((col2v+2)); fi
-  # 第二段标签等宽 8 列（网络加速/Disk/密码），冒号同列
+  # 第二段标签等宽 8 列（BBR/Disk/密码），冒号同列
   if [ "$(ui_width)" -lt 50 ]; then
-    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")网络加速: $accel_text"
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR: $accel_text"
     ui_home_info_row "" "CPU: $cpu_text"
     ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk: $disk_text"
     ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $pw_text"
     ui_home_info_row "" "UFW: $ufw_state"
   else
-    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")网络加速: $(ui_pad_display "$accel_text" "$col2v")CPU: $cpu_text"
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR     : $(ui_pad_display "$accel_text" "$col2v")CPU: $cpu_text"
     ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk    : $disk_text"
     ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码    : $(ui_pad_display "$pw_text" "$col2v")UFW: $ufw_state"
   fi

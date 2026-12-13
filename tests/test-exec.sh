@@ -1253,7 +1253,7 @@ assert_eq "[1/7] 更新软件源与组件" "$(printf '%s\n' "$out" | grep -m1 '^
 assert_contains "$out" "tcpfit 调优" "方案含 tcpfit 性能调优"
 assert_contains "$out" "回车=推荐（不改）" "方案 SSH 默认不改"
 assert_contains "$out" "按实际登录方式防护反复尝试登录" "方案 Fail2ban 用途"
-assert_contains "$out" "限制日志防撑爆盘：当前" "方案日志分档建议"
+assert_contains "$out" "限制日志防撑爆盘" "方案日志分档建议"
 
 # sudo 完整路径提示（家目录安装）
 reset_case

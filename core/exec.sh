@@ -185,7 +185,7 @@ _exec_protect_reasons_zh() {
   done
   printf '%s' "${out:-无}"
 }
-_exec_accel_zh() { # 网络加速只说已开/未开
+_exec_accel_zh() { # BBR 只说已开/未开
   case "${1:-unknown}" in
     bbr) printf '已开' ;; unknown|'') printf '无法确认' ;; *) printf '未开' ;;
   esac
@@ -345,7 +345,7 @@ _exec_record_result() {
   _EXEC_RESULT_PLANNED+=("$planned")
   _EXEC_RESULT_DETAILS+=("$detail")
   if [ -n "$detail" ]; then
-    _EXEC_RESULTS+=("$title：$(_exec_state_label "$state")（$detail）")
+    _EXEC_RESULTS+=("$title：$(_exec_state_label "$state")"$"\n""   $detail")
   else
     _EXEC_RESULTS+=("$title：$(_exec_state_label "$state")")
   fi
@@ -3448,7 +3448,7 @@ _exec_step_current() {
       ;;
     3) echo "时区 $(_d D_TIMEZONE unknown)，时间同步 $(case "$(_d D_TIMESYNC unknown)" in yes) echo 已同步 ;; no) echo 未同步 ;; *) echo 无法确认 ;; esac)" ;;
     4) echo "日志上限 $(_exec_zh "$(_d D_JOURNAL_LIMIT unknown)")，当前约 $(_d D_JOURNAL_MB unknown) MB，磁盘 $(_d D_DISK_TOTAL unknown)（可用约 $(_d D_DISK_FREE_GB unknown) GB）" ;;
-    5) echo "Swap $(_d D_SWAP_MB unknown) MB$([ "$(_d D_ZRAM no)" = "yes" ] && echo '（含 ZRAM）')，网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")$([ "$(_d D_TCPFIT_MANAGED no)" = "yes" ] && echo '，已由 tcpfit 调优')" ;;
+    5) echo "Swap $(_d D_SWAP_MB unknown) MB$([ "$(_d D_ZRAM no)" = "yes" ] && echo '（含 ZRAM）')，BBR $(_exec_accel_zh "$(_d D_BBR unknown)")$([ "$(_d D_TCPFIT_MANAGED no)" = "yes" ] && echo '，已由 tcpfit 调优')" ;;
     6|8) echo "SSH 端口 $(_d D_SSH_PORTS unknown)，密码登录 $(case "$(_d D_SSH_PASSWORD unknown)" in yes) echo 开着 ;; no) echo 已关闭 ;; *) echo 无法确认 ;; esac)$([ "$(_d D_NAT_STATE unknown)" = "present" ] && echo '，有 NAT 转发，改端口要同步商家面板')" ;;
     7|9) echo "Fail2ban $(_exec_zh "$(_d D_FAIL2BAN unknown)")，SSH 端口 $(_d D_SSH_PORTS unknown)" ;;
   esac
@@ -3487,16 +3487,16 @@ _exec_print_plan() {
   tier=$(_exec_journal_tier); tier=${tier%% *}
   fw='未启用；新机器确认后只放行 SSH 实际端口再启用，已有业务默认跳过、你确认才启用并保留业务端口'
   [ "$(_d D_FW unknown)" != ufw-active ] || fw='已启用，保留原规则'
-  performance='用 tcpfit 调优（含 Swap 和网络加速），进入前有指引屏'
+  performance='用 tcpfit 调优（含 Swap 和 BBR），进入前有指引屏'
   ssh="当前 $(_d D_SSH_PORTS unknown)；回车=推荐（不改），保留原端口"
   f2b='按实际登录方式判断'
   [ "$(_d D_SSH_PASSWORD unknown)" != no ] || f2b='密码登录已关闭，保留现状'
   if declare -F ui_title >/dev/null; then ui_title 'VPS新开机一条龙优化 · 本机方案'; else echo '一条龙方案（7 个模块）'; fi
   _exec_print_line "$(_d D_OS_PRETTY 未知系统) · $(_d D_CPU '?') 核 / $(_d D_MEM_MB '?') MB" 2
   echo ''
-  _exec_print_line "1. 更新软件源与组件：刷新索引、预览升级并补齐基础工具，系统更好运行" 2
-  _exec_print_line "2. 配置防火墙保安全：UFW $fw；只放行需要的端口" 2
-  _exec_print_line "3. 校正上海时间同步：当前 $(_d D_TIMEZONE unknown)，目标 Asia/Shanghai；独立检查同步" 2
+  _exec_print_line "1. 更新软件源与组件\n   刷新索引、预览升级并补齐基础工具，系统更好运行" 2; echo ''
+  _exec_print_line "2. 配置防火墙保安全\n   UFW $fw\n   只放行需要的端口" 2; echo ''
+  _exec_print_line "3. 校正上海时间同步\n   当前 $(_d D_TIMEZONE unknown)，目标 Asia/Shanghai；独立检查同步" 2; echo ''
   local _jcur _jnote
   _jcur=$(_d D_JOURNAL_LIMIT unknown)
   local _jmb=""
@@ -3508,10 +3508,10 @@ _exec_print_plan() {
   else
     _jnote="建议 ${tier:-待确认} MB"
   fi
-  _exec_print_line "4. 限制日志防撑爆盘：当前 $(_exec_zh "$_jcur")，$_jnote，防止日志吃满小硬盘" 2
-  _exec_print_line "5. 内存网络性能优化：Swap $(_d D_SWAP_MB unknown) MB / 网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")；$performance" 2
-  _exec_print_line "6. 登录端口安全设置：SSH $ssh；选改随机高位，验证防失联" 2
-  _exec_print_line "7. 防爆破守护登录口：Fail2ban $f2b；限制反复试密码" 2
+  _exec_print_line "4. 限制日志防撑爆盘\n   当前 $(_exec_zh "$_jcur")，$_jnote\n   防止日志吃满小硬盘" 2; echo ''
+  _exec_print_line "5. 内存网络性能优化\n   Swap $(_d D_SWAP_MB unknown) MB / BBR $(_exec_accel_zh "$(_d D_BBR unknown)")\n   $performance" 2; echo ''
+  _exec_print_line "6. 登录端口安全设置\n   SSH $ssh\n   选改随机高位，验证防失联" 2; echo ''
+  _exec_print_line "7. 防爆破守护登录口\n   Fail2ban $f2b；限制反复试密码\n   之后还有 2 项可选：自动安全更新、密钥登录关闭密码（默认不做）" 2
   # 风险线索不能被一屏方案吞掉：满盘/保护模式/已有业务单独一行提醒
   local _pct
   _pct=$(_d D_DISK_USED_PCT unknown)
@@ -3538,7 +3538,10 @@ _exec_print_step_header() {
 }
 _exec_step_prompt() { # 子项号 选择行文案
   _exec_print_step_header "$1"
-  _exec_print_line "$2" 2
+  local _prompt_text="$2"
+  _prompt_text=${_prompt_text//。回车/$'。\n'回车}
+  _prompt_text=${_prompt_text//：回车/$'：\n'回车}
+  _exec_print_line "$_prompt_text" 2
   if declare -F ui_prompt >/dev/null; then ui_prompt "  请选择："; fi
   IFS= read -r _EXEC_ANSWER || _EXEC_ANSWER="n"
 }
@@ -3547,7 +3550,7 @@ _exec_already_record() { # n title key detail
   _exec_print_step_header "$1"
   _EXEC_STEP_DETAIL="$4"
   _exec_record_result "$2" "already_ok" "$3" "apply" "$4"
-  _exec_print_line "结果：已符合，保持现状 · $4" 2
+  _exec_print_line "结果：已符合，保持现状\n$4" 2
 }
 _exec_is_business() { [ "$(_d D_PROTECT_MODE no)" = "yes" ]; }
 
@@ -3798,15 +3801,15 @@ step_tcpfit() {
   fi
   echo "进入 tcpfit 前先看懂怎么选（它自带英文菜单）："
   echo "  [1] 一键调优（菜单默认回车，约 10 分钟）：自动测速找最佳参数，含基础调优、"
-  echo "      网络加速（BBR）和整形；小内存没 Swap 时结尾会问要不要建（回车=建 2GB，0=不建）。"
+  echo "      BBR（BBR）和整形；小内存没 Swap 时结尾会问要不要建（回车=建 2GB，0=不建）。"
   echo "      新机器推荐选这个，一路回车用默认即可；中途会问带宽/用途，回车=自动测/默认。"
-  echo "  [2] 基础调优（约 1 分钟）：只开网络加速（BBR）+ 基础网络参数，不建 Swap、不测速。"
+  echo "  [2] 基础调优（约 1 分钟）：只开BBR（BBR）+ 基础网络参数，不建 Swap、不测速。"
   echo "      已有业务、只想快速开加速的选这个；问用途和带宽时回车=自动探测。"
   echo "  [0] 退出 tcpfit 菜单，回到一条龙。"
   if [ "$(_d D_PROTECT_MODE no)" = "yes" ]; then
     echo "  建议：这台机器已有业务，选 [2] 基础调优更稳妥；一键调优会测速耗流量、改动更多。"
   else
-    echo "  建议：新机器选 [1] 一键调优，按机器情况自动配 Swap 和网络加速。"
+    echo "  建议：新机器选 [1] 一键调优，按机器情况自动配 Swap 和 BBR。"
   fi
   echo "  说明：tcpfit 会常驻一个命令并可能装开机服务，退出后仍在；跑完搭子会核对结果。"
   if _exec_is_tty; then
@@ -3873,7 +3876,7 @@ step_tcpfit() {
       elif [ -n "$_missing" ]; then
         _fb_note="；$_missing 未启用"
       fi
-      echo "tcpfit 结果核对：网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")，Swap $(_d D_SWAP_MB unknown) MB，基础参数 $( [ -f "$(sysroot_path /etc/sysctl.d/99-tcpfit.conf)" ] && echo 已写入 || echo 未见 tcpfit 配置 )"
+      echo "tcpfit 结果核对：BBR $(_exec_accel_zh "$(_d D_BBR unknown)")，Swap $(_d D_SWAP_MB unknown) MB，基础参数 $( [ -f "$(sysroot_path /etc/sysctl.d/99-tcpfit.conf)" ] && echo 已写入 || echo 未见 tcpfit 配置 )"
       local _nofile_rc=0
       _exec_nofile_apply || _nofile_rc=1
       # 状态如实：Swap 与 BBR 都到位才 success_verified；内核不支持 BBR
@@ -3893,7 +3896,7 @@ step_tcpfit() {
       else
         _EXEC_STEP_STATE="skipped"
       fi
-      _exec_detail "tcpfit 已退出，当前 Swap $(_d D_SWAP_MB unknown) MB / 网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")${_fb_note}；$_EXEC_NOFILE_NOTE；$_iperf_note"
+      _exec_detail "tcpfit 已退出，当前 Swap $(_d D_SWAP_MB unknown) MB / BBR $(_exec_accel_zh "$(_d D_BBR unknown)")${_fb_note}；$_EXEC_NOFILE_NOTE；$_iperf_note"
       _exec_hist "tcpfit" "run" "一条龙模块5 运行 tcpfit 原代码"
       return 0
       ;;
@@ -3914,7 +3917,7 @@ step_tcpfit() {
 _exec_skip_record() { # n title key detail
   _EXEC_STEP_DETAIL="$4"
   _exec_record_result "$2" "skipped" "$3" "optional" "$4"
-  _exec_print_line "$2：保持 / 跳过 · $4" 2
+  _exec_print_line "$2：保持 / 跳过\n$4" 2
 }
 
 # 验收结果单：逐项结果、结论、备份/日志位置，停住等回车
@@ -3930,8 +3933,9 @@ _exec_oneclick_finish() {
   
   for line in "${_EXEC_RESULTS[@]}"; do
     _exec_print_line "$line" 2
+    echo ""
   done
-  _exec_print_line "性能现状：Swap $(_d D_SWAP_MB unknown) MB / 网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")" 2
+  _exec_print_line "性能现状：Swap $(_d D_SWAP_MB unknown) MB / BBR $(_exec_accel_zh "$(_d D_BBR unknown)")" 2
   for i in "${!_EXEC_RESULT_STATES[@]}"; do
     case "${_EXEC_RESULT_STATES[$i]}" in
       success_verified|already_ok) n_ok=$((n_ok + 1)) ;;
@@ -3945,7 +3949,9 @@ _exec_oneclick_finish() {
       cannot_judge) cannot_judge=$((cannot_judge + 1)) ;;
     esac
   done
-  echo "统计：完成/已符合 ${n_ok} 项，跳过 ${n_skip} 项（不算未验收），拦截 ${n_block} 项，失败 ${n_fail} 项，未确认 ${n_unknown} 项。"
+  echo "统计（共 $((n_ok+n_skip+n_block+n_fail+n_unknown)) 项：7 步 + 2 项可选）："
+  echo "  完成/已符合 ${n_ok} 项，跳过 ${n_skip} 项（不算未验收）"
+  echo "  拦截 ${n_block} 项，失败 ${n_fail} 项，未确认 ${n_unknown} 项"
   if [ "$cannot_judge" -gt 0 ]; then
     echo "结论：不能确认全部完成——有 ${cannot_judge} 项无法判断（证据不足或恢复未确认），先按结果单核对实际状态。"
   elif [ "$needs_user" -gt 0 ]; then
@@ -4024,7 +4030,8 @@ _run_oneclick_locked() {
     return 1
   fi
   if ! exec_test_mode; then
-    echo "接下来一步一步走完 7 步：每步先看现状，已合适的保持现状，"
+    echo "接下来一步一步走完 7 步，之后还有 2 项可选（默认不做）："
+    echo "每步先看现状，已合适的保持现状，"
     echo "需要改的会说明为什么、改什么，回车就是推荐选择，打错字会重问。"
     if _exec_is_business; then
       echo "这台机器已有业务：各步默认跳过（回车不改），你选 y 才改，先看清再动。"
@@ -4187,10 +4194,18 @@ _run_oneclick_locked() {
         ;;
       5)
         if { _exec_swap_reasonable || [ "$(_d D_ZRAM unknown)" = yes ]; } && \
-           { [ "$(_d D_BBR unknown)" = bbr ] || [ "$(_d D_BBR_AVAILABLE unknown)" = no ] || _exec_is_container || [ "$(_d D_TCPFIT_MANAGED no)" = yes ]; }; then
+           { [ "$(_d D_BBR unknown)" = bbr ] || [ "$(_d D_BBR_AVAILABLE unknown)" = no ] || _exec_is_container; }; then
           _EXEC_PERF_CHOICE=none
           _exec_nofile_apply || true
-          _exec_already_record "$n" "$title" "$key" "Swap 已合适、网络加速已开（或内核不支持/容器改不了/已由 tcpfit 调优），不用再调。${_EXEC_NOFILE_NOTE}"
+          local _perf_ok_detail
+          if [ "$(_d D_BBR unknown)" = bbr ]; then
+            _perf_ok_detail="Swap 已合适、BBR 已开，不用再调。"
+          elif _exec_is_container; then
+            _perf_ok_detail="Swap 已合适；容器里 BBR 由宿主机管，本机不改。"
+          else
+            _perf_ok_detail="Swap 已合适；内核不支持 BBR，保持现状不换内核硬上。"
+          fi
+          _exec_already_record "$n" "$title" "$key" "${_perf_ok_detail}${_EXEC_NOFILE_NOTE}"
           rc=0
         else
           while true; do
@@ -4216,12 +4231,13 @@ _run_oneclick_locked() {
         ;;
       6)
         _exec_print_step_header 6
-        echo "  说明：改端口能减少扫描骚扰，但要记好新端口、云安全组也要放行；"
+        echo "  改端口能减少扫描骚扰，但要记好新端口、云安全组也要放行；"
         echo "  不改也安全（防火墙+防爆破在守）。旧端口会保留双监听，验证新端口能登录才算完。"
         _exec_run_step "$title" "$fn" "$key" optional; rc=$?
         ;;
       7)
         if [ "$(_d D_FAIL2BAN unknown)" = active ]; then
+          _exec_print_step_header 7
           _EXEC_STEP_CONFIRMED="yes"
           _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
         elif [ "$(_d D_SSH_PASSWORD unknown)" = no ]; then
@@ -4266,7 +4282,7 @@ _run_oneclick_locked() {
   if [ -f "$_conf20" ] && grep -q 'Unattended-Upgrade "1"' "$_conf20" 2>/dev/null; then
     _EXEC_STEP_DETAIL="自动安全更新已经开启，保持现状（只装安全补丁、不自动重启）"
     _exec_record_result "自动安全更新" "already_ok" "unattended" "optional" "$_EXEC_STEP_DETAIL"
-    _exec_print_line "结果：已符合，保持现状 · $_EXEC_STEP_DETAIL" 2
+    _exec_print_line "结果：已符合，保持现状\n$_EXEC_STEP_DETAIL" 2
   else
     echo "  是什么：系统每天自己检查并安装安全补丁，不用你惦记。"
     echo "  好处：漏洞及时补上；代价：后台偶尔占用软件包管理几分钟，装包时可能要等。"
@@ -4292,7 +4308,7 @@ _run_oneclick_locked() {
   if [ "$(_d D_SSH_PASSWORD unknown)" = "no" ]; then
     _EXEC_STEP_DETAIL="恭喜：已经是密钥登录、密码已关闭，安全性很好，这步不用做"
     _exec_record_result "密钥登录关闭密码" "already_ok" "ssh-key-optional" "optional" "$_EXEC_STEP_DETAIL"
-    _exec_print_line "结果：已符合，保持现状 · $_EXEC_STEP_DETAIL" 2
+    _exec_print_line "结果：已符合，保持现状\n$_EXEC_STEP_DETAIL" 2
   elif [ "$_EXEC_DANGER_STOPPED" -eq 1 ]; then
     _exec_skip_record 9 "密钥登录关闭密码" "ssh-key-optional" "前一步恢复/状态未确认，安全暂停，跳过不做修改"
   else

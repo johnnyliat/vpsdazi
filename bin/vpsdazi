@@ -1,6 +1,6 @@
 #!/bin/bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 3.0.4 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 3.0.5 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行；
 # 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="3.0.4"
+VPSDAZI_VERSION="3.0.5"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -311,7 +311,7 @@ cmd_doctor() {
 
 cmd_uninstall() {
   # 卸载：只删搭子自己的安装目录、命令入口、状态/日志/备份，删干净。
-  # 系统配置改动（防火墙、SSH、时区、日志上限、Fail2ban、Swap、网络加速、
+  # 系统配置改动（防火墙、SSH、时区、日志上限、Fail2ban、Swap、BBR、
   # 已装软件包和工具）不回滚——卸载前明说，免得以为删了程序配置也还原。
   local prefix="" lib_dir="" bin_link="" state="" unit_file=""
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_INSTALL_PREFIX:-}" ]; then
@@ -368,7 +368,7 @@ cmd_uninstall() {
   echo "    状态、日志与配置备份：$state"
   echo "  只卸载 VPS 搭子本身，删干净不留残留。"
   echo "  已经优化、安装的其他东西不会卸载：防火墙、SSH 端口与登录方式、"
-  echo "  时区、日志上限、Fail2ban、Swap、网络加速、已装的软件包和工具"
+  echo "  时区、日志上限、Fail2ban、Swap、BBR、已装的软件包和工具"
   echo "  都保持原样，继续正常工作。"
   echo ""
   if ! confirm_danger "确定卸载 VPS 搭子吗？删掉后敲 vpsdazi 就没这个命令了（重装跑一行安装即可）。"; then
