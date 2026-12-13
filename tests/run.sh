@@ -312,7 +312,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（4.0.5：新手表述、一行安装、三功能、一条龙1-9、常用十个、八大分类11-18、命令合集七分类）
+# 13 README 正式版一致（4.0.6：新手表述、一行安装、三功能、一条龙1-9、常用十个、八大分类11-18、命令合集七分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi commands" "vpsdazi run" "vpsdazi wizard" "vpsdazi diagnose" "vpsdazi history" "vpsdazi doctor" "vpsdazi uninstall" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -356,7 +356,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "4.0.5" ]; then ok "正式版版本 4.0.5"; else bad "正式版版本 4.0.5（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "4.0.6" ]; then ok "正式版版本 4.0.6"; else bad "正式版版本 4.0.6（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
@@ -377,6 +377,8 @@ assert_contains "Logo 副标题一行含版本" "$out" "VPS搭子  ·  从新机
 assert_not_contains "Logo 版本不单独一行" "$out" "$(printf '\n  v%s\n' "$bin_ver")"
 assert_not_contains "Logo 无公共预览" "$out" "公共预览"
 assert_not_contains "副标题无旧文案" "$out" "陪您从新机"
+case "$out" in *$'\n\n  VPS搭子'*) ok "Logo 与副标题间有空行" ;; *) bad "Logo 与副标题间有空行" ;; esac
+case "$out" in *"用得更省心  ·  v$bin_ver"$'\n\n  ─'*) ok "副标题与分隔线间有空行" ;; *) bad "副标题与分隔线间有空行" ;; esac
 if grep -q '48;2;0;70;45' core/ui.sh bin/vpsdazi; then bad "菜单编号无方框背景"; else ok "菜单编号无方框背景"; fi
 if grep -q '1;38;2;255;210;40' core/ui.sh; then ok "菜单编号黄色无背景"; else bad "菜单编号黄色无背景"; fi
 

@@ -250,15 +250,19 @@ ui_logo() {
     ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '     / /  ' '     / /   '
     ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '    / /__ ' '   _/ /_   '
     ui_logo_line '  ' '|___/   ' '/_/       ' ' /____/   ' '/_____/   ' '/_/ /_/   ' '   /____/ ' '  /____/   '
+    echo ""
     ui_gradient_line "$subtitle" 2
   else
     ui_paint '1;36' 'VPSDAZI' 2
+    echo ""
     local _line
     while IFS= read -r _line; do
       ui_gradient_line "${_line#  }" 2
     done < <(ui_wrap_text "$subtitle" 2)
   fi
+  echo ""
   if [ "$w" -ge 71 ]; then ui_rule 69 2; else ui_rule; fi
+  echo ""
 }
 # Render wrapped text with colour applied after wrapping; ANSI never counts as width.
 ui_paint() {
@@ -320,7 +324,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-4.0.5}"
+  echo "${VPSDAZI_VERSION:-4.0.6}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
