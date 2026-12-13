@@ -1,5 +1,5 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 4.0.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 4.0.1 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -23,17 +23,17 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="4.0.0"
+VPSDAZI_RELEASE_VERSION="4.0.1"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="6334eda2a0b94d8a549f831400524d3848c28914"
+VPSDAZI_PIN_COMMIT="3aad40e1dcf2f507a7354102d98473843ab465ca"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md 3096d2b079a8265b6831ca7fee475100f921e10468b24a8609c6e56762bd4b41
-bin/vpsdazi 35eb4145ee9b27f7e289391bca1764b4eb89b72d0276205f44cede7d9de66446
+README.md 83e3d67eaae7a28cf9b99d69365e08890fd1c1cd8583887d12542603274c2f7d
+bin/vpsdazi 7a516219c42ac73e76816346e33f00190f43a8ed1f432fda1351946cdd1db0f8
 catalog/locks.tsv 9da74a80718883c1b2c6f3b9727fac645055e1764a66587a45a8654a40659c5f
 catalog/tools.tsv 8feb1a97002ca026edd4355076a7924010c3e09cc476fd3a7727ea796bbd1ad8
 core/commands.sh 09483553bbdd23db08c65e05e6ff6cecf72ebc3d1f1d8708a7e368ee722b1451
@@ -43,7 +43,7 @@ core/exec.sh cc2f19cfb300492ca3751112e2c12e0f56715eb2aa5254b41583a56e6f7d68f3
 core/rules.sh ab5403e15d1298ef484831ad3b3c205bd68c541834a51af90ceb736ab225626e
 core/state.sh b804fab519b56632d957b22659d37248f3ef2d4507897e146b169bb14d517198
 core/toolbox.sh d0321c9758305a7e6e98cb032d7eede2c3ca9f97f1f33be04b1ef6b030075f25
-core/ui.sh 36c7fa9fd3a8b05cbd11db15def90d996a47675edb320bd795c509315b905b44
+core/ui.sh 36ce52d09a47e1eeba5a6a2e83cc94fa181afd75e59b4bc014f1e7a95ccdcbdd
 docs/beginner-guide.md 739b2a537574889d869ccaf0560e2e3e3a5cb96e4184277e0190cd1b3ec74ff3
 docs/history/audit-v201.md e245237a8ebeb8de9bf7b578789a37fcc101436834c4e85ef420cd8bafb21a86
 docs/history/handoff.md 5907fd3c971ed54b218b67bd0f46b25c38854d682d8a098b416279e0e69d4ef3
