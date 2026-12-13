@@ -2,7 +2,7 @@
 
 **VPS新开机一条龙优化，精选常用VPS脚本合集，精选VPS常用命令合集。**
 
-简洁好用的中文 VPS 新开机一条龙优化、精选常用脚本合集与常用命令合集。当前版本 3.0.2。Debian/Ubuntu 全版本可用（衍生发行版未实测、放行并标注）。实测：Debian 13 真机一条龙，Debian 12/13 与 Ubuntu 22.04/24.04 容器测试；其余版本未实测，太老版本包名差异会如实报错。
+简洁好用的中文 VPS 新开机一条龙优化、精选常用脚本合集与常用命令合集。当前版本 3.0.3。Debian/Ubuntu 全版本可用（衍生发行版未实测、放行并标注）。实测：Debian 13 真机一条龙，Debian 12/13 与 Ubuntu 22.04/24.04 容器测试；其余版本未实测，太老版本包名差异会如实报错。
 
 ## 一键运行
 
@@ -36,7 +36,7 @@ vpsdazi
 [0] 退出
 ```
 
-首页顶部显示本机真实信息（系统、内核与 BBR、CPU、内存、磁盘、SSH 端口与密码登录状态、UFW 状态），取不到的如实显示无法确认；公网 IP 不在首页查询，主动选查 IP 工具时才查。按症状排查、恢复备份、程序自检、任务向导走命令行：`vpsdazi diagnose`、`vpsdazi history`、`vpsdazi doctor`、`vpsdazi wizard`（见下方常用命令）。
+首页顶部显示本机真实信息（系统、内核与网络加速、CPU、内存、磁盘、SSH 端口与密码登录状态、UFW 状态），取不到的如实显示无法确认；公网 IP 不在首页查询，主动选查 IP 工具时才查。按症状排查、恢复备份、程序自检、任务向导走命令行：`vpsdazi diagnose`、`vpsdazi history`、`vpsdazi doctor`、`vpsdazi wizard`（见下方常用命令）。
 
 ### 1 · VPS新开机一条龙优化
 
@@ -114,6 +114,7 @@ vpsdazi doctor          # 程序自检
 vpsdazi history         # 查看/恢复备份
 vpsdazi diagnose slow   # 按症状排查（slow|disk|panel|line|ssh|ipv6|reboot|oom）
 vpsdazi wizard new      # 任务向导（new|network|xui，逐步确认）
+vpsdazi uninstall       # 卸载 VPS 搭子（只删搭子本身，已优化安装的其他东西保留）
 vpsdazi --version       # 查看版本
 ```
 

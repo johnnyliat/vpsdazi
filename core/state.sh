@@ -73,7 +73,7 @@ _state_lock() {
   local dir waited=0 _fd
   # 重入保护：已持有直接返回，不覆盖原 FD（嵌套 flock 会与自己冲突）
   [ -n "${_STATE_LOCK_MODE:-}" ] && return 0
-  dir=$(state_ensure_dir) || return 1
+  dir=$(state_ensure_dir) || { echo "无法使用状态目录（可能属主不是当前用户）：先 sudo -i 切管理员再运行，或检查状态目录权限。没有做任何修改。" >&2; return 1; }
   if _state_has_flock; then
     exec {_fd}>"$dir/.lock" || return 1
     if ! flock -w 15 "$_fd"; then

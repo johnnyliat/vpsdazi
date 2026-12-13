@@ -638,7 +638,7 @@ case "$out" in *"自检（只读）"*"没有改动"*) ok "CLI doctor 只读自�
 out=$("${BIN[@]}" rollback 2>&1)
 case "$out" in *"不提供自动回退"*"重跑一行安装"*) ok "CLI rollback 重装说明" ;; *) bad "CLI rollback 重装说明" ;; esac
 out=$(printf '' | "${BIN[@]}" uninstall 2>&1)
-case "$out" in *"不自动删除版本目录"*) ok "CLI uninstall 暂停说明" ;; *) bad "CLI uninstall 非交互拒绝" ;; esac
+case "$out" in *"不是安装版"*|*"交互终端"*) ok "CLI uninstall 非交互拒绝" ;; *) bad "CLI uninstall 非交互拒绝" ;; esac
 out=$("${BIN[@]}" toolbox search 晚上慢)
 case "$out" in *tcpquality*|*netquality*) ok "搜索别名晚上慢命中三网" ;; *) bad "搜索别名晚上慢命中三网" ;; esac
 

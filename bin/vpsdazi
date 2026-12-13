@@ -1,6 +1,6 @@
 #!/bin/bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 3.0.2 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 3.0.3 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行；
 # 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="3.0.2"
+VPSDAZI_VERSION="3.0.3"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -88,6 +88,7 @@ VPS 搭子 · VPS新开机一条龙优化，精选常用VPS脚本合集，精选
   vpsdazi diagnose <类型> 按症状排查（slow|disk|panel|line|ssh|ipv6|reboot|oom）
   vpsdazi wizard <new|network|xui> 任务向导（脚本合集页 [19] 也可进，逐步确认，可跳过）
   vpsdazi update --check  查看发行入口
+  vpsdazi uninstall       卸载 VPS 搭子（交互确认）
   vpsdazi --version       版本
 SSH/UFW 等高风险修改会逐步确认并带安全网；未确认状态会暂停后续危险操作。
 EOF
@@ -300,12 +301,118 @@ cmd_doctor() {
     fi
   fi
   echo "修改锁：$_lock_state（实际机制 flock 优先、无 flock 时 mkdir 锁）"
+  for _kd in /root/vpsdazi-key-*; do
+    [ -d "$_kd" ] || continue
+    echo "警告：服务器上还留着临时私钥目录 $_kd。下载私钥到自己电脑后删掉整个目录：rm -rf $_kd"
+  done
   echo "系统：$(uname -srm 2>/dev/null || echo 无法确认)"
   echo "自检完成：以上只读，没有改动。"
 }
 
 cmd_uninstall() {
-  echo '本版不自动删除版本目录。请由管理员核对安装路径及备份后卸载。'; return 2
+  # 卸载：只删搭子自己的安装目录、命令入口、状态/日志/备份，删干净。
+  # 系统配置改动（防火墙、SSH、时区、日志上限、Fail2ban、Swap、网络加速、
+  # 已装软件包和工具）不回滚——卸载前明说，免得以为删了程序配置也还原。
+  local prefix="" lib_dir="" bin_link="" state="" unit_file=""
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_INSTALL_PREFIX:-}" ]; then
+    prefix="$VPSDAZI_INSTALL_PREFIX"
+  else
+    case "$VPSDAZI_HOME" in
+      */lib/vpsdazi/current) lib_dir="${VPSDAZI_HOME%/current}" ;;
+      */lib/vpsdazi/versions/*) lib_dir="${VPSDAZI_HOME%/versions/*}" ;;
+      */lib/vpsdazi) lib_dir="$VPSDAZI_HOME" ;;
+      *)
+        echo "当前是从源码目录运行（$VPSDAZI_HOME），不是安装版，没有可卸载的安装目录。"
+        echo "安装版在 /usr/local/lib/vpsdazi，命令入口 /usr/local/bin/vpsdazi；源码目录请手动删除。"
+        return 2 ;;
+    esac
+    prefix="${lib_dir%/lib/vpsdazi}"
+  fi
+  lib_dir="$prefix/lib/vpsdazi"
+  bin_link="$prefix/bin/vpsdazi"
+  state=$(state_dir)
+  unit_file="/etc/systemd/system/vpsdazi-safety-check.service"
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_SYSROOT:-}" ]; then
+    unit_file="${VPSDAZI_SYSROOT}$unit_file"
+  fi
+  # 安全校验：路径形状不对、是软链接、里面没有搭子程序，一律不删
+  case "$lib_dir" in
+    */lib/vpsdazi) ;;
+    *) echo "拒绝卸载：安装目录形状不对（$lib_dir），没有删除任何文件。"; return 2 ;;
+  esac
+  if [ -L "$lib_dir" ] || [ ! -f "$lib_dir/current/bin/vpsdazi" ]; then
+    echo "拒绝卸载：$lib_dir 不是完整的搭子安装目录（或为软链接），没有删除任何文件。"
+    echo "请管理员核对安装路径后手动处理。"
+    return 2
+  fi
+  if [ ! -t 0 ]; then
+    echo "卸载需要交互终端确认，当前不是交互终端，已拒绝。没有删除任何文件。"
+    return 2
+  fi
+  # 安全网还在倒计时时不卸载：删了状态和开机检查，自动恢复就没了
+  local _sf _unit
+  for _sf in "$state"/ssh-restore-*.state "$state/ufw-disable.state"; do
+    [ -f "$_sf" ] || continue
+    _unit=$(sed -n 's/^unit=//p' "$_sf" | head -n1)
+    if [ -n "$_unit" ] && [ "$(systemctl is-active "${_unit}.timer" 2>/dev/null | head -n1)" = "active" ]; then
+      echo "拒绝卸载：还有安全网在倒计时（$_unit，10 分钟内会自动恢复 SSH/防火墙配置）。"
+      echo "先确认能正常登录并取消安全网，或等它自动恢复完，再卸载。"
+      return 2
+    fi
+  done
+  if declare -F ui_title >/dev/null; then ui_title "卸载 VPS 搭子"; else echo "卸载 VPS 搭子"; fi
+  echo "  将删除："
+  echo "    程序目录：$lib_dir"
+  echo "    命令入口：$bin_link"
+  [ -f "$unit_file" ] && echo "    开机检查服务：$unit_file"
+  echo "    状态、日志与配置备份：$state"
+  echo "  只卸载 VPS 搭子本身，删干净不留残留。"
+  echo "  已经优化、安装的其他东西不会卸载：防火墙、SSH 端口与登录方式、"
+  echo "  时区、日志上限、Fail2ban、Swap、网络加速、已装的软件包和工具"
+  echo "  都保持原样，继续正常工作。"
+  echo ""
+  if ! confirm_danger "确定卸载 VPS 搭子吗？删掉后敲 vpsdazi 就没这个命令了（重装跑一行安装即可）。"; then
+    return 2
+  fi
+  local fail=0
+  # 先停开机检查服务，再删文件
+  if [ -f "$unit_file" ]; then
+    systemctl disable vpsdazi-safety-check.service >/dev/null 2>&1 || true
+    rm -f "$unit_file" || fail=1
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  # 命令入口只删指向搭子的软链接，不删别人的文件
+  if [ -L "$bin_link" ]; then
+    case "$(readlink "$bin_link" 2>/dev/null)" in
+      ../lib/vpsdazi/current/bin/vpsdazi|"$lib_dir"/current/bin/vpsdazi)
+        rm -f "$bin_link" || fail=1 ;;
+      *)
+        echo "提醒：命令入口 $bin_link 指向别处，不删除它，请手动核对。" ;;
+    esac
+  elif [ -e "$bin_link" ]; then
+    echo "提醒：命令入口 $bin_link 不是软链接，不删除它，请手动核对。"
+  fi
+  rm -rf "$lib_dir" || fail=1
+  case "$state" in
+    */vpsdazi) rm -rf "$state" || fail=1 ;;
+    *) echo "提醒：状态目录形状不对（$state），没有删除它。"; fail=1 ;;
+  esac
+  # 验证删干净
+  echo ""
+  if [ ! -e "$lib_dir" ] && [ ! -L "$bin_link" ]; then
+    echo "已验证：程序目录和命令入口已删除。"
+  else
+    echo "警告：有残留没删掉（程序目录 $lib_dir / 命令入口 $bin_link），请手动检查。"
+    fail=1
+  fi
+  if [ ! -e "$state" ]; then
+    echo "已验证：状态、日志与备份已删除。"
+  else
+    echo "警告：状态目录 $state 还在，请手动检查。"
+    fail=1
+  fi
+  echo "已优化、安装的其他东西保持原样，没有卸载。再见，欢迎随时重装回来。"
+  [ "$fail" -eq 0 ]
 }
 
 menu_main() {
@@ -320,9 +427,12 @@ menu_main() {
   while true; do
     ui_clear; ui_home
     while true; do
-      ui_prompt '请选择 [0-3]：'
+      ui_prompt "请选择 [$(ui_home_choice_hint)]："
       IFS= read -r input || return 0
       case "$input" in
+        u|U)
+          if cmd_uninstall; then return 0; fi
+          ui_pause; break ;;
         h|H) ui_home_detail; ui_pause; break ;;
         d|D)
           echo "按症状排查：1 慢  2 磁盘满  3 面板打不开  4 线路差  5 SSH 连不上  6 IPv6  7 重启后异常  8 OOM 被杀（回车返回）"
@@ -339,7 +449,7 @@ menu_main() {
         2) menu_toolbox; break ;;
         3) vpscmd_menu; break ;;
         0) echo "再见。"; return 0 ;;
-        *) ui_notice '输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、h 详细说明、0 退出。' ;;
+        *) ui_notice '输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、U 卸载、h 详细说明、0 退出。' ;;
       esac
     done
   done

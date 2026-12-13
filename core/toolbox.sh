@@ -2126,7 +2126,7 @@ tool_run_external() {
   if [ "$danger" -eq 1 ]; then
     case "$id" in
       nodequality|netquality)
-        echo "提醒：它还会下载后续内容并可能上传报告，耗时耗流量；重要业务机先快照或换测试机。" ;;
+        echo "提醒：它还会下载后续内容并可能上传报告，耗时耗流量；重要业务机先快照或换测试机。官方四问一路回车即默认，跑完会打印可打开的报告链接。" ;;
     esac
     tool_require_fn confirm_danger "运行 $id" || return 1
     if ! confirm_danger "确认运行 $id 吗？这是危险确认，输入 y 才继续。"; then
@@ -2213,10 +2213,17 @@ tool_run_external() {
     # shellcheck disable=SC2016 # $1..$6 是内层 bash 的位置参数，故意不展开
     ( cd "$tmpdir" && tool_run_tty bash -c 'env -i PATH="$1" HOME="$2" TERM="$3" LANG="$4" bash "$5" 2>&1 | tee "$6"; exit "${PIPESTATUS[0]}"' _ "$run_path" "${HOME:-/root}" "${TERM:-xterm}" "${LANG:-C.UTF-8}" "$script" "$tmpdir/nq.log" )
     rc=$?
-    if [ "$rc" -ne 0 ] && grep -aq 'nodequality.com/r/' "$tmpdir/nq.log" 2>/dev/null; then
-      echo "NodeQuality 测评完成，报告链接：$(grep -ao 'https://nodequality.com/r/[^ ]*' "$tmpdir/nq.log" | head -1)"
-      echo "（上游清理后退出码为 $rc，属其已知问题；报告已生成，按成功处理。）"
-      rc=0
+    _nq_link=$(grep -ao 'https://nodequality.com/r/[^[:space:]]*' "$tmpdir/nq.log" 2>/dev/null | head -1)
+    if [ -n "$_nq_link" ]; then
+      echo ""
+      echo "NodeQuality 报告链接（复制到浏览器打开）："
+      echo "$_nq_link"
+      if [ "$rc" -ne 0 ]; then
+        echo "（上游清理后退出码为 $rc，属其已知问题；报告已生成，按成功处理。）"
+        rc=0
+      fi
+    elif [ "$rc" -eq 0 ]; then
+      echo "提醒：NodeQuality 已结束但没找到报告链接（可能上传失败），上面输出即完整结果。"
     fi
   elif [ "${#run_env[@]}" -gt 0 ]; then
     ( cd "$tmpdir" && tool_run_tty env -i PATH="$run_path" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" ${http_proxy:+http_proxy="$http_proxy"} ${https_proxy:+https_proxy="$https_proxy"} ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} ${no_proxy:+no_proxy="$no_proxy"} "${run_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
@@ -2886,6 +2893,12 @@ EOF
   fi
       if [ "$f_type" != "external" ]; then
         echo "$id 状态异常（$f_status 但类型不是 external），已拒绝执行。" >&2
+        return 2
+      fi
+      # 无交互终端先拒绝：外部工具都要确认，拒绝理由以终端为准，
+      # 不让 root/资源检查抢先给出与终端无关的理由（CI 非 root 实证）。
+      if [ "$id" != "xui" ] && ! tool_is_tty; then
+        echo "$id 需要交互终端确认后才能运行（会下载后续内容，运行前单独确认）；当前不是交互终端，已拒绝执行。" >&2
         return 2
       fi
       tool_capability_check "$id" "$@" || return 2

@@ -155,46 +155,76 @@ ui_logo_line() { # 七段（每字母一段）渐变拼一行，$1=左缩进
   ui_logo_paint "$4" 3; ui_logo_paint "$5" 4; ui_logo_paint "$6" 5
   ui_logo_paint "$7" 6; printf '\n'
 }
+# 副标题逐字渐变：青蓝->紫->粉->橙->黄，按显示宽度插值；
+# 256 色终端按位置分段近似，无颜色原样输出。ANSI 不计宽度。
+ui_gradient_line() { # $1=文本 $2=左缩进空格数
+  local text="$1" indent="${2:-0}" pad=""
+  printf -v pad '%*s' "$indent" ''
+  if ! ui_color_ok; then printf '%s%s\n' "$pad" "$text"; return 0; fi
+  case "${COLORTERM:-}" in
+    truecolor|24bit) ;;
+    *)
+      case "${TERM:-}" in
+        *256color*) ;;
+        *) printf '%s%s\n' "$pad" "$text"; return 0 ;;
+      esac ;;
+  esac
+  local LC_ALL=C.UTF-8
+  local total i ch cp cw pos=0 r g b seg
+  total=$(ui_text_width "$text")
+  [ "$total" -gt 0 ] || total=1
+  printf '%s' "$pad"
+  for ((i=0;i<${#text};i++)); do
+    ch=${text:i:1}
+    printf -v cp '%d' "'$ch"
+    if ((cp<128)); then cw=1; else cw=2; fi
+    # 五个色标等距插值（位置取字符中心）
+    read -r r g b seg <<EOF
+$(awk -v p="$pos" -v w="$cw" -v t="$total" 'BEGIN{
+  x=(p+w/2)/t; if(x>1)x=1
+  split("56 189 248|139 110 240|236 72 153|249 115 22|250 204 21",st,"|")
+  seg=int(x*4); if(seg>3)seg=3; f=x*4-seg
+  split(st[seg+1],a," "); split(st[seg+2],b," ")
+  printf "%d %d %d %d", a[1]+(b[1]-a[1])*f, a[2]+(b[2]-a[2])*f, a[3]+(b[3]-a[3])*f, seg
+}')
+EOF
+    case "${COLORTERM:-}" in
+      truecolor|24bit) printf '\033[38;2;%s;%s;%sm%s' "$r" "$g" "$b" "$ch" ;;
+      *)
+        case "$seg" in
+          0) printf '\033[38;5;75m%s' "$ch" ;;
+          1) printf '\033[38;5;140m%s' "$ch" ;;
+          2) printf '\033[38;5;205m%s' "$ch" ;;
+          *) printf '\033[38;5;214m%s' "$ch" ;;
+        esac ;;
+    esac
+    pos=$((pos+cw))
+  done
+  printf '\033[0m\n'
+}
 ui_logo() {
-  local w
+  local w subtitle
   w=$(ui_width)
-  if [ "$w" -ge 52 ]; then
-    # li 定稿字形（逐字母段等宽补齐：7/7/7/7/8/6/5，共 47 列）
+  subtitle="VPS 搭子 · 陪您从新机开箱到日常使用，让 VPS 使用更省心 · v$(ui_version)"
+  if [ "$w" -ge 67 ]; then
+    # slant 字形：每字母 10 列（I 为 5 列），共 65 列，与副标题等宽；
+    # 段间空格均匀，逐列核对过宽度。
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' ' _     ' '______ ' ' _____ ' '____   ' '___     ' '_____ ' '____ '
+    ui_logo_line '  ' '__     __ ' '    ____  ' '   _____  ' '    ____  ' '    ___   ' '   _____  ' '  ___'
     # shellcheck disable=SC1003
-    ui_logo_line '  ' '| |  / ' '/ __ \ ' '/ ___/ ' '/ __ \ ' '/   |   ' '/__  /' '/  _/'
+    ui_logo_line '  ' '\ \   / / ' '   / __ \ ' '  / ___/  ' '   / __ \ ' '   /   |  ' '  /__  /  ' ' / _/'
     # shellcheck disable=SC1003
-    ui_logo_line '  ' '| | / /' ' /_/ / ' '\__ \  ' '/ / / /' ' /| |   ' '  / / ' '/ /  '
+    ui_logo_line '  ' ' \ \ / /  ' '  / /_/ / ' '  \__ \   ' '  / / / / ' '  / /| |  ' '    / /   ' '/ /  '
     # shellcheck disable=SC1003
-    ui_logo_line '  ' '| |/ / ' '____/  ' '___/ / ' ' /_/ / ' ' ___ |  ' ' / /_/' ' /   '
-    ui_logo_line '  ' '|___/  ' '/_/    ' '/____/ ' '_____/ ' '/_/  |_|' '/____/' '___/ '
+    ui_logo_line '  ' '  \ V /   ' ' / ____/  ' ' ___/ /   ' ' / /_/ /  ' ' / ___ |  ' '   / /__  ' '/ /  '
+    ui_logo_line '  ' '   \_/    ' '/_/       ' '/____/    ' '/_____/   ' '/_/  |_|  ' '  /____/  ' '___/ '
+    ui_gradient_line "$subtitle" 2
   else
     ui_paint '1;36' 'VPSDAZI' 2
-  fi
-  # 副标题：名字青色、简介灰色、版本黄色；窄终端分两行不乱
-  if [ "$w" -ge 64 ]; then
-    if ui_color_ok; then
-      printf '  \033[1;36mVPS 搭子\033[0m \033[2m· 陪您从新机开箱到日常使用，让 VPS 使用更省心 ·\033[0m \033[1;33mv%s\033[0m\n' "$(ui_version)"
-    else
-      printf '  VPS 搭子 · 陪您从新机开箱到日常使用，让 VPS 使用更省心 · v%s\n' "$(ui_version)"
-    fi
-  else
-    ui_paint '1;36' 'VPS 搭子' 2
-    if [ "$w" -ge 54 ]; then
-      if ui_color_ok; then
-        printf '  \033[2m陪您从新机开箱到日常使用，让 VPS 使用更省心\033[0m \033[1;33mv%s\033[0m\n' "$(ui_version)"
-      else
-        printf '  陪您从新机开箱到日常使用，让 VPS 使用更省心 v%s\n' "$(ui_version)"
-      fi
-    else
-      ui_paint '2' '陪您从新机开箱到日常使用，' 2
-      if ui_color_ok; then
-        printf '  \033[2m让 VPS 使用更省心 ·\033[0m \033[1;33mv%s\033[0m\n' "$(ui_version)"
-      else
-        printf '  让 VPS 使用更省心 · v%s\n' "$(ui_version)"
-      fi
-    fi
+    local _line
+    while IFS= read -r _line; do
+      ui_gradient_line "${_line#  }" 2
+    done < <(ui_wrap_text "$subtitle" 2)
   fi
   ui_rule
 }
@@ -252,7 +282,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-3.0.2}"
+  echo "${VPSDAZI_VERSION:-3.0.3}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -399,6 +429,44 @@ ui_home_info_row() { # $1=标签 $2=值
   : "$w"
 }
 
+# 首页功能项数据驱动：新增功能只往列表加一项（编号|标题|窄屏说明|宽屏说明），
+# 渲染、提示行自动跟随；退出 [0] 与卸载 [U] 固定尾部，U 永远最底下。
+UI_HOME_ITEMS=(
+  '1|VPS新开机一条龙优化|新机先选这个，配好安全与性能|刚买的 VPS 先选这个，配好更新、防火墙、时间和安全'
+  '2|精选常用VPS脚本合集|测线路、跑分、装面板，选编号运行|查 IP、测线路、跑分、装面板和证书，选编号直接运行'
+  '3|精选VPS常用命令合集|看状态、管服务端口防火墙和日志|查看服务器状态、管理服务、端口、防火墙和系统日志'
+)
+ui_home_choice_hint() {
+  local item key max=0
+  for item in "${UI_HOME_ITEMS[@]}"; do
+    key="${item%%|*}"
+    case "$key" in ''|*[!0-9]*) ;; *) [ "$key" -gt "$max" ] && max="$key" ;; esac
+  done
+  printf '0-%s' "$max"
+}
+ui_home_menu_items() {
+  local item key title desc_narrow desc_wide desc first=1
+  for item in "${UI_HOME_ITEMS[@]}"; do
+    IFS='|' read -r key title desc_narrow desc_wide <<<"$item"
+    if [ "$(ui_width)" -lt 50 ]; then desc="$desc_narrow"; else desc="$desc_wide"; fi
+    [ "$first" -eq 1 ] || echo ""
+    first=0
+    ui_menu_item "$key" "$title" "$desc"
+  done
+  echo ""
+  # 尾部固定：[0] 退出与 [U] 卸载同一行，「载」与上方 [3] 标题末字「集」同列、右端齐平（显示宽 23-25）；
+  # 窄终端放不下自动换成两行，不溢出。U 永远在最底下。
+  if [ "$(ui_width)" -lt 50 ]; then
+    ui_menu_item 0 '退出' ''
+    echo ""
+    ui_menu_item U '卸载 VPS 搭子' '不再需要时删除程序与记录'
+  elif ui_color_ok; then
+    printf '  \033[1;32m[0]\033[0m \033[1m退出\033[0m       \033[1;32m[U]\033[0m \033[1m卸载 VPS 搭子\033[0m\n'
+  else
+    printf '  [0] 退出       [U] 卸载 VPS 搭子\n'
+  fi
+}
+
 ui_home() {
   # 首页信息区：真实数据轻量读取，任一项失败显示无法确认、不崩首页；
   # SSH 端口/密码用 detect_ssh 多类证据，UFW 只读 Status 行，不猜。
@@ -488,48 +556,34 @@ ui_home() {
   for v in "$kernel_short" "$mem_text" "$ssh_text"; do
     w1=$(ui_text_width "$v"); [ "$w1" -gt "$col1" ] && col1="$w1"
   done
-  for v in "$bbr" "$pw_text"; do
+  local accel_text="无法确认"
+  case "$bbr" in bbr) accel_text="已开" ;; unknown|"") accel_text="无法确认" ;; *) accel_text="未开" ;; esac
+  for v in "$accel_text" "$pw_text"; do
     w1=$(ui_text_width "$v"); [ "$w1" -gt "$col2v" ] && col2v="$w1"
   done
   if [ "$(ui_width)" -lt 50 ]; then col1=$((col1+1)); col2v=$((col2v+1)); else col1=$((col1+2)); col2v=$((col2v+2)); fi
-  # 第二段标签等宽 4 列（BBR 补 1 空格，Disk/密码 4 列），冒号同列
+  # 第二段标签等宽 8 列（网络加速/Disk/密码），冒号同列
   if [ "$(ui_width)" -lt 50 ]; then
-    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR : $bbr"
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")网络加速: $accel_text"
     ui_home_info_row "" "CPU: $cpu_text"
     ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk: $disk_text"
     ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $pw_text"
     ui_home_info_row "" "UFW: $ufw_state"
   else
-    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR : $(ui_pad_display "$bbr" "$col2v")CPU: $cpu_text"
-    ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk: $disk_text"
-    ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $(ui_pad_display "$pw_text" "$col2v")UFW: $ufw_state"
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")网络加速: $(ui_pad_display "$accel_text" "$col2v")CPU: $cpu_text"
+    ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk    : $disk_text"
+    ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码    : $(ui_pad_display "$pw_text" "$col2v")UFW: $ufw_state"
   fi
   if [ "$(ui_width)" -ge 50 ]; then
-    ui_home_info_row "GitHub" "https://github.com/johnnyliat/vpsdazi"
     ui_home_info_row "TG" "https://t.me/JohnnyMsgBot"
+    ui_home_info_row "GitHub" "https://github.com/johnnyliat/vpsdazi"
   else
-    ui_home_info_row "GitHub" "johnnyliat/vpsdazi"
     ui_home_info_row "TG" "t.me/JohnnyMsgBot"
+    ui_home_info_row "GitHub" "johnnyliat/vpsdazi"
   fi
   ui_rule
   echo ""
-  if [ "$(ui_width)" -lt 50 ]; then
-    ui_menu_item 1 'VPS新开机一条龙优化' '新机先选这个，配好安全与性能'
-    echo ""
-    ui_menu_item 2 '精选常用VPS脚本合集' '测线路、跑分、装面板，选编号运行'
-    echo ""
-    ui_menu_item 3 '精选VPS常用命令合集' '看状态、管服务端口防火墙和日志'
-    echo ""
-    ui_menu_item 0 '退出' ''
-  else
-    ui_menu_item 1 'VPS新开机一条龙优化' '刚买的 VPS 先选这个，配好更新、防火墙、时间和安全'
-    echo ""
-    ui_menu_item 2 '精选常用VPS脚本合集' '查 IP、测线路、跑分、装面板和证书，选编号直接运行'
-    echo ""
-    ui_menu_item 3 '精选VPS常用命令合集' '查看服务器状态、管理服务、端口、防火墙和系统日志'
-    echo ""
-    ui_menu_item 0 '退出' ''
-  fi
+  ui_home_menu_items
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
     echo ""
     ui_paint '1;33' '需要管理员的操作请先 sudo -i 切管理员，再运行 vpsdazi。' 2

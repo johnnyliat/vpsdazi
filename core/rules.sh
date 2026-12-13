@@ -255,13 +255,13 @@ plan_generate() {
       if [ "$ssh_conf" = "unknown" ] || [ "${D_SSH_PORTS:-unknown}" = "unknown" ]; then
         echo "later|防火墙|SSH 端口无法确认，先确认 SSH 入口再启用防火墙，顺序不能反，否则可能把自己关在门外。$(_plan_ufw_preview)"
       elif [ -n "$ufw_block" ]; then
-        echo "later|防火墙|只预览不自动接管：${ufw_block_reason}。先逐个确认业务端口该不该对外、绑定地址是什么，再决定策略；本次不一句确认就启用默认拒绝。$(_plan_ufw_preview)"
+        echo "later|防火墙|已有业务：默认跳过，你确认清楚风险后可继续启用并保留业务端口放行。情况：${ufw_block_reason}。$(_plan_ufw_preview)"
       else
         echo "suggest|防火墙|建议先放行 SSH 端口 ${D_SSH_PORTS} 再启用最小入站策略，不默认开 80/443。$(_plan_ufw_preview)"
       fi
       ;;
     nftables|iptables)
-      echo "later|防火墙|已有 ${D_FW} 自定义规则（${fw_rules} 条，入站默认 ${fw_default}），只预览不自动接管，先分析不直接覆盖，避免和现有业务冲突。$(_plan_ufw_preview)"
+      echo "later|防火墙|已有 ${D_FW} 自定义规则（${fw_rules} 条，入站默认 ${fw_default}），已有自定义规则：默认跳过，确认后启用 UFW 会与现有规则叠加，先看清再决定。$(_plan_ufw_preview)"
       ;;
     *) echo "later|防火墙|防火墙状态无法确认，只预览不自动接管，先确认再处理。$(_plan_ufw_preview)" ;;
   esac

@@ -146,19 +146,67 @@ _exec_is_number() {
 
 _exec_is_tty() { [ -t 0 ]; }
 
-# 普通确认：回车=yes，输入 n/no 取消；非 tty 直接返回 1
+# 内部标记转人话：界面不外露 has-3xui/unknown/none/unset 等代码词
+_exec_zh() {
+  case "${1:-unknown}" in
+    yes) printf '是' ;; no) printf '否' ;;
+    unknown|'') printf '无法确认' ;;
+    none) printf '无' ;;
+    unset) printf '没设上限' ;;
+    active) printf '运行中' ;; inactive) printf '未运行' ;;
+    absent) printf '未安装' ;;
+    ufw-active) printf 'UFW 已启用' ;; ufw-inactive) printf 'UFW 未启用' ;;
+    ufw-unknown) printf 'UFW 状态无法确认' ;;
+    nftables) printf '已有 nftables 规则' ;; iptables) printf '已有 iptables 规则' ;;
+    none-detected) printf '未检测到防火墙' ;;
+    deny) printf '默认拒绝' ;; allow) printf '默认放行' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+_exec_protect_reasons_zh() {
+  local raw="${1:-}" out="" part
+  local old_ifs="${IFS-$' \t\n'}"; IFS=','
+  # shellcheck disable=SC2206
+  local -a parts=($raw)
+  IFS="$old_ifs"
+  for part in "${parts[@]}"; do
+    case "$part" in
+      has-3xui) part="有 3x-ui 面板" ;;
+      has-docker) part="有 Docker" ;;
+      has-nginx) part="有 Nginx 网站服务" ;;
+      unknown-listeners) part="有认不出进程的监听端口" ;;
+      firewall-rules) part="已有防火墙规则" ;;
+      docker-published) part="Docker 发布了端口" ;;
+      non-system-service) part="有业务服务在跑" ;;
+      unknown-evidence) part="证据不完整" ;;
+      none|'') continue ;;
+    esac
+    out="${out:+$out、}$part"
+  done
+  printf '%s' "${out:-无}"
+}
+_exec_accel_zh() { # 网络加速只说已开/未开
+  case "${1:-unknown}" in
+    bbr) printf '已开' ;; unknown|'') printf '无法确认' ;; *) printf '未开' ;;
+  esac
+}
+
+# 普通确认：回车=yes，n 取消，打错字重问不误取消；非 tty 返回 1
 confirm_yes() {
   local prompt="${1:-继续吗？}" ans
   if ! _exec_is_tty; then
     echo "没有交互终端，不执行写入。需要执行时请在终端里手动运行。"
     return 1
   fi
-  printf '%s [回车=是，n=取消] ' "$prompt"
-  IFS= read -r ans || return 1
-  case "$ans" in
-    ''|y|Y|yes|YES) return 0 ;;
-    *) echo "已取消。"; return 1 ;;
-  esac
+  while true; do
+    printf '%s [回车=是，n=取消] ' "$prompt"
+    IFS= read -r ans || return 1
+    case "$ans" in
+      ''|y|Y|yes|YES) return 0 ;;
+      n|N|no|NO) echo "已取消。"; return 1 ;;
+      *) echo "没看懂「$ans」：回车继续，n 取消。" ;;
+    esac
+  done
 }
 
 # 危险确认：必须明确输入 y 或 yes；回车/其他一律取消；非 tty 返回 1
@@ -168,12 +216,15 @@ confirm_danger() {
     echo "没有交互终端，危险操作不执行。"
     return 1
   fi
-  printf '%s [输入 y 才执行，回车=取消] ' "$prompt"
-  IFS= read -r ans || return 1
-  case "$ans" in
-    y|Y|yes|YES) return 0 ;;
-    *) echo "已取消，没有做任何修改。"; return 1 ;;
-  esac
+  while true; do
+    printf '%s [输入 y 才执行，回车=取消] ' "$prompt"
+    IFS= read -r ans || return 1
+    case "$ans" in
+      y|Y|yes|YES) return 0 ;;
+      ''|n|N|no|NO) echo "已取消，没有做任何修改。"; return 1 ;;
+      *) echo "没看懂「$ans」：输入 y 执行，回车取消。打错字不会当成同意，也不会直接取消。" ;;
+    esac
+  done
 }
 
 # ---------- 写文件助手：备份 -> 临时文件 -> mv -> 记录 ----------
@@ -459,7 +510,7 @@ _exec_apt_run() {
   local label="$1" rc message
   shift
   _exec_apt_log_path >/dev/null || { echo '无法创建安全日志，未执行 APT。' >&2; return 1; }
-  case "$label" in apt-update) message='刷新软件源';; apt-upgrade) message='升级软件包';; apt-install) message='安装缺少的组件';; *) message="$label";; esac
+  case "$label" in apt-update) message='刷新软件源';; apt-update-degraded) message='降级刷新软件源';; apt-upgrade) message='升级软件包';; apt-install|apt-install-*) message='安装缺少的组件';; *) message='执行软件包操作';; esac
   echo "  正在${message}……"
   printf '[%s] %s: %s\n' "$(date -u +%FT%TZ)" "$label" "$*" >> "$_EXEC_APT_LOG" || return 1
   "$@" >> "$_EXEC_APT_LOG" 2>&1; rc=$?
@@ -499,11 +550,23 @@ step_apt_update() {
   if ! _exec_apt_run "apt-update" apt-get -o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update; then
     # 第三方源报错降级：默认模式重试，主源可用则继续并指出坏源，
     # 不因一个第三方源整体失败；主源也坏才失败如实。
-    echo "有软件源更新报错，降级重试（主源可用就继续）……"
+    echo "有软件源更新报错，降级重试（有源能成功刷新就继续）……"
+    local _log_before=0
+    [ -f "$_EXEC_APT_LOG" ] && _log_before=$(wc -l < "$_EXEC_APT_LOG" | tr -d ' ')
     if _exec_apt_run "apt-update-degraded" apt-get -o DPkg::Lock::Timeout=60 update; then
+      # 降级成功必须核对真有源刷新成功（Hit/Get 行），全源失败时
+      # apt 默认模式也可能退出 0，不能洗成主源可用/无可升级（实机证实）。
+      local _new_log
+      _new_log=$(tail -n +"$((_log_before + 1))" "$_EXEC_APT_LOG" 2>/dev/null)
+      if ! printf '%s\n' "$_new_log" | grep -Eq '^(Hit|Get):[0-9]+ '; then
+        _EXEC_STEP_FAIL_CLASS="partial"
+        _exec_detail "所有软件源都刷新失败（常见原因：DNS 解析不了或网络不通），没有安装或升级任何包；先修 DNS/网络再重跑，详情看日志 $_EXEC_APT_LOG"
+        _exec_hist "apt-update" "fail" "降级重试无成功源（Hit/Get 为零），日志 $_EXEC_APT_LOG"
+        return 1
+      fi
       local bad_src=""
-      bad_src=$(grep -E '^Err:' "$_EXEC_APT_LOG" 2>/dev/null | grep -Eo 'https?://[^ ]+' | sort -u | head -3 | paste -sd' ' -)
-      echo "提示：部分软件源有问题${bad_src:+（$bad_src）}，主源可用，已降级继续；建议检查/移除坏源，详情看日志 $_EXEC_APT_LOG"
+      bad_src=$(printf '%s\n' "$_new_log" | grep -E '^Err:' | grep -Eo 'https?://[^ ]+' | sort -u | head -3 | paste -sd' ' -)
+      echo "提示：部分软件源有问题${bad_src:+（$bad_src）}，其余源刷新成功，已降级继续；建议检查/移除坏源，详情看日志 $_EXEC_APT_LOG"
       _exec_hist "apt-update" "degraded" "第三方源报错降级继续，坏源：${bad_src:-见日志}"
       _EXEC_APT_UPDATED="yes"; _EXEC_APT_UPDATED_AT=$(date +%s)
       return 0
@@ -582,6 +645,7 @@ _exec_apt_install_missing() {
   return 0
 }
 
+_EXEC_UPGRADE_REMAIN=""
 _exec_apt_upgrade_apply() {
   if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l _exec_apt_run "apt-upgrade" apt-get -o DPkg::Lock::Timeout=60 upgrade -y -o Dpkg::Options::=--force-confold; then
     _EXEC_STEP_FAIL_CLASS="partial"
@@ -589,7 +653,11 @@ _exec_apt_upgrade_apply() {
     _exec_hist "apt-upgrade" "fail" "upgrade 失败，部分保留（预览 ${_EXEC_UPGRADE_COUNT} 个），日志 $_EXEC_APT_LOG"
     return 1
   fi
-  _exec_hist "apt-upgrade" "upgrade" "升级命令完成，原预览 ${_EXEC_UPGRADE_COUNT} 个，日志 $_EXEC_APT_LOG"
+  # 不只验退出码：复查还剩多少可升级（被保留的包如实说，不冒充全升完）
+  local _remain_preview
+  _remain_preview=$(LC_ALL=C apt-get -s upgrade 2>/dev/null | awk '$1=="Inst"{n++} END{print n+0}')
+  case "$_remain_preview" in ''|*[!0-9]*) _EXEC_UPGRADE_REMAIN="unknown" ;; *) _EXEC_UPGRADE_REMAIN="$_remain_preview" ;; esac
+  _exec_hist "apt-upgrade" "upgrade" "升级命令完成，原预览 ${_EXEC_UPGRADE_COUNT} 个，复查剩余 ${_EXEC_UPGRADE_REMAIN} 个，日志 $_EXEC_APT_LOG"
   return 0
 }
 
@@ -772,8 +840,19 @@ step_timezone() {
   # 日志时间统一：本进程后续记录一律按上海时间写，不随改时区跳变
   export TZ=Asia/Shanghai
   # --- NTP 部分（独立，失败只跳过） ---
-  if [ "$sync" = "yes" ]; then
-    notes="$notes；时间已同步（$service）"
+  if [ "$sync" = "yes" ] && [ "$(timedatectl show -p NTP --value 2>/dev/null)" = "yes" ]; then
+    notes="$notes；时间已同步"
+  elif [ "$sync" = "yes" ]; then
+    # 同步标记残留但 NTP 开关关着：按未同步处理，真开启
+    sync="no"
+    if timedatectl set-ntp true >/dev/null 2>&1 && \
+       [ "$(timedatectl show -p NTP --value 2>/dev/null)" = "yes" ]; then
+      notes="$notes；时间同步开关原先关着，已开启（对准可能需要几分钟）"
+      _exec_hist "timezone" "ntp-on" "NTP 开关关着但有旧同步标记，已开启"
+      did=1
+    else
+      notes="$notes；时间同步开关关着且无法开启，已跳过同步部分"
+    fi
   else
     case "$service" in
       chrony|ntpd)
@@ -909,6 +988,27 @@ step_journal() {
     fi
   fi
   path=$(sysroot_path /etc/systemd/journald.conf.d/99-vpsdazi.conf)
+  # 后置 drop-in（字母序在 99 之后）会覆盖我们的上限：先算有效值，
+  # 被覆盖时明说哪份文件说了算，不写了又回滚删掉原有正确配置。
+  local _eff_use="" _eff_src="" _jf _jv
+  for _jf in "$(sysroot_path /etc/systemd/journald.conf)" "$(sysroot_path /etc/systemd/journald.conf.d)"/*.conf; do
+    [ -f "$_jf" ] || continue
+    _jv=$(sed -n 's/^[[:space:]]*SystemMaxUse[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$_jf" 2>/dev/null | tail -n1)
+    if [ -n "$_jv" ]; then _eff_use="$_jv"; _eff_src="$_jf"; fi
+  done
+  if [ -n "$_eff_use" ] && [ "$_eff_src" != "$path" ]; then
+    local _eff_bytes=""
+    case "$_eff_use" in
+      *G) _eff_bytes=$(printf '%s' "$_eff_use" | sed 's/[^0-9.]//g' | awk '{printf "%d", $1*1073741824}') ;;
+      *M) _eff_bytes=$(printf '%s' "$_eff_use" | sed 's/[^0-9.]//g' | awk '{printf "%d", $1*1048576}') ;;
+      *K) _eff_bytes=$(printf '%s' "$_eff_use" | sed 's/[^0-9.]//g' | awk '{printf "%d", $1*1024}') ;;
+    esac
+    if [ -n "$_eff_bytes" ] && [ "$_eff_bytes" -gt "$limit_bytes" ]; then
+      _EXEC_STEP_STATE="blocked"
+      _exec_detail "日志上限被另一份配置覆盖：$_eff_src 设了 $_eff_use，比建议的 ${limit_mb}M 大，它说了算；搭子不覆盖你的配置，先确认那份配置再决定"
+      return 2
+    fi
+  fi
   if [ -f "$path" ] && grep -qx "SystemMaxUse=${limit_mb}M" "$path" 2>/dev/null && \
      grep -qx "SystemMaxFileSize=${file_mb}M" "$path" 2>/dev/null; then
     _EXEC_STEP_STATE="already_ok"
@@ -921,7 +1021,7 @@ SystemMaxFileSize=${file_mb}M
 "
   if ! _exec_write_file "$path" "journal" 644 "$content"; then
     _EXEC_STEP_FAIL_CLASS="restored"
-    _exec_detail "写入日志 drop-in 失败，没有生效"
+    _exec_detail "写入日志上限配置失败，没有生效"
     return 1
   fi
   backup="$_EXEC_LAST_BACKUP"
@@ -929,7 +1029,7 @@ SystemMaxFileSize=${file_mb}M
     _exec_restore_file "$path" "$backup" "journal"
     _exec_class_after_restore
     systemctl restart systemd-journald >/dev/null 2>&1 || _EXEC_STEP_FAIL_CLASS="unconfirmed"
-    _exec_detail "重启日志服务失败，drop-in 已还原（$_EXEC_STEP_FAIL_CLASS）"
+    _exec_detail "重启日志服务失败，配置已还原（$_EXEC_STEP_FAIL_CLASS）"
     return 1
   fi
   local eff_ok=0 eff_use="" eff_file="" eff_degraded=""
@@ -960,11 +1060,11 @@ $(cat "$_jf" 2>/dev/null)"
     _exec_restore_file "$path" "$backup" "journal"
     _exec_class_after_restore
     systemctl restart systemd-journald >/dev/null 2>&1 || _EXEC_STEP_FAIL_CLASS="unconfirmed"
-    _exec_detail "验证失败：有效日志上限不是 ${limit_mb}M/${file_mb}M，drop-in 已还原（$_EXEC_STEP_FAIL_CLASS）"
+    _exec_detail "验证失败：有效日志上限不是 ${limit_mb}M/${file_mb}M，配置已还原（$_EXEC_STEP_FAIL_CLASS）"
     return 1
   fi
   _EXEC_STEP_STATE="success_verified"
-  _exec_detail "日志上限已按磁盘总量 $(_d D_DISK_TOTAL unknown) 分档设为总计 ${limit_mb}M、单文件 ${file_mb}M（drop-in，不改主配置、不主动清理旧日志，时区随系统 Asia/Shanghai）$eff_degraded"
+  _exec_detail "日志上限已按磁盘总量 $(_d D_DISK_TOTAL unknown) 分档设为总计 ${limit_mb}M、单文件 ${file_mb}M（只写配置片段，不改主配置、不主动清理旧日志）$eff_degraded"
   return 0
 }
 
@@ -1319,6 +1419,7 @@ _EXEC_SSH_SECOND_CONN=""
 _EXEC_SSH_TIMER_VERIFIED=""
 _EXEC_SSH_TIMER_CANCELLED=""
 _exec_ssh_chain_reset() {
+  _EXEC_SSH_SNAPSHOT_EPOCH=""
   _EXEC_SSH_SYNTAX_OK="unknown"; _EXEC_SSH_EFFECTIVE_OK="unknown"
   _EXEC_SSH_LISTEN_OK="unknown"; _EXEC_SSH_SECOND_CONN="unknown"
   _EXEC_SSH_TIMER_VERIFIED="unknown"; _EXEC_SSH_TIMER_CANCELLED="unknown"
@@ -1423,8 +1524,10 @@ _exec_ssh_peers() {
       n=split(lp,a,":"); port=a[n];
       if (lp!="" && index(ports, "," port ",") > 0) print pp }' | sort -u | paste -sd, -
 }
+_EXEC_SSH_SNAPSHOT_EPOCH=""
 _exec_ssh_snapshot_peers() {
   # 只拍第一次：后续重拍会把新连接也拍进基线，证据永远不成立
+  [ -n "${_EXEC_SSH_SNAPSHOT_EPOCH:-}" ] || _EXEC_SSH_SNAPSHOT_EPOCH=$(date +%s)
   [ -n "${_EXEC_SSH_PEERS_BEFORE:-}" ] && [ "$_EXEC_SSH_PEERS_BEFORE" != "unknown" ] && return 0
   case "${1:-}" in ''|unknown) _EXEC_SSH_PEERS_BEFORE="unknown"; return 0 ;; esac
   _EXEC_SSH_PEERS_BEFORE=$(_exec_ssh_peers "$1") || _EXEC_SSH_PEERS_BEFORE="unknown"
@@ -1434,6 +1537,14 @@ _exec_ssh_snapshot_peers() {
 _exec_ssh_second_conn_evidence() {
   local ports="$1" now p
   case "$ports" in ''|unknown) echo unknown; return 0 ;; esac
+  # 强证据：快照之后系统日志里有新的成功登录记录（Accepted）。
+  # 出口 NAT 轮换时源 IP 会变，纯 TCP 同源核对会误拒真登录（实机证实）；
+  # Accepted 必须通过认证，扫描器伪造不了。
+  if [ -n "${_EXEC_SSH_SNAPSHOT_EPOCH:-}" ] && command -v journalctl >/dev/null 2>&1; then
+    if journalctl -u ssh -u sshd --since "@$_EXEC_SSH_SNAPSHOT_EPOCH" --no-pager 2>/dev/null | grep -Eq 'Accepted (publickey|password|keyboard-interactive)'; then
+      echo yes; return 0
+    fi
+  fi
   now=$(_exec_ssh_peers "$ports") || { echo unknown; return 0; }
   [ "$_EXEC_SSH_PEERS_BEFORE" = "unknown" ] && { echo unknown; return 0; }
   local old_ifs="${IFS-$' \t\n'}"; IFS=','
@@ -1631,6 +1742,14 @@ _exec_ssh_safety_net_arm() {
   return 0
 }
 
+# 回滚后取消安全网：恢复验证通过才取消；没验证就留着 timer 兜底再还原一次
+_exec_cancel_safety_after_restore() { # module
+  if [ "${_EXEC_RESTORE_VERIFIED:-}" = "yes" ]; then
+    _exec_ssh_safety_net_cancel "$1" || true
+  else
+    echo "恢复未验证，安全网保留：10 分钟后会自动再还原一次，不要关这个窗口。"
+  fi
+}
 _exec_ssh_safety_net_cancel() {
   local module="${1:-ssh}" state unit
   unit=$(_exec_ssh_timer_get "$module")
@@ -1684,14 +1803,14 @@ _exec_ssh_safety_net_wait() {
     ev=$(_exec_ssh_second_conn_evidence "$ports")
     if [ "$ev" = "yes" ]; then
       _EXEC_SSH_SECOND_CONN="yes"
-      echo "程序已核对到新的 SSH 会话，第二条独立连接验证通过。"
+      echo "程序已核对到新的成功登录，第二条独立连接验证通过。"
       if _exec_ssh_safety_net_cancel "$module"; then
         echo "自动恢复已取消并验证 timer 已停，新配置正式保留。"
       fi
       return 0
     fi
     _EXEC_SSH_SECOND_CONN="unknown"; _EXEC_SSH_TIMER_CANCELLED="no"
-    echo "你已声明登录成功，但程序没核对到新会话证据（结果：$ev），输入本身不作证据。"
+    echo "你已声明登录成功，但程序没核对到新的成功登录记录，输入本身不作证据。"
     if [ "$_try" -lt 3 ]; then
       echo "常见原因：ControlMaster 复用了旧连接。请保持第二终端连着，或用 ssh -o ControlMaster=no 重新登录后再输入 1 重试（第 $_try/3 次）。"
       continue
@@ -1726,6 +1845,49 @@ _exec_sshd_include_blocked() {
   _exec_detail "SSH 主配置 /etc/ssh/sshd_config 里没有 Include sshd_config.d，drop-in 不会被 sshd 读取，写了不生效，已停止没有修改。手动补法：在主配置顶部加一行 Include /etc/ssh/sshd_config.d/*.conf，sshd -t 校验后 systemctl reload ssh，再重跑本步；搭子不自动改主配置。"
 }
 
+# 遗留安全网：上次改 SSH/UFW 后安全网还在倒计时就重跑，不能叠新改动，
+# 否则旧 timer 到点会把新配置也还原。先确认能登录、取消旧网再继续。
+_exec_leftover_safety_check() { # module statefile label
+  local module="$1" statefile="$2" label="$3" unit deadline now ans
+  [ -f "$statefile" ] || return 0
+  unit=$(sed -n 's/^unit=//p' "$statefile" | head -n1)
+  deadline=$(sed -n 's/^deadline_epoch=//p' "$statefile" | head -n1)
+  now=$(date +%s)
+  case "$deadline" in ''|*[!0-9]*) deadline=0 ;; esac
+  if [ -n "$unit" ] && [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" = "active" ]; then
+    echo "提醒：上次的${label}安全网还在倒计时（约 $(( (deadline - now + 59) / 60 )) 分钟后自动还原），现在叠加新改动会被它一起还原。"
+    if ! _exec_is_tty; then
+      _EXEC_STEP_STATE="blocked"
+      _exec_detail "遗留安全网还在倒计时，非交互不叠加新改动；确认能登录后手动取消：systemctl stop ${unit}.timer"
+      return 2
+    fi
+    printf '你已确认现在能正常登录吗？输入 y 取消旧安全网并继续，回车=这步先跳过：'
+    IFS= read -r ans || ans=""
+    case "$ans" in
+      y|Y|yes|YES)
+        if systemctl stop "${unit}.timer" >/dev/null 2>&1 && [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" != "active" ]; then
+          rm -f "$statefile" "${statefile}.fired" 2>/dev/null || true
+          _exec_safety_boot_maybe_remove
+          echo "旧安全网已取消并验证已停，继续。"
+          _exec_hist "$module" "leftover-cancelled" "重跑前取消遗留安全网 $unit"
+          return 0
+        fi
+        _EXEC_STEP_STATE="blocked"
+        _exec_detail "旧安全网取消未验证，这步先不改；手动 systemctl stop ${unit}.timer 后重跑"
+        return 2 ;;
+      *)
+        _EXEC_STEP_STATE="skipped"
+        _exec_detail "遗留安全网还在倒计时，这步先跳过；确认能登录后取消旧网或等它自动还原再重跑"
+        return 2 ;;
+    esac
+  fi
+  # timer 已不在：可能已触发还原或已取消，状态文件是残留，清理并说明
+  echo "提醒：发现上次${label}的安全网状态残留（timer 已不在，可能已自动还原），已清理残留状态，请核对当前配置。"
+  rm -f "$statefile" "${statefile}.fired" 2>/dev/null || true
+  _exec_hist "$module" "leftover-stale" "清理残留安全网状态 $statefile"
+  return 0
+}
+
 # ---------- 危险步：添加 SSH 公钥 ----------
 
 # 用户粘贴公钥（不是私钥！），校验格式后写入 authorized_keys。
@@ -1741,16 +1903,16 @@ step_ssh_pubkey() {
   echo "  然后显示公钥整行复制：Windows 用 type \$env:USERPROFILE\.ssh\id_ed25519.pub，Mac 用 cat ~/.ssh/id_ed25519.pub"
   echo "把公钥整行粘贴进来（以 ssh-ed25519 或 ssh-rsa 开头的那一行）。"
   echo "注意：是公钥，不是私钥；私钥永远不要发到服务器上。直接回车=跳过这一步。"
-  printf '公钥：'
-  IFS= read -r key || return 2
-  if [ -z "$key" ]; then
-    echo "已跳过添加公钥。"
-    return 2
-  fi
-  if ! _exec_pubkey_line_valid "$key"; then
-    echo "这行不像合法的 SSH 公钥（应以 ssh-ed25519/ssh-rsa/ecdsa 开头），没有写入。"
-    return 2
-  fi
+  while true; do
+    printf '公钥（回车跳过）：'
+    IFS= read -r key || return 2
+    if [ -z "$key" ]; then
+      echo "已跳过添加公钥。"
+      return 2
+    fi
+    if _exec_pubkey_line_valid "$key"; then break; fi
+    echo "这行不像合法的 SSH 公钥（应以 ssh-ed25519/ssh-rsa/ecdsa 开头、整行复制），没有写入。重新粘贴，或回车跳过。"
+  done
   f=$(_exec_authorized_keys)
   dir=$(dirname "$f")
   mkdir -p "$dir" 2>/dev/null || return 1
@@ -1803,6 +1965,7 @@ step_ssh_pubkey() {
 step_ssh_password_off() {
   local conf content backup other ans listen_rc
   _exec_ssh_chain_reset
+  _exec_leftover_safety_check "ssh-password-off" "$(_exec_ssh_state_file ssh-password-off)" "关密码" || return 2
   if [ "$(_d D_SSH_PASSWORD unknown)" = "no" ]; then
     _EXEC_STEP_STATE="already_ok"
     echo "密码登录已经关闭，保持现状。"
@@ -1856,8 +2019,18 @@ step_ssh_password_off() {
   fi
   # 全部管理账户公钥核查：任一 sudo 账户无公钥则禁止全局关密码
   local _adm _adm_home _adm_missing=""
-  for _adm in $(getent group sudo 2>/dev/null | cut -d: -f4 | tr ',' ' ') root; do
+  local _permit_root
+  _permit_root=$(sshd -T 2>/dev/null | sed -n 's/^permitrootlogin //p' | head -n1)
+  for _adm in "$(_exec_target_user)" root; do
     [ -n "$_adm" ] || continue
+    # 本来就不能密码登录的账户不拦：root 被 PermitRootLogin 禁止/只许密钥，
+    # 或账户密码已锁定——关密码不会把他们锁在外面（实机误拦证实）。
+    if [ "$_adm" = "root" ]; then
+      case "$_permit_root" in no|prohibit-password|without-password|forced-commands-only) continue ;; esac
+    fi
+    if [ "$(passwd -S "$_adm" 2>/dev/null | awk '{print $2}')" = "L" ]; then
+      continue
+    fi
     _adm_home=$(getent passwd "$_adm" 2>/dev/null | cut -d: -f6)
     if [ -z "$_adm_home" ] || ! _exec_ak_file_has_key "$(sysroot_path "$_adm_home/.ssh/authorized_keys")"; then
       _adm_missing="$_adm_missing $_adm"
@@ -1865,7 +2038,7 @@ step_ssh_password_off() {
   done
   if [ -n "$_adm_missing" ] && [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then
     _EXEC_STEP_STATE="blocked"
-    _exec_detail "管理账户$_adm_missing 无有效公钥，禁止全局关闭密码登录（防锁死）；先给每个管理账户加公钥并验证"
+    _exec_detail "当前/目标管理账户$_adm_missing 无有效公钥，禁止全局关闭密码登录（防锁死）；先给它加公钥并验证"
     return 2
   fi
   if ! _exec_sshd_include_ok; then _exec_sshd_include_blocked; return 2; fi
@@ -1891,22 +2064,21 @@ ChallengeResponseAuthentication no
 "
   if ! _exec_write_file "$conf" "ssh-password-off" 644 "$content"; then
     echo "写入 SSH 配置失败，没有生效。"
-    _exec_ssh_safety_net_cancel "ssh-password-off" || true
+    _EXEC_RESTORE_VERIFIED="yes"; _exec_cancel_safety_after_restore "ssh-password-off"
     _EXEC_STEP_FAIL_CLASS="restored"
     return 1
   fi
   backup="$_EXEC_LAST_BACKUP"
   if ! sshd -t 2>/dev/null; then
     echo "sshd 配置校验（语法 sshd -t）失败，正在还原配置，没有生效。"
-    _exec_ssh_safety_net_cancel "ssh-password-off" || true
     _exec_restore_file "$conf" "$backup" "ssh-password-off"
     _exec_class_after_restore
+    _exec_cancel_safety_after_restore "ssh-password-off"
     return 1
   fi
   _EXEC_SSH_SYNTAX_OK="yes"
   if ! _exec_ssh_reload; then
     echo "SSH 服务 reload 失败，正在还原配置并再次 reload。"
-    _exec_ssh_safety_net_cancel "ssh-password-off" || true
     _exec_restore_file "$conf" "$backup" "ssh-password-off"
     if _exec_ssh_reload && [ "$_EXEC_RESTORE_VERIFIED" = "yes" ]; then
       _EXEC_STEP_FAIL_CLASS="restored"
@@ -1915,11 +2087,11 @@ ChallengeResponseAuthentication no
       _EXEC_STEP_FAIL_CLASS="unconfirmed"
       echo "恢复结果未确认：请不要关这个窗口，先确认 SSH 还能登录，必要时用云控制台救援。"
     fi
+    _exec_cancel_safety_after_restore "ssh-password-off"
     return 1
   fi
   if ! sshd -T 2>/dev/null | grep -qi '^passwordauthentication no' || ! sshd -T 2>/dev/null | grep -qiE '^(kbdinteractiveauthentication|challengeresponseauthentication) no'; then
     echo "验证失败：有效配置（sshd -T）里密码登录仍未关闭（可能被主配置覆盖），正在还原配置。"
-    _exec_ssh_safety_net_cancel "ssh-password-off" || true
     _exec_restore_file "$conf" "$backup" "ssh-password-off"
     if _exec_ssh_reload && [ "$_EXEC_RESTORE_VERIFIED" = "yes" ] && \
        ! sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'; then
@@ -1930,6 +2102,7 @@ ChallengeResponseAuthentication no
       echo "恢复结果未确认：请不要关这个窗口，先确认 SSH 还能登录。"
     fi
     _exec_hist "ssh-password-off" "rollback" "sshd -T 验证未通过，恢复结果：$_EXEC_STEP_FAIL_CLASS"
+    _exec_cancel_safety_after_restore "ssh-password-off"
     return 1
   fi
   _EXEC_SSH_EFFECTIVE_OK="yes"
@@ -1940,7 +2113,6 @@ ChallengeResponseAuthentication no
     echo "实际监听已验证：SSH 端口 $(_d D_SSH_PORTS unknown) 正在监听。"
   elif [ "$listen_rc" -eq 2 ]; then
     echo "验证失败：实际监听里没有 SSH 端口 $(_d D_SSH_PORTS unknown)，正在还原配置。"
-    _exec_ssh_safety_net_cancel "ssh-password-off" || true
     _exec_restore_file "$conf" "$backup" "ssh-password-off"
     if _exec_ssh_reload && [ "$_EXEC_RESTORE_VERIFIED" = "yes" ]; then
       _EXEC_STEP_FAIL_CLASS="restored"
@@ -1950,6 +2122,7 @@ ChallengeResponseAuthentication no
       echo "恢复结果未确认：请不要关这个窗口，先确认 SSH 还能登录。"
     fi
     _exec_hist "ssh-password-off" "rollback" "实际监听缺失，恢复结果：$_EXEC_STEP_FAIL_CLASS"
+    _exec_cancel_safety_after_restore "ssh-password-off"
     return 1
   else
     _EXEC_SSH_LISTEN_OK="unknown"
@@ -1969,7 +2142,7 @@ ChallengeResponseAuthentication no
 _EXEC_SSH_SOCKET_UNIT=""
 _exec_ssh_port_rollback() {
   local conf="$1" backup="$2" new_port="$3" ufw_added="$4" reload_ok=no
-  _exec_ssh_safety_net_cancel "ssh-port" || true
+  # 先还原并验证，最后才取消安全网；恢复未确认时留 timer 兜底
   _exec_restore_file "$conf" "$backup" "ssh-port"
   if [ -n "${_EXEC_SSH_SOCKET_UNIT:-}" ]; then
     systemctl daemon-reload >/dev/null 2>&1 || true
@@ -1984,6 +2157,7 @@ _exec_ssh_port_rollback() {
         _EXEC_STEP_FAIL_CLASS="partial"
         echo "回滚未完全：iptables 新端口 $new_port 放行删不掉，请手动 iptables -D INPUT -p tcp --dport $new_port -j ACCEPT。"
         _exec_hist "ssh-port" "rollback-partial" "iptables delete $new_port 失败"
+        _exec_cancel_safety_after_restore "ssh-port"
         return 0
       fi
       _exec_hist "ssh-port" "iptables-delete" "$new_port/tcp 回滚已撤销并验证"
@@ -1998,6 +2172,7 @@ _exec_ssh_port_rollback() {
         _EXEC_STEP_FAIL_CLASS="partial"
         echo "回滚未完全：nft 新端口 $new_port 放行规则删不掉，请手动 nft list ruleset 找到 comment vpsdazi-ssh-$new_port 删除。"
         _exec_hist "ssh-port" "rollback-partial" "nft 放行规则删除失败"
+        _exec_cancel_safety_after_restore "ssh-port"
         return 0
       fi
     elif ufw delete allow "$new_port/tcp" >/dev/null 2>&1; then
@@ -2006,6 +2181,7 @@ _exec_ssh_port_rollback() {
       _EXEC_STEP_FAIL_CLASS="partial"
       echo "回滚未完全：UFW 新端口 $new_port 放行规则删不掉，请手动执行 ufw delete allow $new_port/tcp。"
       _exec_hist "ssh-port" "rollback-partial" "ufw delete allow $new_port 失败"
+      _exec_cancel_safety_after_restore "ssh-port"
       return 0
     fi
   fi
@@ -2014,6 +2190,11 @@ _exec_ssh_port_rollback() {
   else
     _exec_class_after_restore
     [ "$reload_ok" = "yes" ] || _EXEC_STEP_FAIL_CLASS="unconfirmed"
+  fi
+  if [ "$_EXEC_STEP_FAIL_CLASS" != "unconfirmed" ]; then
+    _exec_ssh_safety_net_cancel "ssh-port" || true
+  else
+    echo "恢复未确认，安全网保留：10 分钟后会自动再还原一次，不要关这个窗口。"
   fi
 }
 
@@ -2065,7 +2246,9 @@ _exec_ssh_port_early_cleanup() { # new_port kind ufw_preexisting
     _EXEC_STEP_FAIL_CLASS="restored"
     echo "已清理本次为端口 $new_port 新增的放行规则并复查不存在。"
   fi
-  if ! _exec_ssh_safety_net_cancel "ssh-port"; then
+  if [ "$still" = "yes" ]; then
+    echo "清理未完成，安全网保留兜底，状态文件不删；敲 vpsdazi doctor 查看。" >&2
+  elif ! _exec_ssh_safety_net_cancel "ssh-port"; then
     echo "安全网取消未验证，状态文件保留（不强删），10 分钟后自动恢复或敲 vpsdazi doctor 查看。" >&2
   fi
 }
@@ -2074,6 +2257,7 @@ step_ssh_port() {
   new_port="${1:-${_EXEC_SSH_NEW_PORT:-}}"
   _EXEC_SSH_SOCKET_UNIT=""; _EXEC_SSH_FW_TYPE=ufw; _EXEC_SSH_NFT_FAM=""; _EXEC_SSH_NFT_TABLE=""; _EXEC_SSH_NFT_CHAIN=""
   _exec_ssh_chain_reset
+  _exec_leftover_safety_check "ssh-port" "$(_exec_ssh_state_file ssh-port)" "改端口" || return 2
   old_ports=$(_d D_SSH_PORTS unknown)
   if [ "$old_ports" = "unknown" ] || [ -z "$old_ports" ]; then
     _EXEC_STEP_STATE="blocked"
@@ -2096,18 +2280,32 @@ step_ssh_port() {
       return 2
     fi
     local pick_port; pick_port=$(_exec_pick_ssh_port) || pick_port=""
-    if [ -n "$pick_port" ]; then
-      printf '改 SSH 端口吗？回车=不改（默认），y=改到随机端口 %s（记好这个数），输入端口号=自选如 2718（当前 %s）：' "$pick_port" "$old_ports"
-    else
-      printf '改 SSH 端口吗？回车=不改（默认），输入端口号=自选如 2718（当前 %s）：' "$old_ports"
-    fi
-    IFS= read -r new_port || return 2
-    case "$new_port" in
-      '') new_port="n" ;;
-      y|Y|yes|YES)
-        if [ -n "$pick_port" ]; then new_port="$pick_port"; echo "已选随机新端口：$new_port（结果单和 Fail2ban 会同步这个端口）";
-        else _EXEC_STEP_STATE="skipped"; _exec_detail "随机端口生成失败，没有做任何修改，可自选端口重试"; return 2; fi ;;
-    esac
+    while true; do
+      if [ -n "$pick_port" ]; then
+        printf '改 SSH 端口吗？回车=不改（默认，推荐新手），y=改到随机端口 %s（记好这个数），输入端口号=自选如 2718（当前 %s）：' "$pick_port" "$old_ports"
+      else
+        printf '改 SSH 端口吗？回车=不改（默认，推荐新手），输入端口号=自选如 2718（当前 %s）：' "$old_ports"
+      fi
+      IFS= read -r new_port || return 2
+      case "$new_port" in
+        '') new_port="n"; break ;;
+        n|N|no|NO) break ;;
+        y|Y|yes|YES)
+          if [ -n "$pick_port" ]; then new_port="$pick_port"; echo "已选随机新端口：$new_port（结果单和 Fail2ban 会同步这个端口）"; break;
+          else echo "随机端口生成失败，请输入自选端口号，或回车不改。"; continue; fi ;;
+      esac
+      if ! _exec_is_number "$new_port" || [ "${#new_port}" -gt 5 ] || [ "$new_port" -lt 1024 ] || [ "$new_port" -gt 65535 ]; then
+        echo "「$new_port」不是合法端口：要 1024-65535 的数字。重新输入，或回车不改。"
+        continue
+      fi
+      case ",$old_ports," in
+        *",$new_port,"*) echo "$new_port 就是当前端口，不用改。换一个，或回车不改。"; continue ;;
+      esac
+      case ",$(_d D_LISTENERS_TCP unknown)," in
+        *",$new_port,"*) echo "端口 $new_port 已被其他程序占用。换一个，或回车不改。"; continue ;;
+      esac
+      break
+    done
     # 本步交互已明确选择（y/端口号）即完成确认，不再二次 confirm_danger
     # 陷阱：新手输过 y 再回车会误取消。只问一次。
     [ "$new_port" != "n" ] && _EXEC_STEP_CONFIRMED="yes"
@@ -2130,7 +2328,7 @@ step_ssh_port() {
       *) _EXEC_STEP_STATE="skipped"; _exec_detail "NAT 映射未确认放行 $new_port，未切换，SSH 保持 $old_ports"; return 2 ;;
     esac
   fi
-  if ! _exec_is_number "$new_port" || [ "$new_port" -lt 1024 ] || [ "$new_port" -gt 65535 ]; then
+  if ! _exec_is_number "$new_port" || [ "${#new_port}" -gt 5 ] || [ "$new_port" -lt 1024 ] || [ "$new_port" -gt 65535 ]; then
     _EXEC_STEP_STATE="skipped"
     _exec_detail "端口不合法：$new_port（要 1024-65535），没有做任何修改"
     return 2
@@ -2475,30 +2673,28 @@ _exec_ufw_block_reason() {
   unknown_listeners=$(_d D_UNKNOWN_LISTENERS unknown)
   fw_rules=$(_d D_FW_RULES unknown)
   extra=$(_exec_ufw_extra_listeners)
-  [ "$(_d D_HAS_DOCKER unknown)" = "yes" ] && known="${known:+$known；}检测到 Docker（发布端口 ${docker_pub}，可能绕过 UFW）"
   case "$docker_pub" in
-    none) ;;
+    none) [ "$(_d D_HAS_DOCKER unknown)" = "yes" ] && known="${known:+$known；}有 Docker（没发布端口，启用后容器端口仍可能绕过 UFW）" ;;
     unknown) [ "$(_d D_HAS_DOCKER unknown)" = "yes" ] && unknown="${unknown:+$unknown；}无法确认 Docker 发布端口" ;;
-    *) known="${known:+$known；}Docker 已发布端口 ${docker_pub}" ;;
+    *) known="${known:+$known；}Docker 已发布端口 ${docker_pub}（可能绕过 UFW）" ;;
   esac
   if [ "$(_d D_PROTECT_MODE no)" = "yes" ]; then
-    known="${known:+$known；}已有未知业务，谨慎修改（$(_d D_PROTECT_REASONS unknown)）"
+    known="${known:+$known；}这台机器已有业务（$(_exec_protect_reasons_zh "$(_d D_PROTECT_REASONS unknown)")），不是空机器"
   fi
-  [ "$(_d D_HAS_3XUI unknown)" = "yes" ] && known="${known:+$known；}检测到 3x-ui 业务"
-  [ "$(_d D_HAS_NGINX unknown)" = "yes" ] && known="${known:+$known；}检测到 nginx 业务"
   case "$unknown_listeners" in
     none) ;;
     unknown) unknown="${unknown:+$unknown；}无法确认监听端口全貌" ;;
     *) known="${known:+$known；}有无法识别进程的监听端口 ${unknown_listeners}" ;;
   esac
   case "$(_d D_FW unknown)" in
-    nftables|iptables) known="${known:+$known；}已有 $(_d D_FW unknown) 自定义规则（${fw_rules} 条）" ;;
+    nftables|iptables) known="${known:+$known；}已有 $(_d D_FW unknown) 防火墙规则（${fw_rules} 条），启用 UFW 会和它叠加" ;;
     ufw-unknown|unknown) unknown="${unknown:+$unknown；}防火墙状态无法确认" ;;
-  esac
-  case "$fw_rules" in
-    ''|*[!0-9]*) unknown="${unknown:+$unknown；}现有规则条数无法确认" ;;
-    0) ;;
-    *) known="${known:+$known；}已有 ${fw_rules} 条防火墙规则" ;;
+    *)
+      case "$fw_rules" in
+        ''|*[!0-9]*) unknown="${unknown:+$unknown；}现有规则条数无法确认" ;;
+        0) ;;
+        *) known="${known:+$known；}已保存 ${fw_rules} 条 UFW 规则，启用后会一并生效" ;;
+      esac ;;
   esac
   case "$(_d D_NAT_STATE unknown)" in
     present) known="${known:+$known；}检测到 NAT 转发规则" ;;
@@ -2528,24 +2724,34 @@ _exec_ufw_block_reason() {
 
 # 预览：将保留的端口清单。只预览不接管时也展示，让用户逐个核对业务
 _exec_ufw_preview() {
-  echo "预览（只看不动）：将保留 SSH 端口 $(_d D_SSH_PORTS unknown)；现有监听 $(_d D_LISTENERS unknown)；"
-  echo "  Docker 发布 $(_d D_DOCKER_PUBLISHED unknown)；未知监听 $(_d D_UNKNOWN_LISTENERS unknown)；NAT $(_d D_NAT_STATE unknown)；"
-  echo "  现有防火墙 $(_d D_FW unknown)（规则 $(_d D_FW_RULES unknown) 条，入站默认 $(_d D_FW_DEFAULT_IN unknown)）。"
-  echo "  若将来启用默认拒绝，上面这些端口除 SSH 外都可能被拦（Docker 发布还可能绕过 UFW），所以先逐个确认。"
+  echo "  将放行保留：SSH 端口 $(_d D_SSH_PORTS unknown)"
+  local _extra; _extra=$(_exec_ufw_extra_listeners)
+  case "$_extra" in
+    none) echo "  SSH 之外没有其他对外监听端口。" ;;
+    unknown) echo "  SSH 之外是否还有监听：无法确认。" ;;
+    *) echo "  其他正在监听的端口：$_extra（继续启用时会一并放行 TCP，UDP 不在内）" ;;
+  esac
+  case "$(_d D_DOCKER_PUBLISHED unknown)" in
+    none) ;;
+    unknown) echo "  Docker 发布端口：无法确认（可能绕过 UFW）。" ;;
+    *) echo "  Docker 发布端口：$(_d D_DOCKER_PUBLISHED unknown)（可能绕过 UFW，UFW 管不住它）。" ;;
+  esac
+  echo "  启用后：没放行的入站连接会被拒绝；出站默认放行（机器往外连不受影响）。"
 }
 
 _exec_ufw_blocked_notice() {
   _EXEC_STEP_STATE="${_EXEC_UFW_BLOCK_STATE:-blocked}"
-  _exec_detail "UFW 跳过只提示，不自动接管：$1。将保留 SSH 端口 $(_d D_SSH_PORTS unknown)；监听 127.0.0.1 的服务只能本机访问，监听 0.0.0.0 的外面能连，先逐个确认业务端口再启用（Docker 发布可能绕过 UFW，云安全组是另一道门）"
+  _exec_detail "证据不足，防火墙这步先不启用：$1。先把这些确认清楚再重跑，免得把自己或业务关在门外（云安全组是另一道门，机器里改不了）"
   _exec_hist "ufw" "blocked" "$1"
 }
 
 # 失败时关闭 UFW 并验证确实 inactive；放行规则已写入属部分保留，
 # 关不掉/验不过属恢复未确认（上层会暂停危险操作）。
 _exec_ufw_rollback_disable() {
-  _exec_ufw_timer_cancel || true
+  # 先真关闭并验证，再取消安全网；关闭没验证前安全网必须留着兜底
   ufw disable >/dev/null 2>&1 || true
   if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
+    _exec_ufw_timer_cancel || true
     _EXEC_STEP_FAIL_CLASS="partial"
     echo "UFW 已关闭并验证未启用；但已写入的 SSH 放行规则保留在配置里（部分修改保留），下次启用时会生效。"
   else
@@ -2580,8 +2786,12 @@ _exec_ufw_timed_disable() {
   _EXEC_UFW_TIMER_UNIT="$unit"
   # 落盘 state，doctor/history 能看到倒计时与取消入口（同 SSH 安全网）
   printf 'unit=%s\ndeadline_epoch=%s\naction=ufw disable\nrestore_cmd=%s\n' "$unit" "$(( $(date +%s) + 600 ))" "$restore_cmd" > "$(state_dir)/ufw-disable.state" 2>/dev/null || true
-  _exec_safety_boot_install || true
-  echo "安全网已启动并验证存在：10 分钟后会自动关闭 UFW（ufw disable）。"
+  if _exec_safety_boot_install; then
+    echo "安全网已启动并验证存在（含开机检查）：10 分钟后会自动关闭 UFW。"
+  else
+    _EXEC_SAFETY_NET_UNVERIFIED="yes"
+    echo "安全网已启动并验证存在，但开机检查未验证：10 分钟内不要重启机器，重启后自动关闭可能不执行。"
+  fi
   _exec_hist "ufw" "timed-restore" "10 分钟自动关闭 UFW 已调度并验证（$unit）"
   return 0
 }
@@ -2589,6 +2799,11 @@ _exec_ufw_timed_disable() {
 _exec_ufw_timer_cancel() {
   local state
   [ -n "${_EXEC_UFW_TIMER_UNIT:-}" ] || return 0
+  if [ "$(systemctl is-active "${_EXEC_UFW_TIMER_UNIT}.service" 2>/dev/null | head -n1)" = "active" ]; then
+    echo "警告：自动关闭 UFW 已经触发，取消来不及；状态保留，看 vpsdazi doctor / history。"
+    _EXEC_SAFETY_NET_UNVERIFIED="yes"
+    return 1
+  fi
   if systemctl stop "${_EXEC_UFW_TIMER_UNIT}.timer" >/dev/null 2>&1; then
     state=$(systemctl is-active "${_EXEC_UFW_TIMER_UNIT}.timer" 2>/dev/null | head -n 1)
     if [ "$state" != "active" ]; then
@@ -2627,6 +2842,7 @@ _exec_ufw_saved_rules() {
 # 没开则先挂 timer 安全网，再默认拒绝入站，只放行 SSH 实际端口后启用（不默认开放 80/443，业务需要再手动放行）。
 step_ufw() {
   local ports confidence p status was_active=0
+  _exec_leftover_safety_check "ufw" "$(state_dir)/ufw-disable.state" "防火墙" || return 2
   ports=$(_d D_SSH_PORTS unknown)
   confidence=$(_d D_SSH_PORTS_CONFIDENCE unknown)
   if [ "$ports" = "unknown" ] || [ -z "$ports" ] || [ "$confidence" != "confirmed" ]; then
@@ -2662,9 +2878,18 @@ step_ufw() {
     echo "现有 UFW 规则（保留入口）："; printf '%s\n' "${_rules:-无法读取}"
     echo "已保存规则文件（before/user/after 含 IPv6，启用状态下均可能生效）:"
     _exec_ufw_saved_rules || echo "警告：有规则文件不可读，规则证据不完整。"
+    local _default_in
+    _default_in=$(LC_ALL=C ufw status verbose 2>/dev/null | sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' | head -n1)
+    case "$_default_in" in deny|reject) _default_in="deny" ;; allow) _default_in="allow" ;; *) _default_in="$(_d D_FW_DEFAULT_IN unknown)" ;; esac
     if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ] && [ "$_ipv6" = "no" ]; then
       _EXEC_STEP_STATE="unknown"
-      _exec_detail "UFW 已启用但 IPV6=no 且本机有全局 IPv6，双栈未验收：IPv6 入站可能未受 UFW 管理，需人工改 /etc/default/ufw IPV6=yes 后重载"
+      _exec_detail "UFW 已启用但 IPv6 开关关着且本机有全局 IPv6：IPv6 入站可能没被 UFW 管住，需人工改 /etc/default/ufw 里 IPV6=yes 后重载"
+    elif [ "$_default_in" = "allow" ]; then
+      _EXEC_STEP_STATE="unknown"
+      _exec_detail "UFW 开着，但入站默认是放行——等于没拦。先确认 SSH 已放行，再手动改默认拒绝：ufw default deny incoming；搭子不替你改现有策略"
+    elif [ "$_default_in" != "deny" ]; then
+      _EXEC_STEP_STATE="unknown"
+      _exec_detail "UFW 已启用，但入站默认策略无法确认，不冒充已验收；手动看 ufw status verbose 的 Default 行"
     else
       # 精确核对每个 SSH 端口都有入站 ALLOW Anywhere；子串/OUT/指定来源不算
       local _all_allow=1 _pp
@@ -2674,18 +2899,52 @@ step_ufw() {
       done
       if [ "$_all_allow" -eq 1 ]; then
         _EXEC_STEP_STATE="already_ok"
-        _exec_detail "UFW 已开且 SSH $ports 入站放行已精确核对（IPV6=${_ipv6:-unknown}），保持不关、不动现有规则；只放行实际需要，关掉不必要端口（80/443 不默认开放）"
+        _exec_detail "UFW 已开、入站默认拒绝，SSH $ports 放行已核对，保持现状不动现有规则；只放行实际需要的端口（80/443 不默认开放）"
       else
         _EXEC_STEP_STATE="unknown"
-        _exec_detail "UFW 已启用但 SSH $ports 入站放行未精确核对通过（可能只有出站/指定来源/子串端口规则），已启用未验收，需人工核对，不当安全"
+        _exec_detail "UFW 已启用、入站默认拒绝，但 SSH $ports 的入站放行没核对通过（可能只有出站/指定来源规则），需人工核对，不当安全"
       fi
     fi
     _exec_hist "ufw" "keep" "已启用只提示，不动规则"
     return 0
   fi
+  local _ufw_retain_extra=""
   if _exec_ufw_block_reason >/dev/null; then
-    _exec_ufw_blocked_notice "$_EXEC_UFW_BLOCK_REASON"
-    return 2
+    if [ "${_EXEC_UFW_BLOCK_STATE:-}" = "unknown" ]; then
+      # 证据不足（认不出监听/防火墙状态不明）：保留拦截，防锁死
+      _exec_print_line "风险：$_EXEC_UFW_BLOCK_REASON" 2
+      _exec_ufw_preview
+      _exec_ufw_blocked_notice "$_EXEC_UFW_BLOCK_REASON"
+      return 2
+    fi
+    # 已知业务：不封死，给知情选择。默认跳过（推荐），y 继续+二次确认
+    echo "  这台机器不是空机器，启用防火墙要先想清楚："
+    _exec_print_line "情况：$_EXEC_UFW_BLOCK_REASON" 2
+    _exec_ufw_preview
+    echo "  风险：没放行的业务端口会被拦在外面；Docker 发布的端口可能绕过 UFW、照样对外。"
+    echo "  保护：启用前先放行上面清单，10 分钟安全网会自动关闭 UFW 还原，新终端验证登录后才保留。"
+    local _ufw_choice=""
+    while true; do
+      printf '  回车=跳过（推荐，先逐个确认业务），y=我清楚风险，继续启用：'
+      IFS= read -r _ufw_choice || _ufw_choice=""
+      case "$_ufw_choice" in
+        ''|n|N|no|NO)
+          _EXEC_STEP_STATE="skipped"
+          _exec_detail "你选择先不启用防火墙，保持现状（已有业务先逐个确认端口，确认完重跑再启用）"
+          _exec_hist "ufw" "skip-business" "$_EXEC_UFW_BLOCK_REASON"
+          return 2 ;;
+        y|Y|yes|YES) break ;;
+        *) echo "  没看懂「$_ufw_choice」：回车跳过，y 继续。" ;;
+      esac
+    done
+    if ! confirm_danger "再次确认：启用 UFW 并放行上面清单的端口（SSH $ports 加其他监听端口），没列出的入站会被拒绝。确定吗？"; then
+      _EXEC_STEP_STATE="skipped"
+      _exec_detail "二次确认未通过，防火墙不启用，保持现状"
+      return 2
+    fi
+    _ufw_retain_extra=$(_exec_ufw_extra_listeners)
+    case "$_ufw_retain_extra" in none|unknown) _ufw_retain_extra="" ;; esac
+    _EXEC_STEP_CONFIRMED="yes"
   fi
   echo "启用前已保存的规则（enable 后将一并生效，不只 SSH 放行）:"
   if ! _exec_ufw_saved_rules; then
@@ -2697,12 +2956,12 @@ step_ufw() {
   command -v ufw >/dev/null 2>&1 || ufw_missing=yes
   if [ "$_EXEC_STEP_CONFIRMED" != "yes" ]; then
     if [ "$ufw_missing" = "yes" ]; then
-      confirm_danger "本机还没装 UFW。将先安装 UFW，再启用：默认拒绝入站，只放行 SSH $ports（不默认开放 80/443）；云服务器还要确认云后台安全组已放行 SSH 端口（阿里云/腾讯云/AWS/甲骨文等），确定吗？" || {
+      confirm_danger "本机还没装 UFW。将先安装 UFW，再启用：入站默认拒绝、出站默认放行，只放行 SSH $ports（不默认开放 80/443）；云服务器还要确认云后台安全组已放行 SSH 端口（阿里云/腾讯云/AWS/甲骨文等），确定吗？" || {
         _EXEC_STEP_STATE="skipped"
         _exec_detail "UFW 未安装也未启用，没有做任何修改，跳过（跳过不算未验收）"
         return 2
       }
-    elif ! confirm_danger "将启用 UFW：默认拒绝入站，只放行 SSH $ports（不默认开放 80/443）；云服务器还要确认云后台安全组已放行 SSH 端口（阿里云/腾讯云/AWS/甲骨文等），确定吗？"; then
+    elif ! confirm_danger "将启用 UFW：入站默认拒绝、出站默认放行，只放行 SSH $ports（不默认开放 80/443）；云服务器还要确认云后台安全组已放行 SSH 端口（阿里云/腾讯云/AWS/甲骨文等），确定吗？"; then
       _EXEC_STEP_STATE="skipped"
       _exec_detail "UFW 不启用，跳过（跳过不算未验收）"
       return 2
@@ -2744,6 +3003,18 @@ step_ufw() {
   # 顺序：先只放行 SSH 实际端口，再默认策略，最后启用（不默认开放 80/443）
   local -a allow_list=()
   for p in "${port_list[@]}"; do allow_list+=("$(printf '%s' "$p" | tr -d ' ')"); done
+  if [ -n "${_ufw_retain_extra:-}" ]; then
+    local _rp
+    local _old_ifs2="${IFS-$' \t\n'}"; IFS=','
+    # shellcheck disable=SC2206
+    local -a _retain_arr=($_ufw_retain_extra)
+    IFS="$_old_ifs2"
+    for _rp in "${_retain_arr[@]}"; do
+      _rp=$(printf '%s' "$_rp" | tr -d ' ')
+      _exec_is_number "$_rp" && allow_list+=("$_rp")
+    done
+    echo "将一并放行保留的业务端口：$_ufw_retain_extra（TCP）。"
+  fi
   for p in "${allow_list[@]}"; do
     if ! ufw allow "$p/tcp" >/dev/null 2>&1; then
       _EXEC_STEP_FAIL_CLASS="partial"
@@ -2797,7 +3068,7 @@ step_ufw() {
   D_FW="ufw-active"
   _EXEC_STEP_STATE="success_verified"
   _exec_hist "ufw" "enable" "只放行 SSH $ports，默认拒绝入站（不默认开放 80/443）"
-  _exec_detail "UFW 已启用：默认拒绝入站，本次只新增放行 SSH $ports、不默认开放 80/443；启用前已保存的规则（上面已列出）会一并生效，业务需要再 ufw allow 端口/tcp，云安全组是另一层"
+  _exec_detail "UFW 已启用：入站默认拒绝、出站默认放行；放行 SSH $ports${_ufw_retain_extra:+ 和保留的业务端口 $_ufw_retain_extra}，不默认开放 80/443；启用前已保存的规则一并生效，业务需要再手动放行，云安全组是另一层"
   if [ -n "${_EXEC_UFW_TIMER_UNIT:-}" ]; then
     echo "另外开一个终端新建 SSH 连接验证还能登录（现有连接不断不算验证）。"
     echo "注意：配了 ControlMaster 连接复用时请用 ssh -o ControlMaster=no 新开连接，复用旧连接不算新证据。"
@@ -2841,7 +3112,6 @@ step_ufw() {
 # python3-systemd；banaction 按防火墙选 ufw / nftables-multiport /
 # iptables-multiport。ignoreip 只含回环，动态 IP 不永久白名单。
 step_fail2ban() {
-  local ports p port_csv session_ip conf content backup was_active=0 installed_now=0 jail_port="" jail_action="" banaction=""
   local jail_ours=0 jail_maxretry="" jail_findtime="" jail_bantime=""
   ports=$(_d D_SSH_PORTS unknown)
   if ! exec_test_mode && [ "$(_d D_SSH_PORTS_CONFIDENCE unknown)" != confirmed ]; then
@@ -2870,7 +3140,6 @@ step_fail2ban() {
   conf=$(sysroot_path /etc/fail2ban/jail.d/vpsdazi-sshd.local)
   if [ -f "$conf" ]; then
     jail_port=$(sed -n 's/^port = //p' "$conf" | head -n 1 | tr -d ' ' | sed 's/^ssh$/22/;s/,ssh,/,22,/g;s/^ssh,/22,/;s/,ssh$/,22/')
-    jail_action=$(sed -n 's/^banaction = //p' "$conf" | head -n 1 | tr -d ' ')
     if grep -q '^# vpsdazi' "$conf" 2>/dev/null; then
       jail_ours=1
       jail_maxretry=$(sed -n 's/^maxretry = //p' "$conf" | head -n 1 | tr -d ' ')
@@ -2902,10 +3171,34 @@ step_fail2ban() {
         case ",$effective_port," in *",$pp,"*) ;; *) covers=no ;; esac
       done
     fi
-    if [ "$jail_status_ok" = "yes" ] && [ "$covers" = "yes" ] && \
+    # 已符合要验全：运行中 + 开机自启 + 有效参数（不只看配置文件）
+    local _f2b_enabled _eff_maxretry _eff_findtime _eff_bantime _eff_ignoreip _params_ok=yes
+    _f2b_enabled=$(systemctl is-enabled fail2ban 2>/dev/null | head -n1)
+    _eff_maxretry=$(fail2ban-client get sshd maxretry 2>/dev/null | tr -dc '0-9')
+    _eff_findtime=$(fail2ban-client get sshd findtime 2>/dev/null | tr -dc '0-9')
+    _eff_bantime=$(fail2ban-client get sshd bantime 2>/dev/null | tr -dc '0-9')
+    _eff_ignoreip=$(fail2ban-client get sshd ignoreip 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?|::1(/[0-9]{1,3})?' | tr '\n' ' ' | sed 's/ $//')
+    if [ "$jail_ours" = "1" ]; then
+      [ "$_eff_maxretry" = "5" ] && [ "$_eff_findtime" = "600" ] && [ "$_eff_bantime" = "3600" ] || _params_ok=no
+    fi
+    if [ "$jail_status_ok" = "yes" ] && [ "$covers" = "yes" ] && [ "$_params_ok" = "yes" ] && \
        { [ "$jail_ours" != "1" ] || { [ "$jail_port" = "$port_csv" ] && [ "$jail_maxretry" = "5" ] && [ "$jail_findtime" = "600" ] && [ "$jail_bantime" = "3600" ]; }; }; then
+      if [ "$_f2b_enabled" != "enabled" ] && [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then
+        # 在跑但没设开机自启：补上自启并验证，不冒充已符合
+        systemctl enable fail2ban >/dev/null 2>&1 || true
+        _f2b_enabled=$(systemctl is-enabled fail2ban 2>/dev/null | head -n1)
+        if [ "$_f2b_enabled" != "enabled" ]; then
+          _EXEC_STEP_STATE="unknown"
+          _exec_detail "Fail2ban 在运行、盯着 SSH 端口 $port_csv，但开机自启没设上（当前 ${_f2b_enabled:-无法确认}），重启后可能不防护；手动 systemctl enable fail2ban"
+          return 2
+        fi
+        _EXEC_STEP_STATE="success_verified"
+        _exec_detail "Fail2ban 已运行且盯着 SSH 端口 $port_csv，已补上开机自启并验证（10 分钟内 5 次失败封 1 小时，白名单 ${_eff_ignoreip:-回环}）"
+        _exec_hist "fail2ban" "enable-boot" "补开机自启并验证"
+        return 0
+      fi
       _EXEC_STEP_STATE="already_ok"
-      _exec_detail "Fail2ban 已运行且 sshd 防护覆盖 SSH 实际端口 $port_csv（有效端口 $effective_port，banaction ${jail_action:-未记录}），保持现状不覆盖"
+      _exec_detail "Fail2ban 已运行、开机自启，盯着 SSH 实际端口 $port_csv（10 分钟内 5 次失败封 1 小时，白名单 ${_eff_ignoreip:-回环}），保持现状"
       _exec_hist "fail2ban" "keep" "已运行且覆盖端口 $port_csv，保持现状"
       return 0
     fi
@@ -2987,11 +3280,16 @@ ignoreip = ${f2b_ignoreip:-127.0.0.1/8 ::1}
   fi
   backup="$_EXEC_LAST_BACKUP"
   # 已运行服务 enable --now 不会 reload 新 jail，必须显式 reload/restart 并验 status
+  local _f2b_reload_ok=yes
   if [ "$was_active" -eq 1 ]; then
     systemctl enable fail2ban >/dev/null 2>&1 || true
-    fail2ban-client reload sshd >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1 || true
+    # reload 失败不能让旧进程冒充新配置成功：reload 与 restart 都失败记下，
+    # 后面有效参数核对不过就回滚。
+    if ! fail2ban-client reload sshd >/dev/null 2>&1 && ! systemctl restart fail2ban >/dev/null 2>&1; then
+      _f2b_reload_ok=no
+    fi
   else
-    systemctl enable --now fail2ban >/dev/null 2>&1 || true
+    systemctl enable --now fail2ban >/dev/null 2>&1 || _f2b_reload_ok=no
   fi
   # enable --now 后服务可能还在启动：探活重试约 8 秒再判定，不一次定生死
   local _f2b_try=0 _f2b_ok=no
@@ -2999,14 +3297,30 @@ ignoreip = ${f2b_ignoreip:-127.0.0.1/8 ::1}
     if [ "$(systemctl is-active fail2ban 2>/dev/null)" = "active" ] && fail2ban-client status sshd >/dev/null 2>&1; then _f2b_ok=yes; break; fi
     _f2b_try=$((_f2b_try + 1)); sleep 1
   done
+  # 有效参数核对：进程活着不算，新配置真生效才算
+  if [ "$_f2b_ok" = "yes" ]; then
+    local _v_port _v_maxretry
+    _v_port=$(fail2ban-client get sshd port 2>/dev/null | tr -s ', ' '\n' | sed 's/^ssh$/22/' | grep -E '^[0-9]+$' | paste -sd, -)
+    _v_maxretry=$(fail2ban-client get sshd maxretry 2>/dev/null | tr -dc '0-9')
+    case ",$_v_port," in *",$port_csv,"*) ;; *) _f2b_ok=no ;; esac
+    [ "$_v_maxretry" = "5" ] || _f2b_ok=no
+    [ "$_f2b_reload_ok" = "yes" ] || _f2b_ok=no
+  fi
   if [ "$_f2b_ok" != "yes" ]; then
     _exec_restore_file "$conf" "$backup" "fail2ban"
+    local _f2b_restore_svc=no
     if [ "$was_active" -eq 0 ]; then
       systemctl stop fail2ban >/dev/null 2>&1 || true
+      [ "$(systemctl is-active fail2ban 2>/dev/null)" != "active" ] && _f2b_restore_svc=yes
     else
       systemctl restart fail2ban >/dev/null 2>&1 || true
+      local _rt=0
+      while [ "$_rt" -lt 8 ]; do
+        if [ "$(systemctl is-active fail2ban 2>/dev/null)" = "active" ] && fail2ban-client status sshd >/dev/null 2>&1; then _f2b_restore_svc=yes; break; fi
+        _rt=$((_rt + 1)); sleep 1
+      done
     fi
-    if [ "$_EXEC_RESTORE_VERIFIED" != "yes" ]; then
+    if [ "$_EXEC_RESTORE_VERIFIED" != "yes" ] || [ "$_f2b_restore_svc" != "yes" ]; then
       _EXEC_STEP_FAIL_CLASS="unconfirmed"
     elif [ "$installed_now" -eq 1 ]; then
       _EXEC_STEP_FAIL_CLASS="partial"
@@ -3017,14 +3331,17 @@ ignoreip = ${f2b_ignoreip:-127.0.0.1/8 ::1}
     _exec_hist "fail2ban" "rollback" "启动或 status 验证失败，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$(systemctl is-enabled fail2ban 2>/dev/null | head -n1)" != "enabled" ]; then
+    systemctl enable fail2ban >/dev/null 2>&1 || true
+  fi
   # shellcheck disable=SC2034 # D_* 检测字段供后续步骤读取
   D_FAIL2BAN="active"
   _EXEC_STEP_STATE="success_verified"
   _exec_hist "fail2ban" "enable" "sshd jail 实际端口 $port_csv，backend=systemd，banaction=$banaction，maxretry=5 findtime=600 bantime=3600，白名单=${f2b_ignoreip:-127.0.0.1/8 ::1}"
   if [ -n "$session_ip" ]; then
-    _exec_detail "Fail2ban 已启用：盯 SSH 实际端口 $port_csv，backend=systemd，banaction=$banaction，10 分钟内 5 次失败封 1 小时；当前会话 IP $session_ip 不写进永久白名单（动态 IP 变了会留后门），白名单 ${f2b_ignoreip:-127.0.0.1/8 ::1}"
+    _exec_detail "Fail2ban 已启用：盯 SSH 实际端口 $port_csv，10 分钟内 5 次失败封 1 小时；当前会话 IP $session_ip 不写进永久白名单（动态 IP 变了会留后门），白名单 ${f2b_ignoreip:-127.0.0.1/8 ::1}"
   else
-    _exec_detail "Fail2ban 已启用：盯 SSH 实际端口 $port_csv，backend=systemd，banaction=$banaction，10 分钟内 5 次失败封 1 小时，白名单 ${f2b_ignoreip:-127.0.0.1/8 ::1}（查看 fail2ban-client status sshd）"
+    _exec_detail "Fail2ban 已启用并开机自启：盯 SSH 实际端口 $port_csv，10 分钟内 5 次失败封 1 小时，白名单 ${f2b_ignoreip:-127.0.0.1/8 ::1}（查看 fail2ban-client status sshd）"
   fi
   return 0
 }
@@ -3124,18 +3441,16 @@ _exec_step_current() {
       ;;
     2)
       if [ "$(_d D_FW unknown)" = "ufw-active" ]; then
-        echo "UFW 已开（规则 $(_d D_FW_RULES unknown) 条），SSH 实际端口 $(_d D_SSH_PORTS unknown)"
+        echo "防火墙已开（$(_d D_FW_RULES unknown) 条规则），SSH 端口 $(_d D_SSH_PORTS unknown)"
       else
-        echo "UFW 未开（$(_d D_FW unknown)），SSH 实际端口 $(_d D_SSH_PORTS unknown)"
+        echo "防火墙未开，SSH 端口 $(_d D_SSH_PORTS unknown)$([ "$(_d D_PROTECT_MODE no)" = "yes" ] && echo '，这台机器已有业务')"
       fi
       ;;
-    3) echo "时区 $(_d D_TIMEZONE unknown)，时间同步 $(_d D_TIMESYNC unknown)（$(_d D_TIMESYNC_SERVICE unknown)）" ;;
-    4) echo "日志上限 $(_d D_JOURNAL_LIMIT unknown)，当前约 $(_d D_JOURNAL_MB unknown) MB，磁盘总量 $(_d D_DISK_TOTAL unknown)（余量约 $(_d D_DISK_FREE_GB unknown) GB）" ;;
-    5) echo "Swap $(_d D_SWAP_MB unknown) MB$([ "$(_d D_ZRAM no)" = "yes" ] && echo '（含 ZRAM）')，拥塞控制 $(_d D_BBR unknown)$([ "$(_d D_TCPFIT no)" = "yes" ] && echo '，有 tcpfit 痕迹')" ;;
-    6) echo "SSH 实际端口 $(_d D_SSH_PORTS unknown)$([ "$(_d D_SSH_SOCKET unknown)" = "yes" ] && echo '，ssh.socket 激活（override 兼容）')$([ "$(_d D_NAT_STATE unknown)" = "present" ] && echo '，检测到 NAT 别改端口')" ;;
-    7) echo "Fail2ban $(_d D_FAIL2BAN unknown)，SSH 实际端口 $(_d D_SSH_PORTS unknown)" ;;
-    8) echo "SSH 实际端口 $(_d D_SSH_PORTS unknown)$([ "$(_d D_SSH_SOCKET unknown)" = "yes" ] && echo '，ssh.socket 激活（override 兼容）')$([ "$(_d D_NAT_STATE unknown)" = "present" ] && echo '，检测到 NAT 别改端口')" ;;
-    9) echo "Fail2ban $(_d D_FAIL2BAN unknown)，SSH 实际端口 $(_d D_SSH_PORTS unknown)" ;;
+    3) echo "时区 $(_d D_TIMEZONE unknown)，时间同步 $(case "$(_d D_TIMESYNC unknown)" in yes) echo 已同步 ;; no) echo 未同步 ;; *) echo 无法确认 ;; esac)" ;;
+    4) echo "日志上限 $(_exec_zh "$(_d D_JOURNAL_LIMIT unknown)")，当前约 $(_d D_JOURNAL_MB unknown) MB，磁盘 $(_d D_DISK_TOTAL unknown)（可用约 $(_d D_DISK_FREE_GB unknown) GB）" ;;
+    5) echo "Swap $(_d D_SWAP_MB unknown) MB$([ "$(_d D_ZRAM no)" = "yes" ] && echo '（含 ZRAM）')，网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")$([ "$(_d D_TCPFIT_MANAGED no)" = "yes" ] && echo '，已由 tcpfit 调优')" ;;
+    6|8) echo "SSH 端口 $(_d D_SSH_PORTS unknown)，密码登录 $(case "$(_d D_SSH_PASSWORD unknown)" in yes) echo 开着 ;; no) echo 已关闭 ;; *) echo 无法确认 ;; esac)$([ "$(_d D_NAT_STATE unknown)" = "present" ] && echo '，有 NAT 转发，改端口要同步商家面板')" ;;
+    7|9) echo "Fail2ban $(_exec_zh "$(_d D_FAIL2BAN unknown)")，SSH 端口 $(_d D_SSH_PORTS unknown)" ;;
   esac
 }
 
@@ -3170,9 +3485,9 @@ _exec_print_line() {
 _exec_print_plan() {
   local tier fw performance ssh f2b current
   tier=$(_exec_journal_tier); tier=${tier%% *}
-  fw='未启用；确认后只放行 SSH 实际端口再启用，不默认开放 80/443'
+  fw='未启用；新机器确认后只放行 SSH 实际端口再启用，已有业务默认跳过、你确认才启用并保留业务端口'
   [ "$(_d D_FW unknown)" != ufw-active ] || fw='已启用，保留原规则'
-  performance='tcpfit 含 Swap/BBR 调优'
+  performance='用 tcpfit 调优（含 Swap 和网络加速），进入前有指引屏'
   ssh="当前 $(_d D_SSH_PORTS unknown)；回车=推荐（不改），保留原端口"
   f2b='按实际登录方式判断'
   [ "$(_d D_SSH_PASSWORD unknown)" != no ] || f2b='密码登录已关闭，保留现状'
@@ -3193,8 +3508,8 @@ _exec_print_plan() {
   else
     _jnote="建议 ${tier:-待确认} MB"
   fi
-  _exec_print_line "4. 限制日志防撑爆盘：当前 $_jcur，$_jnote，防止日志吃满小硬盘" 2
-  _exec_print_line "5. 内存网络性能优化：Swap $(_d D_SWAP_MB unknown) MB / $(_d D_BBR unknown)；$performance" 2
+  _exec_print_line "4. 限制日志防撑爆盘：当前 $(_exec_zh "$_jcur")，$_jnote，防止日志吃满小硬盘" 2
+  _exec_print_line "5. 内存网络性能优化：Swap $(_d D_SWAP_MB unknown) MB / 网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")；$performance" 2
   _exec_print_line "6. 登录端口安全设置：SSH $ssh；选改随机高位，验证防失联" 2
   _exec_print_line "7. 防爆破守护登录口：Fail2ban $f2b；限制反复试密码" 2
   # 风险线索不能被一屏方案吞掉：满盘/保护模式/已有业务单独一行提醒
@@ -3203,7 +3518,7 @@ _exec_print_plan() {
   case "$_pct" in ''|*[!0-9]*) ;; *) [ "$_pct" -ge 85 ] && _exec_print_line "注意：磁盘已用 ${_pct}%，先清理或扩容再升级。" 2 ;; esac
   _pct=$(_d D_INODE_USED_PCT unknown)
   case "$_pct" in ''|*[!0-9]*) ;; *) [ "$_pct" -ge 85 ] && _exec_print_line "注意：inode 已用 ${_pct}%，小文件可能写不进去。" 2 ;; esac
-  [ "$(_d D_PROTECT_MODE no)" = yes ] && _exec_print_line "注意：检测到已有业务，谨慎修改，升级与防火墙变更单独确认，不自动接管。" 2
+  [ "$(_d D_PROTECT_MODE no)" = yes ] && _exec_print_line "注意：这台机器已有业务，谨慎修改（$(_exec_protect_reasons_zh "$(_d D_PROTECT_REASONS unknown)")），各步默认跳过，你选 y 才改；改之前先看清。" 2
   [ "$(_d D_HAS_3XUI no)" = yes ] && _exec_print_line "已有 3x-ui：不重复安装，保留现有面板与配置。" 2
   case "$(_d D_DOCKER_PUBLISHED unknown)" in ''|none|unknown) ;; *) _exec_print_line "Docker 已发布端口可能绕过 UFW 常规规则，启用防火墙前逐个确认。" 2 ;; esac
   [ "$(_d D_SSH_PORTS unknown)" = unknown ] && _exec_print_line "SSH 实际端口无法确认：不猜端口，相关变更暂停。" 2
@@ -3219,14 +3534,22 @@ _exec_print_step_header() {
   echo ''
   if declare -F ui_section >/dev/null; then ui_section "[$module/7] $(_exec_module_title "$module")"; else echo "[$module/7] $(_exec_module_title "$module")"; fi
   _exec_print_line "现状：$(_exec_step_current "$1")" 2
-  _exec_print_line "操作：$(_exec_module_purpose "$module")" 2
+  _exec_print_line "说明：$(_exec_module_purpose "$module")" 2
 }
 _exec_step_prompt() { # 子项号 选择行文案
   _exec_print_step_header "$1"
-  _exec_print_line "操作：$2" 2
+  _exec_print_line "$2" 2
   if declare -F ui_prompt >/dev/null; then ui_prompt "  请选择："; fi
   IFS= read -r _EXEC_ANSWER || _EXEC_ANSWER="n"
 }
+# 已合适一步说明：每步都出现，不静默跳过；记 already_ok 不记跳过
+_exec_already_record() { # n title key detail
+  _exec_print_step_header "$1"
+  _EXEC_STEP_DETAIL="$4"
+  _exec_record_result "$2" "already_ok" "$3" "apply" "$4"
+  _exec_print_line "结果：已符合，保持现状 · $4" 2
+}
+_exec_is_business() { [ "$(_d D_PROTECT_MODE no)" = "yes" ]; }
 
 # B：nofile 上限并入模块5（性能步顺带，连接数上限属性能兜底）。
 # 稳妥档 65535：远高于默认 1024、足够面板/代理/网站并发，又不像百万级
@@ -3235,7 +3558,7 @@ _EXEC_NOFILE_NOTE=""
 _exec_nofile_apply() {
   _EXEC_NOFILE_NOTE=""
   if _exec_is_container; then
-    _EXEC_NOFILE_NOTE="nofile：容器环境由宿主机管理，跳过"
+    _EXEC_NOFILE_NOTE="同时打开文件数上限由宿主机管理，跳过"
     return 0
   fi
   # 分别判断 PAM(limits) 与 systemd：读全部 limits.d 与 system.conf.d，
@@ -3254,29 +3577,34 @@ _exec_nofile_apply() {
     v=$(sed -n 's/^[[:space:]]*DefaultLimitNOFILE=//p' "$f" | tail -n1 | cut -d: -f1 | tr -dc '0-9')
     [ "${v:-0}" -gt "$sysd" ] 2>/dev/null && sysd="$v"
   done
-  local wrote=""
+  local wrote="" failed=""
   if [ "$pam" -lt 65535 ]; then
     if _exec_write_file "$(sysroot_path /etc/security/limits.d/99-vpsdazi-nofile.conf)" "nofile" 644 "# vpsdazi：文件打开数上限（新登录会话生效）
 * soft nofile 65535
 * hard nofile 524288
 root soft nofile 65535
 root hard nofile 524288
-"; then wrote="PAM 65535:524288"; fi
+"; then wrote="PAM 65535:524288"; else failed="登录会话上限"; fi
   fi
   if [ "$sysd" -lt 65535 ]; then
     if _exec_write_file "$(sysroot_path /etc/systemd/system.conf.d/99-vpsdazi-nofile.conf)" "nofile" 644 "# vpsdazi：systemd 服务文件打开数上限（重启或 daemon-reexec 后生效）
 [Manager]
 DefaultLimitNOFILE=65535:524288
-"; then wrote="${wrote:+$wrote + }systemd 65535:524288"; fi
+"; then wrote="${wrote:+$wrote + }systemd 65535:524288"; else failed="${failed:+$failed、}服务上限"; fi
+  fi
+  if [ -n "$failed" ]; then
+    _EXEC_NOFILE_NOTE="同时打开文件数上限：$failed 写入失败，没有生效${wrote:+（已写好 $wrote）}，请检查磁盘/权限"
+    _exec_hist "nofile" "fail" "$failed 写入失败"
+    return 1
   fi
   if [ -z "$wrote" ]; then
-    _EXEC_NOFILE_NOTE="nofile：PAM 已有 $pam / systemd 已有 $sysd，均不低于 65535，不降低保持现状"
+    _EXEC_NOFILE_NOTE="同时打开文件数上限已够用（不低于 65535），保持现状"
     return 0
   fi
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl daemon-reexec >/dev/null 2>&1 || { _exec_hist "nofile" "warn" "daemon-reexec 失败仅提示，重启后生效"; }
   fi
-  _EXEC_NOFILE_NOTE="nofile：已设 $wrote（PAM已有$pam/systemd已有$sysd，已有更高不降低；新会话/新服务生效，改前已备份）"
+  _EXEC_NOFILE_NOTE="同时打开文件数上限已设为 65535（新登录/新服务生效，已有更高不降低）"
   _exec_hist "nofile" "set" "$wrote"
 }
 
@@ -3342,15 +3670,24 @@ step_ssh_key_optional() {
   _ak=$(_exec_authorized_keys)
   [ -f "$_ak" ] && _akn=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$_ak" 2>/dev/null || echo 0)
   if [ "${_akn:-0}" -gt 0 ]; then
-    echo "authorized_keys 里已有 $_akn 把公钥。可选 [3] 跳过生成，直接验证已有密钥登录后关密码。"
+    echo "这台机器上已经有 $_akn 把公钥。可选 [3] 不生成新的，直接验证已有密钥能登录。"
   fi
-  echo "二选一：[1] 粘贴你已有的公钥（推荐，私钥只在你自己电脑上）"
-  echo "        [2] 在服务器生成新密钥对（私钥要下载回自己电脑，下载后删服务器副本）"
-  [ "${_akn:-0}" -gt 0 ] && echo "        [3] 已有公钥，直接验证登录"
-  printf '请选择 [1]：'
-  IFS= read -r choice || return 2
+  echo "密钥登录是什么：一把钥匙文件代替密码，别人猜不到、爆破不了。"
+  echo "  [1] 自动生成新密钥（推荐新手）：搭子生成好，你把私钥下载到自己电脑桌面，"
+  echo "      以后登录带上这个文件；Windows/Mac/Linux 都能用（ed25519 格式）。"
+  echo "  [2] 粘贴你已有的公钥：私钥只在你自己电脑上，不经过服务器。"
+  [ "${_akn:-0}" -gt 0 ] && echo "  [3] 已有公钥，直接验证登录"
+  while true; do
+    printf '请选择 [回车=1 自动生成]：'
+    IFS= read -r choice || return 2
+    case "${choice:-1}" in
+      1|2) break ;;
+      3) [ "${_akn:-0}" -gt 0 ] && break; echo "没有已有公钥，选 1 生成或 2 粘贴。" ;;
+      *) echo "没看懂「$choice」：回车自动生成，2 粘贴已有公钥。" ;;
+    esac
+  done
   case "${choice:-1}" in
-    1)
+    2)
       step_ssh_pubkey; local rc=$?
       if [ "$rc" -ne 0 ] || [ "$_EXEC_STEP_STATE" != "success_verified" ]; then
         _EXEC_STEP_STATE="skipped"
@@ -3368,7 +3705,7 @@ step_ssh_key_optional() {
         return 2
       fi
       ;;
-    2)
+    1)
       local _kdate; _kdate=$(TZ=Asia/Shanghai date '+%Y%m%d')
       key_dir=$(sysroot_path "/root/vpsdazi-key-$_kdate")
       if [ -L "$key_dir" ] || { [ -e "$key_dir" ] && [ ! -d "$key_dir" ]; }; then
@@ -3404,11 +3741,18 @@ step_ssh_key_optional() {
       fi
       ip=$(hostname -I 2>/dev/null | awk '{print $1}'); [ -n "$ip" ] || ip="你的VPS地址"
       port=$(_exec_ssh_ports_known); port="${port%%,*}"; [ -n "$port" ] || port="你的SSH端口（端口无法确认，先核对）"
-      echo "密钥已生成：私钥在 /root/vpsdazi-key-$_kdate/id_ed25519（目录 700、私钥 600，说明在同目录 说明.txt）"
-      echo "把私钥下载到你自己电脑的桌面（显眼、好找）：scp -P $port root@$ip:/root/vpsdazi-key-$_kdate/id_ed25519 ./id_ed25519"
-      echo "下载后先收紧权限（否则报 Permissions too open）：chmod 600 ./id_ed25519"
-      echo "然后用它登录验证：ssh -i ./id_ed25519 -p $port root@$ip"
-      echo "下载并验证成功后，删掉服务器上的私钥副本：rm -rf /root/vpsdazi-key-$_kdate"
+      echo "密钥已生成。接下来把私钥下载到你自己电脑的桌面（显眼、好找，不会丢）："
+      echo "  Mac/Linux：在自己电脑打开终端，粘贴这一行下载到桌面："
+      echo "  scp -P $port $(_exec_target_user)@$ip:/root/vpsdazi-key-$_kdate/id_ed25519 ~/Desktop/id_ed25519"
+      echo "  再收紧权限：chmod 600 ~/Desktop/id_ed25519"
+      echo "  然后另开终端验证登录（不要关当前窗口）："
+      echo "  ssh -i ~/Desktop/id_ed25519 -p $port $(_exec_target_user)@$ip"
+      echo "  Windows：打开 PowerShell，粘贴这一行下载到桌面："
+      echo "  scp -P $port $(_exec_target_user)@$ip:/root/vpsdazi-key-$_kdate/id_ed25519 \$env:USERPROFILE\\Desktop\\id_ed25519"
+      echo "  然后另开 PowerShell 验证登录："
+      echo "  ssh -i \$env:USERPROFILE\\Desktop\\id_ed25519 -p $port $(_exec_target_user)@$ip"
+      echo "  能登录后回来输入 1；搭子会删掉服务器上的私钥副本，只留你桌面那份。"
+      echo "  私钥就是钥匙本身：不要发给任何人，不要上传网盘公开链接。"
       _exec_ssh_snapshot_peers "$(_exec_ssh_ports_known)"
       printf '第二终端用这把密钥登录成功请输入 1（回车=未验证，不关密码）：'
       IFS= read -r ans || ans=""
@@ -3452,8 +3796,34 @@ step_tcpfit() {
     _exec_detail "tool_run 不可用，tcpfit 跳过"
     return 2
   fi
-  echo "运行 tcpfit（自带菜单，含 Swap、BBR 与网络调优）。"
-  echo "告知：tcpfit 会常驻命令 /usr/local/bin/tcpfit 并可能装 initcwnd 开机服务，退出后仍在；结果按基础参数/BBR/fq/整形/Swap 分项核验。"
+  echo "进入 tcpfit 前先看懂怎么选（它自带英文菜单）："
+  echo "  [1] 一键调优（菜单默认回车，约 10 分钟）：自动测速找最佳参数，含基础调优、"
+  echo "      网络加速（BBR）和整形；小内存没 Swap 时结尾会问要不要建（回车=建 2GB，0=不建）。"
+  echo "      新机器推荐选这个，一路回车用默认即可；中途会问带宽/用途，回车=自动测/默认。"
+  echo "  [2] 基础调优（约 1 分钟）：只开网络加速（BBR）+ 基础网络参数，不建 Swap、不测速。"
+  echo "      已有业务、只想快速开加速的选这个；问用途和带宽时回车=自动探测。"
+  echo "  [0] 退出 tcpfit 菜单，回到一条龙。"
+  if [ "$(_d D_PROTECT_MODE no)" = "yes" ]; then
+    echo "  建议：这台机器已有业务，选 [2] 基础调优更稳妥；一键调优会测速耗流量、改动更多。"
+  else
+    echo "  建议：新机器选 [1] 一键调优，按机器情况自动配 Swap 和网络加速。"
+  fi
+  echo "  说明：tcpfit 会常驻一个命令并可能装开机服务，退出后仍在；跑完搭子会核对结果。"
+  if _exec_is_tty; then
+    local _guide_ans=""
+    while true; do
+      printf '看懂了按回车进入 tcpfit 菜单，n=不运行跳过这步：'
+      IFS= read -r _guide_ans || _guide_ans="n"
+      case "$_guide_ans" in
+        ''|y|Y) break ;;
+        n|N|no|NO)
+          _EXEC_STEP_STATE="skipped"
+          _exec_detail "你选择不运行 tcpfit，性能保持现状"
+          return 2 ;;
+        *) echo "没看懂「$_guide_ans」：回车进入，n 跳过。" ;;
+      esac
+    done
+  fi
   # iperf3 守护：记录原状态，跑后只停本次新启的（5201 无鉴权）
   if declare -F tool_iperf3_guard_begin >/dev/null 2>&1; then tool_iperf3_guard_begin; fi
   # 一条龙第 5 步已确认过，跳过工具层二次确认，避免回车误取消
@@ -3472,7 +3842,7 @@ step_tcpfit() {
       local _cc_now _swap_now
       _cc_now=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)
       _swap_now=$(awk 'NR>1{s+=$3} END{printf "%d", s/1024}' "$(sysroot_path /proc/swaps)" 2>/dev/null || echo 0)
-      if [ "${_swap_now:-0}" -le 0 ] && [ "$(_d D_ZRAM no)" != "yes" ]; then _missing="Swap"; fi
+      if [ "$(_d D_ZRAM no)" != "yes" ] && ! _exec_swap_reasonable; then _missing="Swap（现有 ${_swap_now:-0} MB 偏小或没有）"; fi
       # 内核不支持 BBR（available 无 bbr）：不问兜底，如实写保持现状
       local _bbr_unsupported=""
       if [ "$_cc_now" != "bbr" ] && [ "$(_d D_BBR_AVAILABLE unknown)" = "no" ]; then
@@ -3486,9 +3856,11 @@ step_tcpfit() {
           case "$_ans" in
             ''|y|Y)
               _EXEC_PERF_FALLBACK=yes
-              case "$_missing" in *Swap*) step_swap "${_EXEC_SWAP_SIZE_MB:-1024}" || true ;; esac
-              case "$_missing" in *BBR*) step_bbr || true ;; esac
+              local _fb_rc=0
+              case "$_missing" in *Swap*) step_swap "${_EXEC_SWAP_SIZE_MB:-1024}" || _fb_rc=1 ;; esac
+              case "$_missing" in *BBR*) step_bbr || _fb_rc=1 ;; esac
               _EXEC_PERF_FALLBACK=""
+              [ "$_fb_rc" -eq 0 ] || _fb_note="；兜底补齐有失败项，见上面输出"
               if command -v detect_collect >/dev/null 2>&1; then detect_collect; fi
               _fb_note="；兜底补齐后 Swap $(_d D_SWAP_MB unknown) MB / 拥塞控制 $(_d D_BBR unknown)"
               break ;;
@@ -3501,15 +3873,19 @@ step_tcpfit() {
       elif [ -n "$_missing" ]; then
         _fb_note="；$_missing 未启用"
       fi
-      echo "tcpfit 分项核验：拥塞控制=$(_d D_BBR unknown) 队列=$(_d D_QDISC unknown) Swap=$(_d D_SWAP_MB unknown)MB 整形=$(command -v tc >/dev/null 2>&1 && tc qdisc show 2>/dev/null | head -1 || echo unknown) 基础参数=$( [ -f "$(sysroot_path /etc/sysctl.d/99-tcpfit.conf)" ] && echo 已写99-tcpfit.conf || echo 未见tcpfit配置 )"
-      _exec_nofile_apply
+      echo "tcpfit 结果核对：网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")，Swap $(_d D_SWAP_MB unknown) MB，基础参数 $( [ -f "$(sysroot_path /etc/sysctl.d/99-tcpfit.conf)" ] && echo 已写入 || echo 未见 tcpfit 配置 )"
+      local _nofile_rc=0
+      _exec_nofile_apply || _nofile_rc=1
       # 状态如实：Swap 与 BBR 都到位才 success_verified；内核不支持 BBR
       # 或仍缺项时标 skipped/unknown，不冒充已完成并验证
       local _swap_ok=no _bbr_ok=no
-      { [ "$(_d D_SWAP_MB 0)" != "0" ] && [ "$(_d D_SWAP_MB unknown)" != unknown ]; } || [ "$(_d D_ZRAM no)" = "yes" ] && _swap_ok=yes
+      if [ "$(_d D_ZRAM no)" = "yes" ] || _exec_swap_reasonable; then _swap_ok=yes; fi
       [ "$(_d D_BBR unknown)" = "bbr" ] && _bbr_ok=yes
-      if [ "$_swap_ok" = yes ] && [ "$_bbr_ok" = yes ]; then
+      if [ "$_swap_ok" = yes ] && [ "$_bbr_ok" = yes ] && [ "${_nofile_rc:-0}" -eq 0 ] && \
+         case "$_iperf_note" in *残留*|*仍在监听*|*没停掉*) false ;; *) true ;; esac; then
         _EXEC_STEP_STATE="success_verified"
+      elif [ "$_swap_ok" = yes ] && [ "$_bbr_ok" = yes ]; then
+        _EXEC_STEP_STATE="unknown"
       elif [ -n "$_bbr_unsupported" ] && [ "$_swap_ok" = yes ]; then
         _EXEC_STEP_STATE="skipped"
       elif [ "$(_d D_SWAP_MB unknown)" = unknown ] || [ "$(_d D_BBR unknown)" = unknown ]; then
@@ -3517,7 +3893,7 @@ step_tcpfit() {
       else
         _EXEC_STEP_STATE="skipped"
       fi
-      _exec_detail "tcpfit 已退出，当前 Swap $(_d D_SWAP_MB unknown) MB / 拥塞控制 $(_d D_BBR unknown)${_fb_note}；$_EXEC_NOFILE_NOTE；$_iperf_note"
+      _exec_detail "tcpfit 已退出，当前 Swap $(_d D_SWAP_MB unknown) MB / 网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")${_fb_note}；$_EXEC_NOFILE_NOTE；$_iperf_note"
       _exec_hist "tcpfit" "run" "一条龙模块5 运行 tcpfit 原代码"
       return 0
       ;;
@@ -3555,7 +3931,7 @@ _exec_oneclick_finish() {
   for line in "${_EXEC_RESULTS[@]}"; do
     _exec_print_line "$line" 2
   done
-  _exec_print_line "性能现状：当前 Swap $(_d D_SWAP_MB unknown) MB / 拥塞控制 $(_d D_BBR unknown)" 2
+  _exec_print_line "性能现状：Swap $(_d D_SWAP_MB unknown) MB / 网络加速 $(_exec_accel_zh "$(_d D_BBR unknown)")" 2
   for i in "${!_EXEC_RESULT_STATES[@]}"; do
     case "${_EXEC_RESULT_STATES[$i]}" in
       success_verified|already_ok) n_ok=$((n_ok + 1)) ;;
@@ -3626,7 +4002,6 @@ _run_oneclick_locked() {
   local n title key fn rc
   _EXEC_DANGER_STOPPED=0
   exec_banner
-  # 日志时间统一上海：从一开始就固定，改时区前后记录不跳变
   export TZ=Asia/Shanghai
   _EXEC_RESULTS=(); _EXEC_RESULT_STATES=(); _EXEC_RESULT_KEYS=(); _EXEC_RESULT_PLANNED=(); _EXEC_RESULT_DETAILS=()
   _EXEC_ANY_FAIL=0
@@ -3638,6 +4013,8 @@ _run_oneclick_locked() {
   _EXEC_SSH_NEW_PORT=""
   _EXEC_PKG_MODE="lean"
   _EXEC_PERF_CHOICE=""
+  _EXEC_SSH_SNAPSHOT_EPOCH=""
+  _EXEC_SSH_PEERS_BEFORE=""
   if command -v detect_collect >/dev/null 2>&1; then
     detect_collect
   fi
@@ -3647,9 +4024,23 @@ _run_oneclick_locked() {
     return 1
   fi
   if ! exec_test_mode; then
-    if declare -F ui_prompt >/dev/null; then ui_prompt '开始逐项优化？[Y/n]：'; else printf '开始逐项优化？[Y/n]：'; fi
-    local start_answer; IFS= read -r start_answer || return 2
-    case "$start_answer" in ''|y|Y) ;; *) echo '已取消，未修改系统。'; return 2;; esac
+    echo "接下来一步一步走完 7 步：每步先看现状，已合适的保持现状，"
+    echo "需要改的会说明为什么、改什么，回车就是推荐选择，打错字会重问。"
+    if _exec_is_business; then
+      echo "这台机器已有业务：各步默认跳过（回车不改），你选 y 才改，先看清再动。"
+    else
+      echo "新机器：各步默认按推荐执行（回车即可），不想做的选 n 跳过。"
+    fi
+    local start_answer=""
+    while true; do
+      if declare -F ui_prompt >/dev/null; then ui_prompt '开始逐项优化？[回车开始，n 取消]：'; else printf '开始逐项优化？[回车开始，n 取消]：'; fi
+      IFS= read -r start_answer || return 2
+      case "$start_answer" in
+        ''|y|Y|yes|YES) break ;;
+        n|N|no|NO) echo '已取消，未修改系统。'; return 2 ;;
+        *) echo "没看懂「$start_answer」：回车开始，n 取消。" ;;
+      esac
+    done
   fi
   if declare -F baseline_save >/dev/null 2>&1; then
     baseline_save pre >/dev/null 2>&1 || echo "警告：操作前基线保存失败，结果单不受影响。"
@@ -3666,128 +4057,263 @@ _run_oneclick_locked() {
       7) title="防爆破守护登录口"; key="fail2ban"; fn="step_fail2ban" ;;
     esac
     _EXEC_STEP_CONFIRMED=""
+    rc=0
     if ! exec_test_mode && declare -F detect_collect >/dev/null; then detect_collect; fi
     if [ "$_EXEC_DANGER_STOPPED" -eq 1 ] && [ "$n" -ge 6 ]; then
       _exec_print_step_header "$n"
       _exec_skip_record "$n" "$title" "$key" "前一步恢复/状态未确认，安全暂停，跳过这步不做修改"
       continue
     fi
-    # 编排统一：生产与测试同一路径（2/6/7 步内确认、3/4/5 已合适跳过记录）
-    if true; then
-      case "$n" in
-        2)
-          _exec_print_step_header 2
-          _exec_run_step "$title" "$fn" "$key" apply; rc=$?
-          _exec_maybe_danger_stop "$key" "$rc"; continue ;;
-        6)
-          _exec_print_step_header 6
-          _exec_run_step "$title" "$fn" "$key" optional; rc=$?
-          _exec_maybe_danger_stop "$key" "$rc"; continue ;;
-        3)
-          if [ "$(_d D_TIMEZONE unknown)" = Asia/Shanghai ] && [ "$(_d D_TIMESYNC unknown)" = yes ]; then _exec_skip_record "$n" "$title" "$key" '上海时区且已同步，保持现状'; continue; fi ;;
-        4)
-          local jcur jrec jmb
-          jcur=$(_d D_JOURNAL_LIMIT unknown); jrec=$(_exec_journal_tier); jrec=${jrec%% *}
-          if [[ "$jcur" =~ ^([0-9]+)M$ ]] && [[ "$jrec" =~ ^[0-9]+$ ]]; then
-            jmb=${BASH_REMATCH[1]:-0}
-            jmb=${jcur%M}
-            if [ "$jmb" -gt 0 ] && [ "$jmb" -le "$jrec" ]; then _exec_skip_record "$n" "$title" "$key" '现有日志上限合理，保持现状'; continue; fi
-          fi ;;
-        5)
-          # 跳过细化：Swap 达标且（BBR 已开 / 内核不支持 BBR / 容器改不了 /
-          # tcpfit 已调优接管）都不再反复问跑 tcpfit
-          if { _exec_swap_reasonable || [ "$(_d D_ZRAM unknown)" = yes ]; } && \
-             { [ "$(_d D_BBR unknown)" = bbr ] || [ "$(_d D_BBR_AVAILABLE unknown)" = no ] || _exec_is_container || [ "$(_d D_TCPFIT_MANAGED no)" = yes ]; }; then
-            _EXEC_PERF_CHOICE=none; _exec_skip_record "$n" "$title" "$key" '现有 Swap/ZRAM 已合适，BBR 已开/不支持/容器/tcpfit 已接管，保持现状'; continue
-          fi ;;
-        7)
-          if [ "$(_d D_SSH_PASSWORD unknown)" = no ]; then
-            _exec_skip_record "$n" "$title" "$key" '密码登录已关闭，保留现有防护'; continue
-          fi
-          _exec_print_step_header 7
-          _exec_run_step "$title" "$fn" "$key" apply; rc=$?
-          _exec_maybe_danger_stop "$key" "$rc"; continue ;;
-      esac
-    fi
-    if [ "$_EXEC_DANGER_STOPPED" -eq 1 ] && [ "$n" -ge 6 ]; then
-      _exec_step_prompt "$n" "回车=推荐（安全暂停，跳过这步），n=同样跳过："
-      _exec_skip_record "$n" "$title" "$key" "前一步恢复结果未确认，暂停危险操作"
-      continue
-    fi
     case "$n" in
       1)
         while true; do
-          _exec_step_prompt "$n" "回车=推荐（精简基础包+升级），a=全能包+升级，n=跳过："
-          case "$_EXEC_ANSWER" in
-            ''|y|Y) _EXEC_PKG_MODE="lean"; _EXEC_ANSWER="y"; break ;;
-            a|A|all) _EXEC_PKG_MODE="full"; _EXEC_ANSWER="y"; break ;;
-            n|N|no|NO) _EXEC_ANSWER="n"; break ;;
-            *) echo "请输入回车（精简）、a（全能）或 n（跳过）。" ;;
-          esac
+          if _exec_is_business; then
+            _exec_step_prompt "$n" "为什么：补齐常用命令、修安全漏洞。已有业务默认不升级：回车=跳过（推荐），y=精简包+升级（只补必需命令，先预览再确认），a=全能包+升级（多装常用工具，占盘更多）："
+            case "$_EXEC_ANSWER" in
+              ''|n|N|no|NO) _EXEC_ANSWER="n"; break ;;
+              y|Y|yes|YES) _EXEC_PKG_MODE="lean"; _EXEC_ANSWER="y"; break ;;
+              a|A|all) _EXEC_PKG_MODE="full"; _EXEC_ANSWER="y"; break ;;
+              *) echo "没看懂「$_EXEC_ANSWER」：回车跳过，y 精简，a 全能。" ;;
+            esac
+          else
+            _exec_step_prompt "$n" "为什么：补齐常用命令、修安全漏洞，新机先更新再装东西更稳。回车=推荐（精简基础包+升级，只补必需命令），a=全能包+升级（多装常用工具，占盘更多），n=跳过："
+            case "$_EXEC_ANSWER" in
+              ''|y|Y|yes|YES) _EXEC_PKG_MODE="lean"; _EXEC_ANSWER="y"; break ;;
+              a|A|all) _EXEC_PKG_MODE="full"; _EXEC_ANSWER="y"; break ;;
+              n|N|no|NO) _EXEC_ANSWER="n"; break ;;
+              *) echo "没看懂「$_EXEC_ANSWER」：回车精简，a 全能，n 跳过。" ;;
+            esac
+          fi
         done
         if [ "$_EXEC_ANSWER" = "n" ]; then
-          _exec_skip_record "$n" "$title" "$key" "用户跳过"
+          _exec_skip_record "$n" "$title" "$key" "你选择跳过，软件源和组件保持现状"
           rc=2
         else
           _EXEC_STEP_CONFIRMED="yes"
           _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
         fi
         ;;
-      5)
-        while true; do
-          _exec_step_prompt "$n" "回车/y 运行 tcpfit（含 Swap、BBR 调优；会自装常驻命令 /usr/local/bin/tcpfit 并可能装开机服务，测试耗流量），n 跳过："
-          case "$_EXEC_ANSWER" in
-            ''|y|Y|yes|YES) _EXEC_PERF_CHOICE="tcpfit"; _EXEC_STEP_CONFIRMED="yes"
-               _exec_run_step "$title" "$fn" "$key" "optional"; rc=$?; break ;;
-            n|N|no|NO) _EXEC_PERF_CHOICE="none"; _exec_skip_record "$n" "$title" "$key" "用户跳过 tcpfit"; rc=2; break ;;
-            *) echo "没看懂「$_EXEC_ANSWER」：回车或 y 运行 tcpfit，n 跳过。打错字不会当成同意。" ;;
-          esac
-        done
-        ;;
-      *)
-        while true; do
-          _exec_step_prompt "$n" "回车=推荐（执行这步），n=跳过："
-          case "$_EXEC_ANSWER" in
-            ''|y|Y|yes|YES) _EXEC_ANSWER="y"; break ;;
-            n|N|no|NO) _EXEC_ANSWER="n"; break ;;
-            *) echo "请输入回车执行，或 n 跳过。" ;;
-          esac
-        done
-        if [ "$_EXEC_ANSWER" = "n" ]; then
-          _exec_skip_record "$n" "$title" "$key" "用户跳过"
-          rc=2
+      2)
+        _exec_print_step_header 2
+        if [ "$(_d D_FW unknown)" != "ufw-active" ] && ! _exec_is_business && ! _exec_ufw_block_reason >/dev/null; then
+          echo "  为什么：只留必要的网络入口，扫描和爆破少很多。启用前先放行 SSH，"
+          echo "  带 10 分钟安全网，新终端验证能登录后才保留。"
+          while true; do
+            printf '  回车=推荐（启用防火墙，只放行 SSH %s），n=跳过：' "$(_d D_SSH_PORTS unknown)"
+            IFS= read -r _EXEC_ANSWER || _EXEC_ANSWER="n"
+            case "$_EXEC_ANSWER" in
+              ''|y|Y|yes|YES) _EXEC_STEP_CONFIRMED="yes"; break ;;
+              n|N|no|NO) break ;;
+              *) echo "  没看懂「$_EXEC_ANSWER」：回车启用，n 跳过。" ;;
+            esac
+          done
+          if [ "$_EXEC_STEP_CONFIRMED" != "yes" ]; then
+            _exec_skip_record "$n" "$title" "$key" "你选择先不启用防火墙，保持现状"
+            rc=2
+          else
+            _exec_run_step "$title" "$fn" "$key" apply; rc=$?
+          fi
         else
+          _exec_run_step "$title" "$fn" "$key" apply; rc=$?
+        fi
+        ;;
+      3)
+        if [ "$(_d D_TIMEZONE unknown)" = Asia/Shanghai ] && [ "$(_d D_TIMESYNC unknown)" = yes ]; then
+          _exec_already_record "$n" "$title" "$key" '上海时区且时间已同步，不用改'
+          rc=0
+        else
+          while true; do
+            if _exec_is_business; then
+              _exec_step_prompt "$n" "为什么：日志时间对得上、证书和定时任务不出错。已有业务默认不改：回车=跳过，y=设为上海时区并开启时间同步："
+              case "$_EXEC_ANSWER" in
+                ''|n|N|no|NO) _EXEC_ANSWER="n"; break ;;
+                y|Y|yes|YES) _EXEC_ANSWER="y"; break ;;
+                *) echo "没看懂「$_EXEC_ANSWER」：回车跳过，y 执行。" ;;
+              esac
+            else
+              _exec_step_prompt "$n" "为什么：日志时间对得上、证书和定时任务不出错。回车=推荐（设为上海时区并开启时间同步），n=跳过："
+              case "$_EXEC_ANSWER" in
+                ''|y|Y|yes|YES) _EXEC_ANSWER="y"; break ;;
+                n|N|no|NO) _EXEC_ANSWER="n"; break ;;
+                *) echo "没看懂「$_EXEC_ANSWER」：回车执行，n 跳过。" ;;
+              esac
+            fi
+          done
+          if [ "$_EXEC_ANSWER" = "n" ]; then
+            _exec_skip_record "$n" "$title" "$key" "你选择跳过，时区和同步保持现状"
+            rc=2
+          else
+            _EXEC_STEP_CONFIRMED="yes"
+            _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
+          fi
+        fi
+        ;;
+      4)
+        local jcur jrec jmb jdone=""
+        jcur=$(_d D_JOURNAL_LIMIT unknown); jrec=$(_exec_journal_tier); jrec=${jrec%% *}
+        if [[ "$jcur" =~ ^([0-9]+)M$ ]] && [[ "$jrec" =~ ^[0-9]+$ ]]; then
+          jmb=${jcur%M}
+          if [ "$jmb" -gt 0 ] && [ "$jmb" -le "$jrec" ]; then jdone="yes"; fi
+        fi
+        if [ -n "$jdone" ]; then
+          _exec_already_record "$n" "$title" "$key" "日志上限 ${jcur} 已合理（按磁盘建议不超过 ${jrec}M），不用改"
+          rc=0
+        else
+          while true; do
+            if _exec_is_business; then
+              _exec_step_prompt "$n" "为什么：日志无限长会撑爆小硬盘。已有业务默认不改：回车=跳过，y=按磁盘大小设上限（只限额，不删旧日志）："
+              case "$_EXEC_ANSWER" in
+                ''|n|N|no|NO) _EXEC_ANSWER="n"; break ;;
+                y|Y|yes|YES) _EXEC_ANSWER="y"; break ;;
+                *) echo "没看懂「$_EXEC_ANSWER」：回车跳过，y 执行。" ;;
+              esac
+            else
+              _exec_step_prompt "$n" "为什么：日志无限长会撑爆小硬盘。回车=推荐（按磁盘大小设上限，只限额不删旧日志），n=跳过："
+              case "$_EXEC_ANSWER" in
+                ''|y|Y|yes|YES) _EXEC_ANSWER="y"; break ;;
+                n|N|no|NO) _EXEC_ANSWER="n"; break ;;
+                *) echo "没看懂「$_EXEC_ANSWER」：回车执行，n 跳过。" ;;
+              esac
+            fi
+          done
+          if [ "$_EXEC_ANSWER" = "n" ]; then
+            _exec_skip_record "$n" "$title" "$key" "你选择跳过，日志上限保持现状"
+            rc=2
+          else
+            _EXEC_STEP_CONFIRMED="yes"
+            _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
+          fi
+        fi
+        ;;
+      5)
+        if { _exec_swap_reasonable || [ "$(_d D_ZRAM unknown)" = yes ]; } && \
+           { [ "$(_d D_BBR unknown)" = bbr ] || [ "$(_d D_BBR_AVAILABLE unknown)" = no ] || _exec_is_container || [ "$(_d D_TCPFIT_MANAGED no)" = yes ]; }; then
+          _EXEC_PERF_CHOICE=none
+          _exec_nofile_apply || true
+          _exec_already_record "$n" "$title" "$key" "Swap 已合适、网络加速已开（或内核不支持/容器改不了/已由 tcpfit 调优），不用再调。${_EXEC_NOFILE_NOTE}"
+          rc=0
+        else
+          while true; do
+            if _exec_is_business; then
+              _exec_step_prompt "$n" "为什么：内存不够时有缓冲、网络更稳。已有业务默认不调：回车=跳过（推荐），y=运行 tcpfit 调优（进入前有指引，测速耗流量）："
+              case "$_EXEC_ANSWER" in
+                ''|n|N|no|NO) _EXEC_PERF_CHOICE="none"; _exec_skip_record "$n" "$title" "$key" "你选择跳过调优，性能保持现状"; rc=2; break ;;
+                y|Y|yes|YES) _EXEC_PERF_CHOICE="tcpfit"; _EXEC_STEP_CONFIRMED="yes"
+                   _exec_run_step "$title" "$fn" "$key" "optional"; rc=$?; break ;;
+                *) echo "没看懂「$_EXEC_ANSWER」：回车跳过，y 运行 tcpfit。打错字不会当成同意。" ;;
+              esac
+            else
+              _exec_step_prompt "$n" "为什么：内存不够时有缓冲、网络更稳。回车=推荐（运行 tcpfit 调优，进入前有指引屏），n=跳过："
+              case "$_EXEC_ANSWER" in
+                ''|y|Y|yes|YES) _EXEC_PERF_CHOICE="tcpfit"; _EXEC_STEP_CONFIRMED="yes"
+                   _exec_run_step "$title" "$fn" "$key" "optional"; rc=$?; break ;;
+                n|N|no|NO) _EXEC_PERF_CHOICE="none"; _exec_skip_record "$n" "$title" "$key" "你选择跳过调优，性能保持现状"; rc=2; break ;;
+                *) echo "没看懂「$_EXEC_ANSWER」：回车运行 tcpfit，n 跳过。打错字不会当成同意。" ;;
+              esac
+            fi
+          done
+        fi
+        ;;
+      6)
+        _exec_print_step_header 6
+        echo "  说明：改端口能减少扫描骚扰，但要记好新端口、云安全组也要放行；"
+        echo "  不改也安全（防火墙+防爆破在守）。旧端口会保留双监听，验证新端口能登录才算完。"
+        _exec_run_step "$title" "$fn" "$key" optional; rc=$?
+        ;;
+      7)
+        if [ "$(_d D_FAIL2BAN unknown)" = active ]; then
           _EXEC_STEP_CONFIRMED="yes"
           _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
+        elif [ "$(_d D_SSH_PASSWORD unknown)" = no ]; then
+          _exec_already_record "$n" "$title" "$key" '密码登录已关闭，爆破猜不到密码，保留现有防护'
+          rc=0
+        else
+          while true; do
+            if _exec_is_business; then
+              _exec_step_prompt "$n" "为什么：有人反复试密码时自动封他 1 小时。已有业务默认不装：回车=跳过，y=安装并启用（盯 SSH 实际端口）："
+              case "$_EXEC_ANSWER" in
+                ''|n|N|no|NO) _EXEC_ANSWER="n"; break ;;
+                y|Y|yes|YES) _EXEC_ANSWER="y"; break ;;
+                *) echo "没看懂「$_EXEC_ANSWER」：回车跳过，y 启用。" ;;
+              esac
+            else
+              _exec_step_prompt "$n" "为什么：有人反复试密码时自动封他 1 小时。回车=推荐（安装并启用，盯 SSH 实际端口），n=跳过："
+              case "$_EXEC_ANSWER" in
+                ''|y|Y|yes|YES) _EXEC_ANSWER="y"; break ;;
+                n|N|no|NO) _EXEC_ANSWER="n"; break ;;
+                *) echo "没看懂「$_EXEC_ANSWER」：回车启用，n 跳过。" ;;
+              esac
+            fi
+          done
+          if [ "$_EXEC_ANSWER" = "n" ]; then
+            _exec_skip_record "$n" "$title" "$key" "你选择跳过，不安装 Fail2ban"
+            rc=2
+          else
+            _EXEC_STEP_CONFIRMED="yes"
+            _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
+          fi
         fi
         ;;
     esac
     _EXEC_STEP_CONFIRMED=""
     _exec_maybe_danger_stop "$key" "$rc"
   done
-  # F 可选：自动安全更新（默认关，回车不装）
+  # 可选：自动安全更新（默认不开启；已开启直接说明）
   echo ""
   if declare -F ui_section >/dev/null; then ui_section "[可选] 自动安全更新"; else echo "[可选] 自动安全更新"; fi
-  printf '开启自动安全更新吗？沿用包自带安全源、不自动重启；后台偶尔短暂占用 apt 锁属正常。回车不装，y 才装：'
-  local _opt_ans; IFS= read -r _opt_ans || _opt_ans=""
-  case "$_opt_ans" in
-    y|Y) _exec_run_step "自动安全更新" step_unattended_optional "unattended" optional; rc=$? ;;
-    *) _exec_skip_record 8 "自动安全更新" "unattended" "默认关闭，你未选择开启" ;;
-  esac
-  # E 可选加固：公钥登录关闭密码（默认跳过，显式 y 才进入）
-  echo ""
-  if declare -F ui_section >/dev/null; then ui_section "[可选] 公钥登录关闭密码"; else echo "[可选] 公钥登录关闭密码"; fi
-  if [ "$(_d D_SSH_PASSWORD unknown)" = "no" ]; then
-    _exec_skip_record 9 "公钥登录关闭密码" "ssh-key-optional" "密码登录已关闭，保持现状（需要加新公钥可用工具箱 SSH 公钥管理）"
-  elif [ "$_EXEC_DANGER_STOPPED" -eq 1 ]; then
-    _exec_skip_record 9 "公钥登录关闭密码" "ssh-key-optional" "前一步恢复/状态未确认，安全暂停，跳过不做修改"
+  local _opt_ans="" _conf20
+  _conf20=$(sysroot_path /etc/apt/apt.conf.d/20auto-upgrades)
+  if [ -f "$_conf20" ] && grep -q 'Unattended-Upgrade "1"' "$_conf20" 2>/dev/null; then
+    _EXEC_STEP_DETAIL="自动安全更新已经开启，保持现状（只装安全补丁、不自动重启）"
+    _exec_record_result "自动安全更新" "already_ok" "unattended" "optional" "$_EXEC_STEP_DETAIL"
+    _exec_print_line "结果：已符合，保持现状 · $_EXEC_STEP_DETAIL" 2
   else
-    printf '用密钥登录并关闭密码吗？回车=跳过（默认），必须输入 y 才进入：'
-    IFS= read -r _opt_ans || _opt_ans=""
-    case "$_opt_ans" in
-      y|Y) _exec_run_step "公钥登录关闭密码" step_ssh_key_optional "ssh-key-optional" optional; rc=$? ;;
-      *) _exec_skip_record 9 "公钥登录关闭密码" "ssh-key-optional" "默认跳过，密码登录保持原样" ;;
-    esac
+    echo "  是什么：系统每天自己检查并安装安全补丁，不用你惦记。"
+    echo "  好处：漏洞及时补上；代价：后台偶尔占用软件包管理几分钟，装包时可能要等。"
+    echo "  安全：只装安全补丁，不自动重启、不删旧内核。建议开启，但默认不替你决定。"
+    while true; do
+      printf '  回车=不开启（默认），y=开启自动安全更新：'
+      IFS= read -r _opt_ans || _opt_ans=""
+      case "$_opt_ans" in
+        ''|n|N|no|NO)
+          _exec_skip_record 8 "自动安全更新" "unattended" "你选择不开启，系统不会自动装安全补丁，记得定期手动更新"
+          break ;;
+        y|Y|yes|YES)
+          _exec_run_step "自动安全更新" step_unattended_optional "unattended" optional; rc=$?
+          break ;;
+        *) echo "  没看懂「$_opt_ans」：回车不开启，y 开启。" ;;
+      esac
+    done
+  fi
+  # 第八步：公钥登录关闭密码（默认不设置；已关密码恭喜跳过）
+  echo ""
+  if declare -F ui_section >/dev/null; then ui_section "[可选] 密钥登录关闭密码"; else echo "[可选] 密钥登录关闭密码"; fi
+  if ! exec_test_mode && declare -F detect_collect >/dev/null; then detect_collect; fi
+  if [ "$(_d D_SSH_PASSWORD unknown)" = "no" ]; then
+    _EXEC_STEP_DETAIL="恭喜：已经是密钥登录、密码已关闭，安全性很好，这步不用做"
+    _exec_record_result "密钥登录关闭密码" "already_ok" "ssh-key-optional" "optional" "$_EXEC_STEP_DETAIL"
+    _exec_print_line "结果：已符合，保持现状 · $_EXEC_STEP_DETAIL" 2
+  elif [ "$_EXEC_DANGER_STOPPED" -eq 1 ]; then
+    _exec_skip_record 9 "密钥登录关闭密码" "ssh-key-optional" "前一步恢复/状态未确认，安全暂停，跳过不做修改"
+  else
+    echo "  是什么：用一把钥匙文件登录代替密码，然后关掉密码登录。"
+    echo "  为什么建议：密码能被反复猜，钥匙文件猜不到，爆破直接失效。"
+    echo "  怎么做：搭子自动生成钥匙，你把私钥下载到自己电脑桌面，"
+    echo "  另开终端验证能登录后，才会关密码（带 10 分钟安全网，不会把你锁外面）。"
+    echo "  代价：以后登录要带钥匙文件，丢了要靠云控制台救援，务必备份好。"
+    while true; do
+      printf '  回车=不设置（默认，密码登录保持原样），y=设置密钥登录：'
+      IFS= read -r _opt_ans || _opt_ans=""
+      case "$_opt_ans" in
+        ''|n|N|no|NO)
+          _exec_skip_record 9 "密钥登录关闭密码" "ssh-key-optional" "你选择不设置，密码登录保持原样（防爆破在守）"
+          break ;;
+        y|Y|yes|YES)
+          _exec_run_step "密钥登录关闭密码" step_ssh_key_optional "ssh-key-optional" optional; rc=$?
+          break ;;
+        *) echo "  没看懂「$_opt_ans」：回车不设置，y 设置。" ;;
+      esac
+    done
   fi
   _exec_oneclick_finish
   _EXEC_IN_ONECLICK=""

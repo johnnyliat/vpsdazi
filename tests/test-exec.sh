@@ -303,7 +303,12 @@ echo "fail2ban-client $*" >> "$FAKE_LOG"
 [ -f "$FAKE_STATE/fail-fail2ban-status" ] && exit 1
 [ "$1" = "reload" ] && touch "$FAKE_STATE/fail2ban-active"
 if [ "$1" = "get" ]; then
-  [ -f "$FAKE_STATE/f2b-port" ] && cat "$FAKE_STATE/f2b-port"
+  _jail="$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+  case "$3" in
+    port) if [ -f "$FAKE_STATE/f2b-port" ]; then cat "$FAKE_STATE/f2b-port"; elif [ -f "$_jail" ]; then sed -n 's/^port = //p' "$_jail" | head -1; fi ;;
+    maxretry|findtime|bantime) [ -f "$_jail" ] && sed -n "s/^$3 = //p" "$_jail" | head -1 ;;
+    ignoreip) [ -f "$_jail" ] && sed -n 's/^ignoreip = //p' "$_jail" | head -1 ;;
+  esac
   exit 0
 fi
 [ -f "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" ] && exit 0
@@ -1027,7 +1032,7 @@ out=$(
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
   # 1回车精简 2y启用+1验证 3回车 4回车 5回车运行tcpfit(假curl) 8y改随机+y云安全组确认+1验证 9回车 结果单回车
-  printf '\ny\n1\n\n\n\nn\ny\ny\n1\ny\n\n\n\n' | run_oneclick 2>&1
+  printf '\ny\n1\n\n\n\n\nn\ny\ny\n1\n\n\n\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "一条龙七模块全流程成功"
 assert_contains "$out" "一条龙方案（7 个模块" "一条龙先一屏方案表"
@@ -1040,12 +1045,12 @@ assert_contains "$out" "[5/7] 内存网络性能优化" "逐项模块5 性能"
 assert_contains "$out" "[7/7] 防爆破守护登录口" "逐项模块7 Fail2ban"
 assert_eq "7" "$(printf '%s\n' "$out" | grep -c '^ *现状：')" "逐项现状共7行"
 assert_eq "1" "$(printf '%s\n' "$out" | grep -c '\[5/7\]')" "第5步标题只出现一次"
-assert_contains "$out" "性能现状：当前 Swap" "结果单回显真实性能状态"
+assert_contains "$out" "性能现状：Swap" "结果单回显真实性能状态"
 assert_contains "$out" "现状：" "逐项提示-现状"
-assert_contains "$out" "操作：" "逐项提示-操作"
+assert_contains "$out" "说明：" "逐项提示-说明"
 if grep -q "_VPSDAZI_INTERNAL_SKIP_DANGER=1 tool_run tcpfit" core/exec.sh; then ok "tcpfit 一条龙内跳过二次确认"; else bad "tcpfit 一条龙内跳过二次确认"; fi
 assert_contains "$out" "回车=推荐" "逐项三行-回车推荐"
-assert_eq "7" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "执行步一行结果共7行"
+assert_eq "7" "$(printf '%s\n' "$out" | grep -o '结果：' | wc -l | tr -d ' ')" "七模块各一行结果"
 assert_contains "$out" "TOOL_RUN_CALLED tcpfit" "模块5 回车经锁定入口运行 tcpfit"
 case "$out" in *"APT-RAW-OUTPUT"*) not_ok "一条龙 apt 不刷屏" ;; *) ok "一条龙 apt 不刷屏" ;; esac
 case "$out" in *"raw.githubusercontent.com/Kylin010/tcpfit/main"*) not_ok "tcpfit 不裸拉 main" ;; *) ok "tcpfit 不裸拉 main" ;; esac
@@ -1089,7 +1094,7 @@ out=$(
   # shellcheck disable=SC2329
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
-  printf 'n\nn\nn\nn\n\nn\n\n\n' | run_oneclick 2>&1
+  printf 'n\nn\nn\nn\n\n\nn\n\nn\n\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "模块5 tcpfit 流程成功"
 assert_contains "$out" "TOOL_RUN_CALLED tcpfit" "回车经锁定入口运行 tcpfit"
@@ -1192,10 +1197,10 @@ assert_contains "$plan_out" "apply|ufw" "计划：UFW 已启用只补放行为 a
 # UFW 拦截执行层（不只计划层）
 reset_case
 D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
-out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
-assert_eq "2" "$rc" "UFW Docker 已发布时拦截不执行"
-assert_contains "$out" "跳过只提示" "UFW Docker/已有规则跳过只提示"
-assert_contains "$out" "先逐个确认" "UFW 拦截给确认业务端口指引"
+out=$(printf '\n' | step_ufw 2>&1); rc=$?
+assert_eq "2" "$rc" "UFW Docker 已发布时默认跳过不执行"
+assert_contains "$out" "先不启用防火墙" "UFW Docker/已有规则默认跳过"
+assert_contains "$out" "先逐个确认" "UFW 给确认业务端口指引"
 if grep -q "ufw --force enable" "$FAKE_LOG"; then not_ok "UFW 拦截时不启用"; else ok "UFW 拦截时不启用"; fi
 assert_eq "0" "$(cat "$FAKE_STATE/ufw-active")" "UFW 拦截后仍未启用"
 reset_case
@@ -1245,7 +1250,7 @@ out=$(
 assert_eq "7" "$(printf '%s\n' "$out" | grep -cE '^\[[1-7]/7\] ')" "逐项七模块标题共7行（每步一次）"
 # 方案表在执行提示之前：首个 [1/7] 标题后紧跟当前/建议/用途三行
 assert_eq "[1/7] 更新软件源与组件" "$(printf '%s\n' "$out" | grep -m1 '^\[1/7\]')" "方案表首模块系统更新"
-assert_contains "$out" "tcpfit 含 Swap/BBR 调优" "方案含 tcpfit 性能调优"
+assert_contains "$out" "tcpfit 调优" "方案含 tcpfit 性能调优"
 assert_contains "$out" "回车=推荐（不改）" "方案 SSH 默认不改"
 assert_contains "$out" "按实际登录方式防护反复尝试登录" "方案 Fail2ban 用途"
 assert_contains "$out" "限制日志防撑爆盘：当前" "方案日志分档建议"
@@ -1378,10 +1383,10 @@ for _case in docker protect custom nat extra rules; do
   plan_out=$(plan_actions)
   assert_contains "$plan_out" "blocked|ufw" "UFW 保护计划拦截：$_case"
   assert_contains "$plan_out" "预览将保留：SSH 22" "UFW 计划预览展示将保留端口：$_case"
-  out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
-  assert_eq "2" "$rc" "UFW 保护执行拦截：$_case"
-  assert_contains "$out" "跳过只提示" "UFW Docker/已有规则跳过只提示：$_case"
-  assert_contains "$out" "将保留 SSH 端口 22" "UFW 执行预览保留端口：$_case"
+  out=$(printf '\n' | step_ufw 2>&1); rc=$?
+  assert_eq "2" "$rc" "UFW 保护默认跳过：$_case"
+  assert_contains "$out" "先不启用防火墙" "UFW Docker/已有规则默认跳过：$_case"
+  assert_contains "$out" "将放行保留：SSH 端口 22" "UFW 执行预览保留端口：$_case"
   if grep -q "ufw --force enable" "$FAKE_LOG"; then not_ok "UFW 保护不启用默认拒绝：$_case"; else ok "UFW 保护不启用默认拒绝：$_case"; fi
 done
 reset_case
@@ -1800,14 +1805,14 @@ out=$(
   tool_run() { return 0; }
   # shellcheck disable=SC2329
   detect_collect() { D_SWAP_MB=0; D_BBR=cubic; }
-  printf 'n\n' | step_tcpfit 2>&1; echo "DETAIL:$_EXEC_STEP_DETAIL"
+  printf '\nn\n' | step_tcpfit 2>&1; echo "DETAIL:$_EXEC_STEP_DETAIL"
 )
 assert_contains "$out" "未启用" "tcpfit兜底拒绝结果如实未启用"
 assert_contains "$out" "要由搭子按推荐兜底补上吗" "tcpfit兜底询问出现"
 # 可选步默认跳过文案与 EOF 安全
-if grep -q '回车=跳过（默认），必须输入 y' core/exec.sh && grep -q '回车不装，y 才装' core/exec.sh; then ok "可选步默认跳过"; else not_ok "可选步默认跳过"; fi
+if grep -q '回车=不设置（默认' core/exec.sh && grep -q '回车=不开启（默认）' core/exec.sh; then ok "可选步默认跳过"; else not_ok "可选步默认跳过"; fi
 # shellcheck disable=SC2016 # 查源码字面量
-if grep -q 'vpsdazi-key-' core/exec.sh && grep -q 'Permissions too open' core/exec.sh && grep -qF 'rm -rf "$key_dir"' core/exec.sh; then ok "私钥显眼目录与删整目录"; else not_ok "私钥目录"; fi
+if grep -q 'vpsdazi-key-' core/exec.sh && grep -q 'Desktop/id_ed25519' core/exec.sh && grep -qF 'rm -rf "$key_dir"' core/exec.sh; then ok "私钥显眼目录与删整目录"; else not_ok "私钥目录"; fi
 if grep -q 'Allowed-Origins' core/exec.sh; then not_ok "unattended不手写Origins"; else ok "unattended不手写Origins"; fi
 if grep -q 'daemon-reexec 失败仅提示' core/exec.sh; then ok "daemon-reexec容错不连坐"; else not_ok "daemon-reexec容错"; fi
 # unattended 已有配置不覆盖

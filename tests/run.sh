@@ -228,9 +228,9 @@ assert_not_contains "菜单2无子类" "$out" "子类"
 out=$(printf '2\n12\n0\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单2分类12网络检测" "$out" "NetQuality"
 out=$(printf '3\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单3命令合集" "$out" "精选VPS常用命令合集"
 assert_contains "菜单3七分类" "$out" "07 SSH、安全与时间"
-out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、h 详细说明、0 退出"
+out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、U 卸载、h 详细说明、0 退出"
 out=$(printf 'h\n\n0\n' | "${BIN[@]}"); assert_contains "菜单h详细说明入口" "$out" "详细说明（vpsdazi"
-out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、h 详细说明、0 退出"
+out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、U 卸载、h 详细说明、0 退出"
 out=$(printf '0\n' | "${BIN[@]}"); assert_contains "菜单退出" "$out" "再见"
 out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS 搭子"
 unset VPSDAZI_FIXTURE_DIR
@@ -240,13 +240,17 @@ HOME_TMP=$(mktemp -d)
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
 export VPSDAZI_STATE_DIR="$HOME_TMP/first"
 out=$(printf '0\n' | COLUMNS=80 NO_COLOR=1 "${BIN[@]}")
-for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "[0] 退出" "Debian GNU/Linux 13" "请选择 [0-3]"; do
+for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "[0] 退出" "[U] 卸载 VPS 搭子" "Debian GNU/Linux 13"; do
   assert_contains "首页含 $name" "$out" "$name"
 done
-for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     BBR : cubic  CPU: 2 核" "Memory  : 2.0 GB   Disk: 40 GB（已用 20%）" "SSH     : 端口 22" "GitHub  : https://github.com/johnnyliat/vpsdazi" "TG      : https://t.me/JohnnyMsgBot" "陪您从新机开箱到日常使用"; do
+for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     网络加速: 未开  CPU: 2 核" "Memory  : 2.0 GB   Disk    : 40 GB（已用 20%）" "SSH     : 端口 22" "GitHub  : https://github.com/johnnyliat/vpsdazi" "TG      : https://t.me/JohnnyMsgBot" "陪您从新机开箱到日常使用"; do
   assert_contains "首页信息区 $info" "$out" "$info"
 done
 assert_not_contains "首页无急救行" "$out" "急救"
+if printf '%s' "$out" | grep -Eq '请选择 \[0-[0-9]+\]：'; then ok "首页提示行只写编号范围"; else bad "首页提示行只写编号范围"; fi
+_u_line=$(printf '%s\n' "$out" | grep -n '\[U\] 卸载' | cut -d: -f1)
+_0_line=$(printf '%s\n' "$out" | grep -n '\[0\] 退出' | cut -d: -f1)
+if [ -n "$_u_line" ] && [ -n "$_0_line" ] && [ "$_u_line" -eq "$_0_line" ]; then ok "卸载U与退出同一行最底下"; else bad "卸载U位置 $_0_line/$_u_line"; fi
 for absent in "[4]" "[h]" "状态：" "提醒：" "推荐：" "故障排查" "操作记录与恢复" "详细说明"; do
   assert_not_contains "首页无 $absent" "$out" "$absent"
 done
@@ -305,7 +309,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（3.0.2：一行安装、三功能、常用十个、八大分类、命令合集七分类）
+# 13 README 正式版一致（3.0.3：一行安装、三功能、常用十个、八大分类、命令合集七分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -349,11 +353,11 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "3.0.2" ]; then ok "正式版版本 3.0.2"; else bad "正式版版本 3.0.2（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "3.0.3" ]; then ok "正式版版本 3.0.3"; else bad "正式版版本 3.0.3（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
-# UI Logo 宽度降级与无色（3.0.2 斜体线条字）
+# UI Logo 宽度降级与无色（3.0.3 斜体线条字）
 for w in 80 60 40; do
   out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
   assert_contains "Logo ${w}列含品牌" "$out" "VPS 搭子"
@@ -377,7 +381,7 @@ unset VPSDAZI_STATE_DIR
 # 首页一屏约 16 行、80/60/40 无超宽（显示宽：中文双宽）
 for w in 80 60 40; do
   out=$(printf '0\n' | COLUMNS=$w NO_COLOR=1 VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" VPSDAZI_STATE_DIR="$(mktemp -d)" "${BIN[@]}")
-  home_lines=$(printf '%s\n' "$out" | sed -n '1,/\[0\] 退出/p' | wc -l)
+  home_lines=$(printf '%s\n' "$out" | sed -n '1,/\[U\] 卸载/p' | wc -l)
   over=$(printf '%s\n' "$out" | sed -n '1,/\[0\] 退出/p' | perl -CS -e '$w=$ARGV[0]; $skip=$ARGV[1]//0; $n=0; while(<STDIN>){chomp; next if $skip && (/搭子/||/工具箱/||/─/); $d=0; for $c (split //){ $d += ($c =~ /[\x{1100}-\x{115F}\x{2E80}-\x{A4CF}\x{AC00}-\x{D7A3}\x{F900}-\x{FAFF}\x{FE30}-\x{FE6F}\x{FF00}-\x{FF60}\x{20000}-\x{3FFFD}]/) ? 2 : 1 } $n++ if $d>$w } print $n' "$w")
   if [ "$over" = "0" ]; then ok "首页 ${w}列无超宽"; else bad "首页 ${w}列无超宽（$over 行）"; fi
   if [ "$w" = "80" ]; then
@@ -403,7 +407,7 @@ if grep -q '选编号直接运行' core/ui.sh; then ok "首页工具箱直达文
 if grep -q 'tool_interpret' core/toolbox.sh; then ok "工具判读模板"; else bad "判读模板"; fi
 if grep -q 'curl -fsI' .github/workflows/upstream-check.yml; then ok "upstream锁定URL可达"; else bad "upstream URL"; fi
 if grep -q 'ssh-keygen -t ed25519' core/exec.sh; then ok "公钥电脑端命令"; else bad "公钥命令"; fi
-if grep -q '127.0.0.1 的服务只能本机' core/exec.sh; then ok "UFW人话解释"; else bad "UFW人话"; fi
+if grep -q '没放行的业务端口会被拦' core/exec.sh && grep -q '回车=跳过（推荐，先逐个确认业务）' core/exec.sh; then ok "UFW人话解释"; else bad "UFW人话"; fi
 # swap 在 apt-upgrade 前（plan_actions 顺序）
 swap_line=$(grep -n '内存兜底' core/rules.sh | tail -1 | cut -d: -f1)
 apt_line=$(grep -n 'apt-upgrade|' core/rules.sh | head -1 | cut -d: -f1)
@@ -417,8 +421,8 @@ case "$iperf_out" in *"是你原有的服务，没有动它"*) ok "iperf3原有�
 iperf_out2=$(VPSDAZI_TEST_MODE=1 bash -c '. core/toolbox.sh; tool_iperf3_guard_begin; VPSDAZI_TEST_IPERF3_ENABLED=yes VPSDAZI_TEST_IPERF3_ACTIVE=yes VPSDAZI_TEST_IPERF3_LISTEN=yes; tool_iperf3_guard_end; echo "after=$VPSDAZI_TEST_IPERF3_LISTEN"')
 case "$iperf_out2" in *"已 stop+disable"*"after=no"*) ok "iperf3新启已清理验证" ;; *) bad "iperf3新启 $iperf_out2" ;; esac
 if grep -q '内核不支持 BBR（可用算法无 bbr）' core/exec.sh; then ok "BBR内核不支持如实"; else bad "BBR如实"; fi
-if grep -q '编排统一：生产与测试同一路径' core/exec.sh && ! grep -q '_exec_print_nine_plan' core/exec.sh; then ok "编排统一死代码清理"; else bad "编排统一"; fi
-if grep -q '密码登录已关闭，保持现状（需要加新公钥' core/exec.sh; then ok "公钥步识别密码已关"; else bad "公钥已关"; fi
+if grep -q '_exec_already_record' core/exec.sh && ! grep -q '_exec_print_nine_plan' core/exec.sh; then ok "编排统一死代码清理"; else bad "编排统一"; fi
+if grep -q '恭喜：已经是密钥登录、密码已关闭' core/exec.sh; then ok "公钥步识别密码已关"; else bad "公钥已关"; fi
 
 # 2.2.2 追加断言：隔离/xui/deps/acme/archive/upstreams/danger_stop/sshd-session
 iso_tmp=$(mktemp -d); mkdir -p "$iso_tmp/root/etc" "$iso_tmp/outside"; ln -s "$iso_tmp/outside" "$iso_tmp/root/etc/link"

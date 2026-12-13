@@ -483,7 +483,18 @@ detect_basic() {
   fi
   if command -v timedatectl >/dev/null 2>&1; then
     v=$(ro timedatectl show -p Timezone --value); [ -n "$v" ] && D_TIMEZONE="$v"
-    v=$(ro timedatectl show -p NTPSynchronized --value); [ -n "$v" ] && D_TIMESYNC="$v"
+    # 同步判定两件齐：NTP 开关开着 且 已对准。只看 NTPSynchronized 会把
+    # NTP 已关、残留旧同步标记误报已同步（AWS 实机证实）。
+    local _ntp_on _ntp_sync
+    _ntp_on=$(ro timedatectl show -p NTP --value)
+    _ntp_sync=$(ro timedatectl show -p NTPSynchronized --value)
+    if [ "$_ntp_on" = "yes" ] && [ "$_ntp_sync" = "yes" ]; then
+      D_TIMESYNC="yes"
+    elif [ "$_ntp_on" = "no" ] || [ "$_ntp_sync" = "no" ]; then
+      D_TIMESYNC="no"
+    elif [ -n "$_ntp_sync" ]; then
+      D_TIMESYNC="unknown"
+    fi
   else
     p=$(detect_sys_path /etc/localtime)
     if [ -L "$p" ]; then
@@ -846,7 +857,9 @@ detect_firewall() {
           gsub(/^[ \t]+|[ \t]+$/, "", line)
           if (line == "" || line ~ /^#/) next
           if (line == "}") { depth--; next }
-          if (depth >= 2 && line !~ /^(type|policy|comment|elements|flags|auto-merge|size|timeout|gc-interval)([ \t;]|$)/ && line !~ /\{$/) count++
+          if (line ~ /^chain DOCKER/) docker = depth + 1
+          if (docker && depth < docker) docker = 0
+          if (!docker && depth >= 2 && line !~ /^(type|policy|comment|elements|flags|auto-merge|size|timeout|gc-interval)([ \t;]|$)/ && line !~ /\{$/) count++
           tmp = line; opens = gsub(/\{/, "{", tmp)
           tmp = line; closes = gsub(/\}/, "}", tmp)
           depth += opens - closes
