@@ -16,7 +16,7 @@ name: Release
       version:
         description: "版本号（不带 v 前缀，如 1.0.0）"
         required: true
-        default: "2.2.0"
+        default: "3.0.0"
         type: string
   push:
     tags:
