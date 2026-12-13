@@ -221,7 +221,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-2.2.2}"
+  echo "${VPSDAZI_VERSION:-3.0.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -369,6 +369,8 @@ ui_home() {
     echo ""
     ui_menu_item 2 '精选常用VPS脚本合集' '测线路、跑分、装面板，选编号运行'
     echo ""
+    ui_menu_item 3 '精选VPS常用命令合集' '看状态、管服务端口防火墙和日志'
+    echo ""
     ui_menu_item 0 '退出' ''
     echo ""
     ui_paint '2' '急救：vpsdazi doctor（排查）' 2
@@ -379,6 +381,8 @@ ui_home() {
     ui_menu_item 1 'VPS新开机一条龙优化' '刚买的 VPS 先选这个，配好更新、防火墙、时间和安全'
     echo ""
     ui_menu_item 2 '精选常用VPS脚本合集' '查 IP、测线路、跑分、装面板和证书，选编号直接运行'
+    echo ""
+    ui_menu_item 3 '精选VPS常用命令合集' '查看服务器状态、管理服务、端口、防火墙和系统日志'
     echo ""
     ui_menu_item 0 '退出' ''
     echo ""
@@ -410,6 +414,16 @@ ui_home_detail() {
   echo "            （NodeQuality 会上传报告并下载后续内容，运行前单独确认）。"
   echo "    代价：高风险的 DD 重装/换内核不在合集里一键执行；耗流量工具运行前确认。"
   echo "    适合：想查 IP、测三网线路、跑分、管 3x-ui、做备份的人。"
+  echo "  3 精选VPS常用命令合集"
+  echo "    做什么：七大分类中文菜单（服务管理、端口与防火墙、服务器状态、"
+  echo "            网络检测、软件管理、日志排查、SSH/安全与时间），调用系统"
+  echo "            原生命令完成日常管理，不用记命令、不用复制粘贴。"
+  echo "    好处：不下载第三方脚本、不自动装软件；查看直接执行，修改先确认、"
+  echo "            执行后重新读取真实状态验证；防火墙启用前核对 SSH 放行，"
+  echo "            无法确认就拒绝启用，防把自己关在门外。"
+  echo "    代价：必须 root 运行；改服务/防火墙/软件/时区/重启会真实影响机器，"
+  echo "            高风险操作二次确认。缺 UFW 等工具时对应功能不可用，不自动装。"
+  echo "    适合：不熟悉 Linux 命令、想自己看状态管服务查日志的新手。"
   echo ""
   echo "  急救命令"
   echo "    vpsdazi history（恢复备份）· vpsdazi doctor（排查）"

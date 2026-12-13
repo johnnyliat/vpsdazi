@@ -24,7 +24,7 @@ assert_exit() { # name expected actual
 }
 
 # 1 语法与静态检查全部脚本
-SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh install.sh scripts/gen-manifest.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh)
+SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh)
 for f in "${SCRIPTS[@]}"; do
   if bash -n "$f" 2>/dev/null; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
@@ -226,10 +226,11 @@ done
 assert_not_contains "菜单2无三大类" "$out" "三大类"
 assert_not_contains "菜单2无子类" "$out" "子类"
 out=$(printf '2\n12\n0\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单2分类12网络检测" "$out" "NetQuality"
-out=$(printf '3\n0\n' | "${BIN[@]}"); assert_contains "菜单3非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、h 详细说明、0 退出"
-out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、h 详细说明、0 退出"
+out=$(printf '3\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单3命令合集" "$out" "精选VPS常用命令合集"
+assert_contains "菜单3七分类" "$out" "07 SSH、安全与时间"
+out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、h 详细说明、0 退出"
 out=$(printf 'h\n\n0\n' | "${BIN[@]}"); assert_contains "菜单h详细说明入口" "$out" "详细说明（vpsdazi"
-out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、h 详细说明、0 退出"
+out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、h 详细说明、0 退出"
 out=$(printf '0\n' | "${BIN[@]}"); assert_contains "菜单退出" "$out" "再见"
 out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS 搭子"
 unset VPSDAZI_FIXTURE_DIR
@@ -239,28 +240,29 @@ HOME_TMP=$(mktemp -d)
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
 export VPSDAZI_STATE_DIR="$HOME_TMP/first"
 out=$(printf '0\n' | COLUMNS=80 NO_COLOR=1 "${BIN[@]}")
-for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[0] 退出" "Debian GNU/Linux 13" "请选择 [0-2]"; do
+for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "[0] 退出" "Debian GNU/Linux 13" "请选择 [0-3]"; do
   assert_contains "首页含 $name" "$out" "$name"
 done
-for absent in "[3]" "[4]" "[h]" "状态：" "提醒：" "推荐：" "故障排查" "操作记录与恢复" "详细说明"; do
+for absent in "[4]" "[h]" "状态：" "提醒：" "推荐：" "故障排查" "操作记录与恢复" "详细说明"; do
   assert_not_contains "首页无 $absent" "$out" "$absent"
 done
 case "$out" in *$'\033'*) bad "首页无颜色转义（NO_COLOR）" ;; *) ok "首页无颜色转义（NO_COLOR）" ;; esac
-# 顺序：名称版本 → 一行系统 → [1] → [2] → [0]
+# 顺序：名称版本 → 一行系统 → [1] → [2] → [3] → [0]
 order=$(printf '%s\n' "$out" | awk '
   /VPS 搭子 · vpsdazi/ && !a {a=NR}
   /Debian GNU\/Linux 13/ && !b {b=NR}
   /^  \[1\] VPS新开机一条龙优化/ && !c {c=NR}
   /^  \[2\] 精选常用VPS脚本合集/ && !d {d=NR}
-  /^  \[0\] 退出/ && !e {e=NR}
-  END {print (a<b && b<c && c<d && d<e) ? "ok" : "bad"}')
-if [ "$order" = "ok" ]; then ok "首页顺序 名称→系统→1→2→0"; else bad "首页顺序"; fi
+  /^  \[3\] 精选VPS常用命令合集/ && !e {e=NR}
+  /^  \[0\] 退出/ && !f {f=NR}
+  END {print (a<b && b<c && c<d && d<e && e<f) ? "ok" : "bad"}')
+if [ "$order" = "ok" ]; then ok "首页顺序 名称→系统→1→2→3→0"; else bad "首页顺序"; fi
 # 已完成/未完成/已有业务：首页不变，仍无状态提醒推荐
 mkdir -p "$HOME_TMP/done"
 printf 'saved_at=2026-01-01 00:00:00\n' > "$HOME_TMP/done/baseline.txt"
 printf '2026-01-01 00:00:00|oneclick|finish|一条龙结束\n' > "$HOME_TMP/done/history.log"
 out=$(printf '0\n' | VPSDAZI_STATE_DIR="$HOME_TMP/done" "${BIN[@]}")
-assert_contains "首页已完成仍两入口" "$out" "[2] 精选常用VPS脚本合集"
+assert_contains "首页已完成仍三入口" "$out" "[2] 精选常用VPS脚本合集"
 assert_not_contains "首页已完成无推荐" "$out" "推荐："
 mkdir -p "$HOME_TMP/half"
 printf '2026-01-01 00:00:00|timezone|write|test\n' > "$HOME_TMP/half/history.log"
@@ -268,7 +270,7 @@ out=$(printf '0\n' | VPSDAZI_STATE_DIR="$HOME_TMP/half" "${BIN[@]}")
 assert_not_contains "首页未完成无推荐" "$out" "推荐："
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/unknown-business"
 out=$(printf '0\n' | COLUMNS=80 NO_COLOR=1 VPSDAZI_STATE_DIR="$HOME_TMP/protect" "${BIN[@]}")
-assert_contains "首页已有业务仍两入口" "$out" "[1] VPS新开机一条龙优化"
+assert_contains "首页已有业务仍三入口" "$out" "[1] VPS新开机一条龙优化"
 assert_not_contains "首页已有业务无提醒" "$out" "提醒："
 assert_not_contains "首页已有业务无状态" "$out" "状态："
 rm -rf "$HOME_TMP"
@@ -299,7 +301,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（2.2.2：一行安装、两功能、常用十个、八大分类）
+# 13 README 正式版一致（3.0.0：一行安装、三功能、常用十个、八大分类、命令合集七分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi run" "vpsdazi doctor" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -309,7 +311,7 @@ if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
 for absent in "只读预览" "公共预览" "待验收" "预留" "未验收"; do
   if grep -qF "$absent" README.md; then bad "README 无旧表述 $absent"; else ok "README 无旧表述 $absent"; fi
 done
-for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "3x-ui" "Speedtest CLI" "acme.sh" "常用精选里已有的工具不在分类里重复" "危险操作" "单独确认"; do
+for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "01 服务管理" "07 SSH、安全与时间" "必须 root" "3x-ui" "Speedtest CLI" "acme.sh" "常用精选里已有的工具不在分类里重复" "危险操作" "单独确认"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
 for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明"; do
@@ -342,7 +344,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "2.2.2" ]; then ok "正式版版本 2.2.2"; else bad "正式版版本 2.2.2（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "3.0.0" ]; then ok "正式版版本 3.0.0"; else bad "正式版版本 3.0.0（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
@@ -374,7 +376,7 @@ for w in 80 60 40; do
   over=$(printf '%s\n' "$out" | sed -n '1,/\[0\] 退出/p' | perl -CS -e '$w=$ARGV[0]; $skip=$ARGV[1]//0; $n=0; while(<STDIN>){chomp; next if $skip && (/搭子/||/工具箱/||/─/); $d=0; for $c (split //){ $d += ($c =~ /[\x{1100}-\x{115F}\x{2E80}-\x{A4CF}\x{AC00}-\x{D7A3}\x{F900}-\x{FAFF}\x{FE30}-\x{FE6F}\x{FF00}-\x{FF60}\x{20000}-\x{3FFFD}]/) ? 2 : 1 } $n++ if $d>$w } print $n' "$w")
   if [ "$over" = "0" ]; then ok "首页 ${w}列无超宽"; else bad "首页 ${w}列无超宽（$over 行）"; fi
   if [ "$w" = "80" ]; then
-    if [ "$home_lines" -ge 14 ] && [ "$home_lines" -le 20 ]; then ok "首页一屏行数 $home_lines"; else bad "首页一屏行数 $home_lines"; fi
+    if [ "$home_lines" -ge 16 ] && [ "$home_lines" -le 23 ]; then ok "首页一屏行数 $home_lines"; else bad "首页一屏行数 $home_lines"; fi
     assert_contains "首页一行系统" "$out" "Debian GNU/Linux 13"
     for lbl in "状态：" "提醒：" "推荐："; do assert_not_contains "首页无摘要 $lbl" "$out" "$lbl"; done
   fi
@@ -449,7 +451,7 @@ if grep -q '无 sha256 校验' core/toolbox.sh; then ok "xui备份无校验标�
 if grep -q '入口校验≠整链审核\|入口锁定校验不等于整链审核' core/ui.sh README.md; then ok "restricted文案区分"; else bad "restricted文案"; fi
 
 # 14 子测试串联：检测 / 执行 / 安装器 / 工具箱
-for sub in test-detect test-exec test-install test-toolbox; do
+for sub in test-detect test-exec test-install test-toolbox test-commands; do
   echo ""
   echo "== 子测试 $sub =="
   if bash "tests/$sub.sh"; then ok "子测试 $sub"; else bad "子测试 $sub"; fi

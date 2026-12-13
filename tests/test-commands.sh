@@ -1,0 +1,1598 @@
+#!/usr/bin/env bash
+# vpsdazi 3.0.0「精选VPS常用命令合集」(core/commands.sh) 专项行为测试。
+# 独立可跑：bash tests/test-commands.sh，退出码反映成败。
+#
+# 隔离方式（绝不真改系统）：
+# - PATH 最前面放假命令目录：systemctl/ufw/sshd/ss/apt-get/dpkg-query/
+#   timedatectl/journalctl/curl/wget/ping/dig/nslookup/getent/ip/fuser/
+#   pgrep/who/last/lastb/iptables/reboot/df/free/ps/uptime/dmesg 全部是
+#   假命令，状态存临时目录文件，每次调用记入调用日志供断言。
+# - VPSDAZI_SYSROOT 指向临时 sysroot（etc/os-release、proc/*、
+#   usr/share/zoneinfo/*、etc/default/ufw、var/log/auth.log 等按需造）。
+# - VPSDAZI_STATE_DIR 指向临时状态目录（修改锁落在这里）。
+# - VPSDAZI_TEST_MODE=1 + VPSDAZI_TEST_ASSUME_TTY=1 让修改确认可走管道
+#   输入；非交互拒绝场景单独取消 ASSUME_TTY 验证。
+# - 「命令未安装」场景用受限 PATH（假命令副本删掉目标命令 + 只含
+#   coreutils 软链的目录），避免真实 /usr/bin 里的命令漏进来。
+# - 唯一真实网络动作是连本机 127.0.0.1 临时监听端口测 TCP（不外联）。
+# 行为断言只看函数输出、调用日志与状态文件，不 grep 源码代替行为。
+# Debian 12 / Ubuntu 差异为 sysroot os-release 假文件模拟，只验基本
+# 信息显示，不冒充真机发行版验证。
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+PASS=0; FAIL=0
+ok() { PASS=$((PASS + 1)); echo "ok - $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "FAIL - $1"; }
+assert_contains() { # name haystack needle
+  case "$2" in *"$3"*) ok "$1" ;; *) bad "$1（缺少：$3）" ;; esac
+}
+assert_not_contains() { # name haystack needle
+  case "$2" in *"$3"*) bad "$1（不应出现：$3）" ;; *) ok "$1" ;; esac
+}
+assert_log_contains() { # name needle
+  if grep -qF -- "$2" "$FAKE_LOG"; then ok "$1"; else bad "$1（调用日志缺少：$2）"; fi
+}
+assert_log_not_contains() { # name needle
+  if grep -qF -- "$2" "$FAKE_LOG"; then bad "$1（调用日志不应出现：$2）"; else ok "$1"; fi
+}
+assert_file_contains() { # name file needle
+  if [ -f "$2" ] && grep -qF -- "$3" "$2"; then ok "$1"; else bad "$1（文件 $2 缺少：$3）"; fi
+}
+assert_file_not_contains() { # name file needle
+  if [ -f "$2" ] && grep -qF -- "$3" "$2"; then bad "$1（文件 $2 不应出现：$3）"; else ok "$1"; fi
+}
+
+TMPROOT=$(mktemp -d)
+FAKEBIN="$TMPROOT/fakebin"
+FAKE_STATE="$TMPROOT/fake-state"
+FAKE_LOG="$TMPROOT/calls.log"
+SYSROOT="$TMPROOT/sysroot"
+MINBIN="$TMPROOT/minbin"
+mkdir -p "$FAKEBIN" "$FAKE_STATE" "$MINBIN"
+: > "$FAKE_LOG"
+LISTENER_PID=""
+cleanup() {
+  [ -n "$LISTENER_PID" ] && kill "$LISTENER_PID" 2>/dev/null
+  rm -rf "$TMPROOT"
+}
+trap cleanup EXIT
+
+export FAKE_STATE FAKE_LOG
+export VPSDAZI_TEST_MODE=1
+export VPSDAZI_TEST_ASSUME_TTY=1
+export VPSDAZI_STATE_DIR="$TMPROOT/state"
+export VPSDAZI_SYSROOT="$SYSROOT"
+export VPSCMD_TRAFFIC_INTERVAL=0.5
+export NO_COLOR=1 TERM=dumb COLUMNS=80
+unset SSH_CONNECTION VPSDAZI_FIXTURE_DIR
+
+# 受限 PATH 用的 coreutils 软链集（只读工具 + 锁/状态需要的命令）
+for c in bash env cat grep sed awk head tail tr sort paste wc mktemp rm \
+         mkdir chmod stat id flock timeout sleep date uname hostname nproc \
+         locale readlink ls cp mv touch basename dirname cut uniq sha256sum; do
+  src=$(command -v "$c" 2>/dev/null) && ln -s "$src" "$MINBIN/$c"
+done
+
+# ---------- 假命令 ----------
+# 每个假命令先把调用记入 $FAKE_LOG，再按 $FAKE_STATE 里的状态文件作答。
+
+cat > "$FAKEBIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'systemctl %s\n' "$*" >> "${FAKE_LOG:?}"
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+svc_state() { if [ -f "$S/svc/$1" ]; then cat "$S/svc/$1"; else echo not-found; fi; }
+case "$cmd" in
+  list-units) cat "$S/svc_running" 2>/dev/null; exit 0 ;;
+  --failed) cat "$S/svc_failed" 2>/dev/null; exit 0 ;;
+  show)
+    prop=""; unit=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -p) prop="$2"; shift 2 ;;
+        --value) shift ;;
+        *) unit="$1"; shift ;;
+      esac
+    done
+    case "$prop" in
+      LoadState)
+        if [ "$(svc_state "$unit")" = "not-found" ]; then echo not-found; else echo loaded; fi ;;
+      Listen) cat "$S/listen_$unit" 2>/dev/null || true ;;
+      *) echo "" ;;
+    esac
+    exit 0 ;;
+  is-active)
+    st=$(svc_state "$1")
+    if [ "$st" = "not-found" ]; then echo inactive; exit 3; fi
+    echo "$st"
+    [ "$st" = "active" ] && exit 0
+    exit 3 ;;
+  status)
+    st=$(svc_state "$1")
+    if [ "$st" = "not-found" ]; then echo "Unit $1 could not be found." >&2; exit 4; fi
+    printf '%s - fake service\n   Active: %s (fake)\n' "$1" "$st"
+    exit 0 ;;
+  start|stop|restart)
+    unit="$1"; mkdir -p "$S/svc"
+    if [ -f "$S/action_result_$unit" ]; then
+      cat "$S/action_result_$unit" > "$S/svc/$unit"
+      exit "$(cat "$S/action_rc_$unit" 2>/dev/null || echo 0)"
+    fi
+    if [ -f "$S/action_fail_$unit" ]; then exit 1; fi
+    case "$cmd" in
+      stop) echo inactive > "$S/svc/$unit" ;;
+      *) echo active > "$S/svc/$unit" ;;
+    esac
+    exit 0 ;;
+  reboot) exit "$(cat "$S/reboot_rc" 2>/dev/null || echo 0)" ;;
+  *) exit 0 ;;
+esac
+EOF
+
+cat > "$FAKEBIN/sshd" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'sshd %s\n' "$*" >> "${FAKE_LOG:?}"
+[ -f "$S/sshd_fail" ] && exit 1
+for p in $(cat "$S/sshd_ports" 2>/dev/null); do echo "port $p"; done
+echo "permitrootlogin prohibit-password"
+exit 0
+EOF
+
+cat > "$FAKEBIN/ss" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'ss %s\n' "$*" >> "${FAKE_LOG:?}"
+[ -f "$S/ss_fail" ] && exit 1
+cat "$S/ss_listen" 2>/dev/null
+exit 0
+EOF
+
+# 假 UFW：状态/规则/默认策略全在状态文件里。
+# 与真实 ufw 一致（AWS 真机实证）：inactive 时 status 只输出一行，
+# 已保存规则走 show added，默认策略读 /etc/default/ufw。
+cat > "$FAKEBIN/ufw" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'ufw %s\n' "$*" >> "${FAKE_LOG:?}"
+state=$(cat "$S/ufw_state" 2>/dev/null || echo inactive)
+rules="$S/ufw_rules"; touch "$rules"
+print_rules() { cat "$rules"; }
+case "${1:-}" in
+  show)
+    # show added: 已保存规则以 ufw allow 形式列出
+    echo "Added user rules (see 'ufw status' for running firewall):"
+    awk '$2=="ALLOW" || $2=="LIMIT" {print "ufw allow " $1}' "$rules" | sort -u
+    exit 0 ;;
+  status)
+    if [ "$state" != "active" ]; then echo "Status: $state"; exit 0; fi
+    [ -f "$S/ufw_status_fail" ] && exit 1
+    case "${2:-}" in
+      verbose)
+        [ -f "$S/ufw_verbose_fail" ] && exit 1
+        echo "Status: $state"
+        echo "Logging: on (low)"
+        din=$(cat "$S/ufw_default_in" 2>/dev/null)
+        [ -n "$din" ] && echo "Default: $din (incoming), allow (outgoing), disabled (routed)"
+        echo ""
+        echo "To                         Action      From"
+        echo "--                         ------      ----"
+        awk '{for(i=1;i<=NF;i++) if($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT") $i=$i" IN"; print}' "$rules"
+        ;;
+      numbered)
+        echo "Status: $state"
+        echo ""
+        awk '{printf "[ %d] %s\n", NR, $0}' "$rules"
+        ;;
+      *)
+        echo "Status: $state"
+        echo ""
+        echo "To                         Action      From"
+        echo "--                         ------      ----"
+        print_rules
+        ;;
+    esac
+    exit 0 ;;
+  allow)
+    spec="$2"; proto="${spec##*/}"
+    if [ -f "$S/ufw_fail_allow" ] && [ "$(cat "$S/ufw_fail_allow")" = "$proto" ]; then
+      echo "ERROR: fake allow failure" >&2; exit 1
+    fi
+    if grep -q "^${spec} " "$rules"; then echo "Skipping adding existing rule"; exit 0; fi
+    printf '%s ALLOW Anywhere\n' "$spec" >> "$rules"
+    printf '%s (v6) ALLOW Anywhere (v6)\n' "$spec" >> "$rules"
+    echo "Rule added"
+    exit 0 ;;
+  --force)
+    case "${2:-}" in
+      delete)
+        # --force delete allow PORT/proto
+        spec="$4"; proto="${spec##*/}"
+        if [ -f "$S/ufw_fail_delete" ] && [ "$(cat "$S/ufw_fail_delete")" = "$proto" ]; then
+          echo "ERROR: fake delete failure" >&2; exit 1
+        fi
+        grep -v "^${spec} " "$rules" | grep -v "^${spec} (v6) " > "$rules.tmp" || true
+        mv "$rules.tmp" "$rules"
+        echo "Rule deleted"
+        exit 0 ;;
+      enable)
+        [ -f "$S/ufw_enable_fail" ] && exit 1
+        echo active > "$S/ufw_state"
+        echo "Firewall is active and enabled on system startup"
+        exit 0 ;;
+    esac
+    exit 1 ;;
+  disable)
+    echo inactive > "$S/ufw_state"
+    echo "Firewall stopped and disabled on system startup"
+    exit 0 ;;
+  *) exit 1 ;;
+esac
+EOF
+
+cat > "$FAKEBIN/apt-get" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'apt-get %s\n' "$*" >> "${FAKE_LOG:?}"
+args=" $* "
+case "$args" in
+  *" update "*|*" update")
+    rc=$(cat "$S/apt_update_rc" 2>/dev/null || echo 0)
+    echo "Hit:1 http://deb.debian.org/debian bookworm InRelease"
+    [ "$rc" -ne 0 ] && echo "E: fake update failure" >&2
+    exit "$rc" ;;
+  *" -s upgrade "*)
+    if [ -s "$S/apt_upgradable" ]; then
+      while read -r p; do [ -n "$p" ] && echo "Inst $p [1.0] (1.1 Debian:12/stable [amd64])"; done < "$S/apt_upgradable"
+    else
+      echo "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
+    fi
+    exit 0 ;;
+  *" upgrade -y "*)
+    rc=$(cat "$S/apt_upgrade_rc" 2>/dev/null || echo 0)
+    if [ "$rc" -eq 0 ] && [ ! -f "$S/apt_upgrade_keep" ]; then : > "$S/apt_upgradable"; fi
+    echo "fake upgrade done"
+    exit "$rc" ;;
+  *" -s install "*)
+    pkg="${@: -1}"
+    if grep -qx "$pkg" "$S/apt_known" 2>/dev/null || [ -f "$S/apt_installed/$pkg" ] || [ -f "$S/apt_install_extra" ]; then
+      echo "Inst $pkg (1.1 Debian:12/stable [amd64])"
+      if [ -f "$S/apt_install_extra" ]; then
+        while read -r extra; do [ -n "$extra" ] && echo "Remv $extra [1.0]"; done < "$S/apt_install_extra"
+      fi
+      echo "1 newly installed"
+      exit 0
+    fi
+    echo "E: Unable to locate package $pkg" >&2
+    exit 100 ;;
+  *" install -y "*)
+    pkg="${@: -1}"
+    rc=$(cat "$S/apt_install_rc" 2>/dev/null || echo 0)
+    if [ "$rc" -eq 0 ]; then mkdir -p "$S/apt_installed"; touch "$S/apt_installed/$pkg"; fi
+    echo "fake install $pkg"
+    exit "$rc" ;;
+  *" -s remove "*)
+    pkg="${@: -1}"
+    echo "Remv $pkg [1.0]"
+    if [ -f "$S/apt_remove_extra" ]; then
+      while read -r extra; do [ -n "$extra" ] && echo "Remv $extra [1.0]"; done < "$S/apt_remove_extra"
+    fi
+    echo "0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded."
+    exit 0 ;;
+  *" remove -y "*)
+    pkg="${@: -1}"
+    rc=$(cat "$S/apt_remove_rc" 2>/dev/null || echo 0)
+    [ "$rc" -eq 0 ] && rm -f "$S/apt_installed/$pkg"
+    echo "fake remove $pkg"
+    exit "$rc" ;;
+  *) exit 0 ;;
+esac
+EOF
+
+cat > "$FAKEBIN/dpkg-query" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'dpkg-query %s\n' "$*" >> "${FAKE_LOG:?}"
+pkg="${@: -1}"
+if [ -f "$S/apt_installed/$pkg" ]; then
+  printf 'install ok installed'
+  exit 0
+fi
+echo "dpkg-query: no packages found matching $pkg" >&2
+exit 1
+EOF
+
+cat > "$FAKEBIN/timedatectl" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'timedatectl %s\n' "$*" >> "${FAKE_LOG:?}"
+case "${1:-}" in
+  show)
+    prop=""
+    while [ $# -gt 0 ]; do
+      case "$1" in -p) prop="$2"; shift 2 ;; *) shift ;; esac
+    done
+    case "$prop" in
+      Timezone) cat "$S/tz" 2>/dev/null ;;
+      NTPSynchronized) cat "$S/ntp_synced" 2>/dev/null ;;
+      NTP) cat "$S/ntp" 2>/dev/null ;;
+      *) echo "" ;;
+    esac
+    exit 0 ;;
+  set-timezone)
+    [ -f "$S/tz_fail" ] && exit 1
+    printf '%s\n' "$2" > "$S/tz"
+    exit 0 ;;
+  *)
+    echo "               Local time: fake"
+    echo "           Universal time: fake"
+    echo "                Time zone: $(cat "$S/tz" 2>/dev/null)"
+    echo "System clock synchronized: $(cat "$S/ntp_synced" 2>/dev/null)"
+    exit 0 ;;
+esac
+EOF
+
+cat > "$FAKEBIN/journalctl" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'journalctl %s\n' "$*" >> "${FAKE_LOG:?}"
+mode=$(cat "$S/journal_mode" 2>/dev/null || echo normal)
+case "$mode" in
+  permission) echo "Failed to open journal files: Permission denied" >&2; exit 1 ;;
+  fail) echo "journalctl fake failure" >&2; exit 1 ;;
+  empty) echo "-- No entries --"; exit 0 ;;
+esac
+has_k=0; has_err=0; has_ssh=0; has_follow=0
+prev=""
+for a in "$@"; do
+  [ "$a" = "-k" ] && has_k=1
+  [ "$a" = "-f" ] && has_follow=1
+  if [ "$prev" = "-p" ] && [ "$a" = "err" ]; then has_err=1; fi
+  if [ "$prev" = "-u" ] && { [ "$a" = "ssh.service" ] || [ "$a" = "sshd.service" ]; }; then has_ssh=1; fi
+  prev="$a"
+done
+if [ "$has_k" -eq 1 ]; then f="$S/journal_kernel"
+elif [ "$has_ssh" -eq 1 ]; then f="$S/journal_ssh"
+elif [ "$has_err" -eq 1 ]; then f="$S/journal_err"
+else f="$S/journal_all"; fi
+if [ -s "$f" ]; then cat "$f"; else echo "-- No entries --"; fi
+[ "$has_follow" -eq 1 ] && echo "fake following stopped"
+exit 0
+EOF
+
+cat > "$FAKEBIN/curl" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'curl %s\n' "$*" >> "${FAKE_LOG:?}"
+fam=4; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -4) fam=4; shift ;;
+    -6) fam=6; shift ;;
+    -o|-m|-w|--connect-timeout) shift 2 ;;
+    --) shift ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+case "$url" in
+  *cloudflare.com/cdn-cgi/trace*)
+    f="$S/curl_cf$fam"
+    if [ -f "$f" ] && [ "$(cat "$f")" != "FAIL" ]; then cat "$f"; exit 0; fi
+    exit 7 ;;
+  *api.ipify.org*|*api6.ipify.org*)
+    f="$S/curl_ipify$fam"
+    if [ -f "$f" ] && [ "$(cat "$f")" != "FAIL" ]; then cat "$f"; exit 0; fi
+    exit 7 ;;
+  *)
+    rc=$(cat "$S/website_rc" 2>/dev/null || echo 0)
+    if [ "$rc" -eq 0 ]; then
+      printf 'HTTP 状态码 200，总耗时 0.012 秒'
+      exit 0
+    fi
+    echo "curl: (7) Failed to connect to host" >&2
+    exit 7 ;;
+esac
+EOF
+
+cat > "$FAKEBIN/wget" <<'EOF'
+#!/usr/bin/env bash
+printf 'wget %s\n' "$*" >> "${FAKE_LOG:?}"
+exit "$(cat "${FAKE_STATE:?}/wget_rc" 2>/dev/null || echo 1)"
+EOF
+
+cat > "$FAKEBIN/ping" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'ping %s\n' "$*" >> "${FAKE_LOG:?}"
+target="${@: -1}"
+case "$target" in
+  1.1.1.1) rc=$(cat "$S/ping4_rc" 2>/dev/null || echo 0) ;;
+  2606:4700:4700::1111) rc=$(cat "$S/ping6_rc" 2>/dev/null || echo 0) ;;
+  *) rc=$(cat "$S/ping_rc" 2>/dev/null || echo 0) ;;
+esac
+if [ "$rc" -eq 0 ]; then
+  echo "64 bytes from $target: icmp_seq=1 ttl=64 time=1.0 ms"
+else
+  echo "ping: $target: Destination unreachable" >&2
+fi
+exit "$rc"
+EOF
+
+cat > "$FAKEBIN/dig" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'dig %s\n' "$*" >> "${FAKE_LOG:?}"
+case " $* " in
+  *" AAAA "*) cat "$S/dig_aaaa" 2>/dev/null ;;
+  *) cat "$S/dig_a" 2>/dev/null ;;
+esac
+exit 0
+EOF
+
+cat > "$FAKEBIN/nslookup" <<'EOF'
+#!/usr/bin/env bash
+printf 'nslookup %s\n' "$*" >> "${FAKE_LOG:?}"
+echo "Server: 1.1.1.1"
+echo "Name: ${@: -1}"
+echo "Address: 93.184.216.34"
+exit 0
+EOF
+
+cat > "$FAKEBIN/getent" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'getent %s\n' "$*" >> "${FAKE_LOG:?}"
+if [ -s "$S/getent_out" ]; then cat "$S/getent_out"; exit 0; fi
+exit 2
+EOF
+
+cat > "$FAKEBIN/ip" <<'EOF'
+#!/usr/bin/env bash
+S="${FAKE_STATE:?}"
+printf 'ip %s\n' "$*" >> "${FAKE_LOG:?}"
+case " $* " in
+  *" -brief "*) cat "$S/ip_brief" 2>/dev/null ;;
+  *" -6 "*) cat "$S/ip6_addr" 2>/dev/null ;;
+  *) cat "$S/ip4_addr" 2>/dev/null ;;
+esac
+exit 0
+EOF
+
+cat > "$FAKEBIN/fuser" <<'EOF'
+#!/usr/bin/env bash
+printf 'fuser %s\n' "$*" >> "${FAKE_LOG:?}"
+exit "$(cat "${FAKE_STATE:?}/fuser_rc" 2>/dev/null || echo 1)"
+EOF
+
+cat > "$FAKEBIN/pgrep" <<'EOF'
+#!/usr/bin/env bash
+printf 'pgrep %s\n' "$*" >> "${FAKE_LOG:?}"
+exit 1
+EOF
+
+cat > "$FAKEBIN/who" <<'EOF'
+#!/usr/bin/env bash
+printf 'who %s\n' "$*" >> "${FAKE_LOG:?}"
+cat "${FAKE_STATE:?}/who_out" 2>/dev/null
+exit 0
+EOF
+
+cat > "$FAKEBIN/last" <<'EOF'
+#!/usr/bin/env bash
+printf 'last %s\n' "$*" >> "${FAKE_LOG:?}"
+echo "root pts/0 203.0.113.99 fake-login"
+exit 0
+EOF
+
+cat > "$FAKEBIN/lastb" <<'EOF'
+#!/usr/bin/env bash
+printf 'lastb %s\n' "$*" >> "${FAKE_LOG:?}"
+echo "admin ssh:notty 198.51.100.7 fake-fail"
+exit 0
+EOF
+
+cat > "$FAKEBIN/iptables" <<'EOF'
+#!/usr/bin/env bash
+printf 'iptables %s\n' "$*" >> "${FAKE_LOG:?}"
+exit "$(cat "${FAKE_STATE:?}/iptables_rc" 2>/dev/null || echo 1)"
+EOF
+
+# 假 reboot：只记日志，绝不真重启（systemctl 缺席时命令模块会走它）
+cat > "$FAKEBIN/reboot" <<'EOF'
+#!/usr/bin/env bash
+printf 'reboot %s\n' "$*" >> "${FAKE_LOG:?}"
+exit 0
+EOF
+
+cat > "$FAKEBIN/df" <<'EOF'
+#!/usr/bin/env bash
+printf 'df %s\n' "$*" >> "${FAKE_LOG:?}"
+case " $* " in
+  *" -hT "*)
+    echo "Filesystem     Type  Size  Used Avail Use% Mounted on"
+    echo "/dev/vda1      ext4   40G   12G   26G  32% /" ;;
+  *)
+    echo "Filesystem      Size  Used Avail Use% Mounted on"
+    echo "/dev/vda1        40G   12G   26G  32% /" ;;
+esac
+exit 0
+EOF
+
+cat > "$FAKEBIN/free" <<'EOF'
+#!/usr/bin/env bash
+printf 'free %s\n' "$*" >> "${FAKE_LOG:?}"
+echo "               total        used        free      shared  buff/cache   available"
+echo "Mem:           3.8Gi       1.2Gi       1.0Gi       10Mi       1.6Gi       2.4Gi"
+echo "Swap:          2.0Gi          0B       2.0Gi"
+exit 0
+EOF
+
+cat > "$FAKEBIN/ps" <<'EOF'
+#!/usr/bin/env bash
+printf 'ps %s\n' "$*" >> "${FAKE_LOG:?}"
+echo "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND"
+case " $* " in
+  *%mem*) echo "root        2002  1.0 42.0 999999 800000 ?       Ssl  Jan01   1:00 fake-mem-hog" ;;
+  *) echo "root        1001 88.0  2.0 999999  40000 ?       Ssl  Jan01   9:00 fake-cpu-hog" ;;
+esac
+exit 0
+EOF
+
+cat > "$FAKEBIN/uptime" <<'EOF'
+#!/usr/bin/env bash
+printf 'uptime %s\n' "$*" >> "${FAKE_LOG:?}"
+echo " 10:00:00 up 3 days,  2:15,  1 user,  load average: 0.10, 0.20, 0.30"
+exit 0
+EOF
+
+cat > "$FAKEBIN/dmesg" <<'EOF'
+#!/usr/bin/env bash
+printf 'dmesg %s\n' "$*" >> "${FAKE_LOG:?}"
+cat "${FAKE_STATE:?}/dmesg_out" 2>/dev/null
+exit 0
+EOF
+
+chmod +x "$FAKEBIN"/*
+
+# 「命令未安装」场景的假命令副本：删掉目标命令，其余照常
+make_bin_without() { # <目录名> <要删的命令...>
+  local dir="$TMPROOT/$1"; shift
+  rm -rf "$dir"; cp -a "$FAKEBIN" "$dir"
+  local c
+  for c in "$@"; do rm -f "$dir/$c"; done
+  printf '%s\n' "$dir"
+}
+BIN_NO_UFW=$(make_bin_without bin-noufw ufw)
+BIN_NO_DNS=$(make_bin_without bin-nodns dig nslookup)
+BIN_NO_DIG=$(make_bin_without bin-nodig dig)
+BIN_NO_JOURNAL=$(make_bin_without bin-nojournal journalctl)
+
+# PATH：假命令最优先，真实命令只作 coreutils 兜底
+export PATH="$FAKEBIN:$PATH"
+hash -r
+
+# ---------- 状态重置 ----------
+put() { # <文件> <内容(\n 转义)>
+  printf '%b' "$2" > "$1"
+}
+set_svc() { mkdir -p "$FAKE_STATE/svc"; printf '%s\n' "$2" > "$FAKE_STATE/svc/$1"; }
+del_svc() { rm -f "$FAKE_STATE/svc/$1"; }
+
+set_os_debian12() {
+  put "$SYSROOT/etc/os-release" 'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nNAME="Debian GNU/Linux"\nVERSION_ID="12"\nID=debian\n'
+}
+# Ubuntu 差异仅为 os-release 假文件模拟（基本信息显示），非真机验证
+set_os_ubuntu2404() {
+  put "$SYSROOT/etc/os-release" 'PRETTY_NAME="Ubuntu 24.04.1 LTS"\nNAME="Ubuntu"\nVERSION_ID="24.04"\nID=ubuntu\nID_LIKE=debian\n'
+}
+
+reset_state() {
+  rm -rf "$FAKE_STATE" "$SYSROOT"
+  mkdir -p "$FAKE_STATE/svc" "$FAKE_STATE/apt_installed"
+  mkdir -p "$SYSROOT/etc/default" "$SYSROOT/proc/net" "$SYSROOT/var/log" \
+           "$SYSROOT/var/run" "$SYSROOT/var/lib/dpkg" \
+           "$SYSROOT/var/cache/apt/archives" \
+           "$SYSROOT/usr/share/zoneinfo/Asia" \
+           "$SYSROOT/usr/share/zoneinfo/America" \
+           "$SYSROOT/usr/share/zoneinfo/Europe"
+  : > "$FAKE_LOG"
+  unset SSH_CONNECTION
+
+  # 服务：ssh/nginx 在跑，cron 停着，bad 失败，docker 未激活，socket 未激活
+  set_svc ssh.service active
+  set_svc nginx.service active
+  set_svc cron.service inactive
+  set_svc bad.service failed
+  set_svc docker.service inactive
+  set_svc ssh.socket inactive
+  set_svc sshd.socket inactive
+  put "$FAKE_STATE/svc_running" 'ssh.service loaded active running OpenSSH server\nnginx.service loaded active running nginx\n'
+  put "$FAKE_STATE/svc_failed" 'bad.service loaded failed failed Bad fake service\n'
+
+  # SSH 证据默认：sshd -T 与 ss 监听一致（27182）=> confirmed
+  put "$FAKE_STATE/sshd_ports" '27182\n'
+  put "$FAKE_STATE/ss_listen" 'Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process\ntcp   LISTEN 0      4096       0.0.0.0:27182      0.0.0.0:*     users:(("sshd",pid=100,fd=3))\ntcp   LISTEN 0      511        0.0.0.0:80         0.0.0.0:*     users:(("nginx",pid=200,fd=6))\ntcp   LISTEN 0      511           [::]:443           [::]:*     users:(("nginx",pid=200,fd=7))\nudp   UNCONN 0      0          0.0.0.0:53         0.0.0.0:*     users:(("systemd-resolve",pid=300,fd=12))\n'
+
+  # UFW 默认：未启用，SSH 与 80 已放行（含 v6），默认入站 deny，IPV6=yes
+  put "$FAKE_STATE/ufw_state" 'inactive\n'
+  put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n27182/tcp (v6) ALLOW Anywhere (v6)\n80/tcp ALLOW Anywhere\n80/tcp (v6) ALLOW Anywhere (v6)\n'
+  put "$FAKE_STATE/ufw_default_in" 'deny\n'
+  put "$SYSROOT/etc/default/ufw" 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n'
+
+  # APT 默认：vim/openssl 已装，htop 可装未装，openssl/libssl3 可更新，锁空闲
+  touch "$FAKE_STATE/apt_installed/vim" "$FAKE_STATE/apt_installed/openssl"
+  put "$FAKE_STATE/apt_known" 'htop\nvim\ncurl\nopenssl\nlibssl3\n'
+  put "$FAKE_STATE/apt_upgradable" 'openssl\nlibssl3\n'
+  put "$FAKE_STATE/fuser_rc" '1\n'
+  touch "$SYSROOT/var/lib/dpkg/lock-frontend" "$SYSROOT/var/lib/dpkg/lock" \
+        "$SYSROOT/var/cache/apt/archives/lock"
+
+  # 日志默认：各分类都有内容，内核无 OOM，SSH 有成功+失败记录
+  put "$FAKE_STATE/journal_mode" 'normal\n'
+  put "$FAKE_STATE/journal_all" 'Jan 01 10:00:00 fakehost nginx[200]: started fake\nJan 01 10:01:00 fakehost nginx[200]: reload fake\n'
+  put "$FAKE_STATE/journal_err" 'Jan 01 10:02:00 fakehost nginx[200]: error fake upstream failed\n'
+  put "$FAKE_STATE/journal_kernel" 'Jan 01 09:00:00 fakehost kernel: fake kernel warning\n'
+  put "$FAKE_STATE/journal_ssh" 'Jan 01 08:00:00 fakehost sshd[100]: Accepted publickey for root from 203.0.113.99 port 5555 ssh2\nJan 01 08:05:00 fakehost sshd[100]: Failed password for admin from 198.51.100.7 port 4444 ssh2\n'
+
+  # 时间默认：UTC，已同步
+  put "$FAKE_STATE/tz" 'UTC\n'
+  put "$FAKE_STATE/ntp_synced" 'yes\n'
+  put "$FAKE_STATE/ntp" 'yes\n'
+  touch "$SYSROOT/usr/share/zoneinfo/Asia/Shanghai" \
+        "$SYSROOT/usr/share/zoneinfo/Asia/Tokyo" \
+        "$SYSROOT/usr/share/zoneinfo/America/Los_Angeles" \
+        "$SYSROOT/usr/share/zoneinfo/America/New_York" \
+        "$SYSROOT/usr/share/zoneinfo/Europe/London" \
+        "$SYSROOT/usr/share/zoneinfo/Europe/Paris"
+
+  # 网络默认：Ping 通，dig 有 A/AAAA，Cloudflare 公网 IP 成功，双栈地址齐
+  put "$FAKE_STATE/ping_rc" '0\n'
+  put "$FAKE_STATE/ping4_rc" '0\n'
+  put "$FAKE_STATE/ping6_rc" '0\n'
+  put "$FAKE_STATE/dig_a" '93.184.216.34\n'
+  put "$FAKE_STATE/dig_aaaa" '2606:2800:220:1:248:1893:25c8:1946\n'
+  put "$FAKE_STATE/getent_out" '93.184.216.34   example.com\n'
+  put "$FAKE_STATE/website_rc" '0\n'
+  put "$FAKE_STATE/curl_cf4" 'fl=1\nip=203.0.113.10\nloc=US\n'
+  put "$FAKE_STATE/curl_cf6" 'fl=1\nip=2001:db8::10\nloc=US\n'
+  put "$FAKE_STATE/curl_ipify4" '203.0.113.20'
+  put "$FAKE_STATE/curl_ipify6" '2001:db8::20'
+  put "$FAKE_STATE/ip4_addr" '    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n'
+  put "$FAKE_STATE/ip6_addr" '    inet6 2001:db8::10/64 scope global dynamic\n'
+  put "$FAKE_STATE/ip_brief" 'eth0             UP             192.0.2.10/24 2001:db8::10/64\n'
+  put "$FAKE_STATE/who_out" 'root     pts/0        2026-01-01 10:00 (203.0.113.99)\n'
+  put "$FAKE_STATE/iptables_rc" '1\n'
+
+  # sysroot /proc 与系统文件默认
+  set_os_debian12
+  put "$SYSROOT/proc/cpuinfo" 'processor\t: 0\nmodel name\t: Fake CPU X1\n'
+  put "$SYSROOT/proc/meminfo" 'MemTotal:        4194304 kB\nMemFree:         1048576 kB\nMemAvailable:    2621440 kB\nSwapTotal:       2097152 kB\nSwapFree:        2097152 kB\n'
+  put "$SYSROOT/proc/loadavg" '0.10 0.20 0.30 1/100 1234\n'
+  put "$SYSROOT/proc/uptime" '259200.00 500000.00\n'
+  put "$SYSROOT/proc/swaps" 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/swapfile                               file\t\t2097152\t\t0\t\t-2\n'
+  put "$SYSROOT/proc/net/dev" 'Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n  eth0: 104857600 100000 0 0 0 0 0 0 52428800 50000 0 0 0 0 0 0\n'
+}
+
+# ---------- 加载被测模块 ----------
+# shellcheck disable=SC1091
+. core/detect.sh
+# shellcheck disable=SC1091
+. core/state.sh
+# shellcheck disable=SC1091
+. core/ui.sh
+# shellcheck disable=SC1091
+. core/commands.sh
+
+OUT=""
+run_case() { # <stdin(\n转义)> <函数> [参数...]
+  local input="$1"; shift
+  OUT=$(printf '%b' "$input" | "$@" 2>&1)
+}
+run_case_path() { # <PATH> <stdin> <函数> [参数...]
+  local path="$1" input="$2"; shift 2
+  OUT=$(printf '%b' "$input" | ( PATH="$path"; export PATH; hash -r; "$@" ) 2>&1)
+  : "$?"  # 退出码不作断言依据，只看输出
+}
+run_case_notty() { # <stdin> <函数> [参数...]（取消假终端，模拟管道）
+  local input="$1"; shift
+  OUT=$(printf '%b' "$input" | ( unset VPSDAZI_TEST_ASSUME_TTY; "$@" ) 2>&1)
+}
+
+reset_state
+
+# =====================================================================
+# 菜单导航：七分类进出 / 非法输入 / 0 返回 / EOF
+# =====================================================================
+reset_state
+run_case '1\n0\n2\n0\n3\n0\n4\n0\n5\n0\n6\n0\n7\n0\n0\n' vpscmd_menu
+for needle in '精选VPS常用命令合集' '01 服务管理' '02 端口与防火墙' \
+              '03 服务器状态' '04 网络检测' '05 软件管理' '06 日志排查' \
+              '07 SSH、安全与时间' '查看正在运行的服务' '开放 TCP 端口' \
+              '查看服务器基本信息' 'Ping 指定 IP 或域名' '更新软件包列表' \
+              '查看指定服务最近日志' '重启 VPS'; do
+  assert_contains "菜单七分类进出含 $needle" "$OUT" "$needle"
+done
+
+run_case '99\nabc\n\n0\n' vpscmd_menu
+assert_contains "主菜单非法输入重问" "$OUT" '请输入 0-7'
+run_case '1\n99\nxyz\n0\n0\n' vpscmd_menu
+assert_contains "分类菜单非法输入重问" "$OUT" '请输入 0-6'
+run_case '01\n00\n0\n' vpscmd_menu
+assert_contains "菜单 01 与 1 等价进服务分类" "$OUT" '查看正在运行的服务'
+run_case '' vpscmd_menu
+assert_contains "主菜单 EOF 立即返回" "$OUT" '精选VPS常用命令合集'
+run_case '2\n' vpscmd_menu
+assert_contains "分类菜单 EOF 返回上一级再退出" "$OUT" '02 端口与防火墙'
+# 经菜单选只读项：服务列表（分类1 项1），暂停在管道下不吃输入
+reset_state
+run_case '1\n1\n0\n0\n' vpscmd_menu
+assert_contains "经菜单查看运行服务" "$OUT" 'nginx.service'
+
+# =====================================================================
+# 01 服务管理
+# =====================================================================
+reset_state
+run_case '' vpscmd_svc_list_running
+assert_contains "服务列表含 ssh" "$OUT" 'ssh.service'
+assert_contains "服务列表含 nginx" "$OUT" 'nginx.service'
+assert_log_contains "服务列表调用 systemctl list-units" 'systemctl list-units'
+
+run_case 'nginx\n' vpscmd_svc_status
+assert_contains "服务状态显示 active" "$OUT" '当前状态：active'
+run_case 'nosuchsvc\n' vpscmd_svc_status
+assert_contains "服务不存在如实说明" "$OUT" '不存在'
+# 回车先看列表再输入
+run_case '\nssh\n' vpscmd_svc_status
+assert_contains "回车看列表后选服务" "$OUT" '正在运行的服务'
+assert_contains "列表后选 ssh 状态" "$OUT" '当前状态：active'
+# 非法/注入服务名
+reset_state
+run_case 'nginx;reboot\n' vpscmd_svc_status
+assert_contains "服务名带分号拒绝" "$OUT" '服务名不合法'
+assert_log_not_contains "注入服务名未执行 systemctl status" 'systemctl status'
+run_case '-evil\n' vpscmd_svc_status
+assert_contains "服务名以横线开头拒绝" "$OUT" '服务名不合法'
+
+reset_state
+run_case 'cron\ny\n' vpscmd_svc_action start
+assert_contains "启动服务成功" "$OUT" '操作成功'
+assert_log_contains "启动调用 systemctl start" 'systemctl start cron.service'
+assert_file_contains "启动后状态文件 active" "$FAKE_STATE/svc/cron.service" 'active'
+
+reset_state
+run_case 'nginx\ny\n' vpscmd_svc_action stop
+assert_contains "停止服务成功" "$OUT" '操作成功'
+assert_file_contains "停止后状态文件 inactive" "$FAKE_STATE/svc/nginx.service" 'inactive'
+
+reset_state
+run_case 'nginx\ny\n' vpscmd_svc_action restart
+assert_contains "重启服务成功" "$OUT" '操作成功'
+assert_log_contains "重启调用 systemctl restart" 'systemctl restart nginx.service'
+
+reset_state
+run_case 'cron\nn\n' vpscmd_svc_action start
+assert_contains "启动取消未执行" "$OUT" '未执行'
+assert_log_not_contains "取消后未调用 systemctl start" 'systemctl start'
+assert_file_contains "取消后状态不变" "$FAKE_STATE/svc/cron.service" 'inactive'
+
+reset_state
+run_case 'nosuchsvc\ny\n' vpscmd_svc_action start
+assert_contains "启动不存在服务未执行" "$OUT" '未执行'
+assert_log_not_contains "不存在服务未调用 start" 'systemctl start'
+
+reset_state
+touch "$FAKE_STATE/action_fail_cron.service"
+run_case 'cron\ny\n' vpscmd_svc_action start
+assert_contains "启动失败如实报告" "$OUT" '操作失败'
+
+reset_state
+put "$FAKE_STATE/action_result_nginx.service" 'failed\n'
+put "$FAKE_STATE/action_rc_nginx.service" '1\n'
+run_case 'nginx\ny\n' vpscmd_svc_action restart
+assert_contains "重启后 failed 如实报告" "$OUT" '操作失败'
+assert_contains "重启失败给出日志排查" "$OUT" 'journalctl -u nginx.service'
+
+reset_state
+run_case '' vpscmd_svc_failed
+assert_contains "失败服务列表含 bad" "$OUT" 'bad.service'
+: > "$FAKE_STATE/svc_failed"
+run_case '' vpscmd_svc_failed
+assert_contains "无失败服务如实说明" "$OUT" '没有记录启动失败'
+
+# =====================================================================
+# 02 端口与防火墙：监听/占用
+# =====================================================================
+reset_state
+run_case '' vpscmd_fw_listening
+assert_contains "监听列表含 SSH 端口" "$OUT" '27182'
+assert_contains "监听列表含进程名" "$OUT" 'sshd'
+assert_contains "监听不等于公网可访问提醒" "$OUT" '不等于公网能访问'
+
+run_case '27182\n' vpscmd_fw_port_check
+assert_contains "指定端口被占用" "$OUT" '有程序在监听'
+run_case '12345\n' vpscmd_fw_port_check
+assert_contains "指定端口未监听" "$OUT" '没有程序监听'
+for badport in 0 65536 abc '22;id' ''; do
+  run_case "$badport\n" vpscmd_fw_port_check
+  assert_contains "非法端口 [$badport] 拒绝" "$OUT" '端口不合法'
+done
+
+# UFW 状态/规则显示：未启用与已启用
+reset_state
+run_case '' vpscmd_fw_ufw_status
+assert_contains "UFW 未启用状态显示" "$OUT" 'Status: inactive'
+run_case '' vpscmd_fw_ufw_rules
+assert_contains "UFW 规则列表含 SSH 放行" "$OUT" '27182/tcp'
+put "$FAKE_STATE/ufw_state" 'active\n'
+run_case '' vpscmd_fw_ufw_status
+assert_contains "UFW 已启用状态显示" "$OUT" 'Status: active'
+assert_contains "UFW 默认策略显示" "$OUT" 'Default: deny'
+
+# UFW 未安装（受限 PATH，无真实 ufw 漏入）
+reset_state
+run_case_path "$BIN_NO_UFW:$MINBIN" '' vpscmd_fw_ufw_status
+assert_contains "UFW 未装状态功能不可用" "$OUT" '没有安装 UFW'
+run_case_path "$BIN_NO_UFW:$MINBIN" '8080\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "UFW 未装增删规则不可用" "$OUT" '没有安装 UFW'
+run_case_path "$BIN_NO_UFW:$MINBIN" '' vpscmd_fw_ufw_enable
+assert_contains "UFW 未装启用不可用" "$OUT" '没有安装 UFW'
+run_case_path "$BIN_NO_UFW:$MINBIN" '' vpscmd_fw_ufw_disable
+assert_contains "UFW 未装关闭无需操作" "$OUT" '没有安装 UFW'
+
+# 规则增删：TCP/UDP/双协议/重复/不存在/取消
+reset_state
+run_case '8080\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "开放 TCP 成功" "$OUT" '操作成功'
+assert_log_contains "开放 TCP 调用 ufw allow" 'ufw allow 8080/tcp'
+assert_file_contains "开放 TCP 规则落盘" "$FAKE_STATE/ufw_rules" '8080/tcp ALLOW'
+
+reset_state
+run_case '51820\ny\n' vpscmd_fw_rule_change allow udp
+assert_contains "开放 UDP 成功" "$OUT" '操作成功'
+assert_file_contains "开放 UDP 规则落盘" "$FAKE_STATE/ufw_rules" '51820/udp ALLOW'
+
+reset_state
+run_case '9000\ny\n' vpscmd_fw_rule_change allow both
+assert_contains "同时开放双协议成功" "$OUT" '操作成功'
+assert_file_contains "双协议 TCP 落盘" "$FAKE_STATE/ufw_rules" '9000/tcp ALLOW'
+assert_file_contains "双协议 UDP 落盘" "$FAKE_STATE/ufw_rules" '9000/udp ALLOW'
+
+reset_state
+run_case '80\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "重复添加提示已存在" "$OUT" '已经存在'
+assert_contains "重复添加未执行修改" "$OUT" '未执行'
+assert_log_not_contains "重复添加未调用 ufw allow" 'ufw allow 80/tcp'
+
+reset_state
+run_case '8080\nn\n' vpscmd_fw_rule_change allow tcp
+assert_contains "开放端口取消未执行" "$OUT" '未执行'
+assert_log_not_contains "取消后未调用 ufw allow" 'ufw allow'
+
+reset_state
+run_case '80\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "删除 TCP 规则成功" "$OUT" '操作成功'
+assert_file_not_contains "删除后规则消失" "$FAKE_STATE/ufw_rules" '80/tcp ALLOW'
+
+reset_state
+run_case '12345\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "删除不存在规则提示" "$OUT" '没有全来源放行规则'
+assert_contains "删除不存在未执行" "$OUT" '未执行'
+assert_log_not_contains "删除不存在未调用 delete" 'delete allow'
+
+# 删除双协议部分成功：UDP 造一个删不掉
+reset_state
+printf '9000/tcp ALLOW Anywhere\n9000/tcp (v6) ALLOW Anywhere (v6)\n9000/udp ALLOW Anywhere\n9000/udp (v6) ALLOW Anywhere (v6)\n' >> "$FAKE_STATE/ufw_rules"
+put "$FAKE_STATE/ufw_fail_delete" 'udp\n'
+run_case '9000\ny\n' vpscmd_fw_rule_change delete both
+assert_contains "删除双协议部分成功" "$OUT" '部分成功'
+assert_file_not_contains "部分成功 TCP 已删" "$FAKE_STATE/ufw_rules" '9000/tcp ALLOW'
+assert_file_contains "部分成功 UDP 仍在" "$FAKE_STATE/ufw_rules" '9000/udp ALLOW'
+
+# 非法端口增删规则
+reset_state
+run_case '99999\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "开放非法端口拒绝" "$OUT" '端口不合法'
+assert_log_not_contains "非法端口未调用 ufw allow" 'ufw allow'
+
+# 启用 UFW：成功（SSH 证据 confirmed + 放行完整 + 默认策略可读）
+reset_state
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "启用 UFW 成功" "$OUT" '操作成功'
+assert_log_contains "启用调用 ufw --force enable" 'ufw --force enable'
+assert_file_contains "启用后状态 active" "$FAKE_STATE/ufw_state" 'active'
+assert_contains "启用后提醒验证新 SSH" "$OUT" '验证新 SSH'
+
+# 启用拒绝：SSH 证据不足（只有 sshd -T 一类 => partial）
+reset_state
+put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=200,fd=6))\n'
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "SSH 证据不足拒绝启用" "$OUT" '禁止启用'
+assert_log_not_contains "证据不足未调用 enable" '--force enable'
+
+# 启用拒绝：SSH 放行缺失
+reset_state
+put "$FAKE_STATE/ufw_rules" '80/tcp ALLOW Anywhere\n80/tcp (v6) ALLOW Anywhere (v6)\n'
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "SSH 放行缺失拒绝启用" "$OUT" '放行规则不完整'
+assert_log_not_contains "放行缺失未调用 enable" '--force enable'
+
+# 启用拒绝：默认策略读不到（/etc/default/ufw 无 DEFAULT_INPUT_POLICY）
+reset_state
+put "$SYSROOT/etc/default/ufw" 'IPV6=yes\n' 
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "默认策略读不到拒绝启用" "$OUT" '默认入站策略'
+assert_log_not_contains "默认策略不明未调用 enable" '--force enable'
+
+# 启用拒绝：IPv6 开关读不到（双栈无法核对）
+reset_state
+put "$SYSROOT/etc/default/ufw" 'DEFAULT_INPUT_POLICY="DROP"\n' 
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "IPv6 开关不明拒绝启用" "$OUT" 'IPv6'
+assert_log_not_contains "双栈不明未调用 enable" '--force enable'
+
+# 启用：已启用不重复；状态读不到不启用；取消不启用
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+run_case '' vpscmd_fw_ufw_enable
+assert_contains "UFW 已启用不重复启用" "$OUT" '已经启用'
+assert_log_not_contains "已启用未调用 enable" '--force enable'
+
+reset_state
+put "$FAKE_STATE/ufw_state" 'garbage\n'
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "UFW 状态不明拒绝启用" "$OUT" '无法确认'
+assert_log_not_contains "状态不明未调用 enable" '--force enable'
+
+reset_state
+run_case 'n\n' vpscmd_fw_ufw_enable
+assert_contains "启用取消未执行" "$OUT" '未执行'
+assert_log_not_contains "取消后未调用 enable" '--force enable'
+
+# Docker 在跑时启用：提醒绕过但不误判为锁 SSH
+reset_state
+set_svc docker.service active
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "Docker 绕过提醒" "$OUT" '绕过 UFW'
+assert_contains "Docker 在跑仍可启用" "$OUT" '操作成功'
+
+# 关闭 UFW：双确认成功 / 一次取消 / 二次取消 / 已关闭
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+run_case 'y\ny\n' vpscmd_fw_ufw_disable
+assert_contains "关闭 UFW 成功" "$OUT" '操作成功'
+assert_log_contains "关闭调用 ufw disable" 'ufw disable'
+assert_file_contains "关闭后状态 inactive" "$FAKE_STATE/ufw_state" 'inactive'
+
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+run_case 'n\n' vpscmd_fw_ufw_disable
+assert_contains "关闭一次取消未执行" "$OUT" '未执行'
+assert_log_not_contains "一次取消未调用 disable" 'ufw disable'
+
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+run_case 'y\nn\n' vpscmd_fw_ufw_disable
+assert_contains "关闭二次取消未执行" "$OUT" '未执行'
+assert_log_not_contains "二次取消未调用 disable" 'ufw disable'
+
+reset_state
+run_case '' vpscmd_fw_ufw_disable
+assert_contains "UFW 已关闭不重复关闭" "$OUT" '已经是关闭状态'
+
+# =====================================================================
+# 03 服务器状态（八项）
+# =====================================================================
+reset_state
+run_case '' vpscmd_sys_basic
+assert_contains "基本信息 Debian12 模拟显示" "$OUT" 'Debian GNU/Linux 12'
+assert_contains "基本信息 CPU 型号" "$OUT" 'Fake CPU X1'
+assert_contains "基本信息内存" "$OUT" '内存：4.0 GB'
+assert_contains "基本信息 Swap" "$OUT" 'Swap：2.0 GB'
+assert_contains "基本信息磁盘" "$OUT" '磁盘（根分区）'
+assert_contains "基本信息运行时间" "$OUT" '3 天 0 小时 0 分'
+# Ubuntu 差异：os-release 假文件模拟，仅验基本信息显示
+set_os_ubuntu2404
+run_case '' vpscmd_sys_basic
+assert_contains "基本信息 Ubuntu 模拟显示" "$OUT" 'Ubuntu 24.04.1 LTS'
+set_os_debian12
+
+run_case '' vpscmd_sys_cpu_load
+assert_contains "CPU 负载显示" "$OUT" '负载（1/5/15 分钟）：0.10 / 0.20 / 0.30'
+run_case '' vpscmd_sys_memory
+assert_contains "内存使用显示" "$OUT" 'Mem:'
+assert_contains "内存可用显示" "$OUT" '2.4Gi'
+run_case '' vpscmd_sys_swap
+assert_contains "Swap 使用显示" "$OUT" '/swapfile'
+put "$SYSROOT/proc/swaps" 'Filename Type Size Used Priority\n'
+run_case '' vpscmd_sys_swap
+assert_contains "无 Swap 如实说明" "$OUT" '没有启用 Swap'
+run_case '' vpscmd_sys_disk
+assert_contains "磁盘空间显示" "$OUT" 'ext4'
+assert_contains "磁盘使用率显示" "$OUT" '32%'
+run_case '' vpscmd_sys_top_cpu
+assert_contains "CPU 高占用进程显示" "$OUT" 'fake-cpu-hog'
+run_case '' vpscmd_sys_top_mem
+assert_contains "内存高占用进程显示" "$OUT" 'fake-mem-hog'
+
+# 流量采样：后台在采样间隔内改写假 /proc/net/dev，模拟计数增长。
+# 间隔 0.5s：接收 +512000B => 1000.0 KB/s，发送 +256000B => 500.0 KB/s。
+traffic_case() { # <第二次 net/dev 内容>；结果在 OUT
+  local dev2="$TMPROOT/net-dev-2"
+  printf '%b' "$1" > "$dev2"
+  ( sleep 0.1; cp "$dev2" "$SYSROOT/proc/net/dev" ) &
+  local bg=$!
+  run_case '' vpscmd_traffic_once
+  wait "$bg" 2>/dev/null
+}
+reset_state
+traffic_case 'Inter-| Receive | Transmit\n face |bytes packets|bytes packets\n  eth0: 105369600 101000 0 0 0 0 0 0 52684800 50500 0 0 0 0 0 0\n'
+assert_contains "流量采样下载速率" "$OUT" '下载 1000.0 KB/s'
+assert_contains "流量采样上传速率" "$OUT" '上传 500.0 KB/s'
+assert_contains "流量累计与速率分开" "$OUT" '累计接收'
+
+# 计数器回绕：第二次计数比第一次小
+reset_state
+traffic_case 'Inter-| Receive | Transmit\n face |bytes packets|bytes packets\n  eth0: 1024 10 0 0 0 0 0 0 2048 20 0 0 0 0 0 0\n'
+assert_contains "流量计数器回绕无法确认" "$OUT" '计数器回绕'
+assert_not_contains "回绕不报假速率" "$OUT" 'KB/s'
+
+# 接口消失 + 新接口出现
+reset_state
+printf '  eth1: 2097152 100 0 0 0 0 0 0 1048576 50 0 0 0 0 0 0\n' >> "$SYSROOT/proc/net/dev"
+traffic_case 'Inter-| Receive | Transmit\n face |bytes packets|bytes packets\n  eth0: 105369600 101000 0 0 0 0 0 0 52684800 50500 0 0 0 0 0 0\n  eth2: 4096 10 0 0 0 0 0 0 4096 10 0 0 0 0 0 0\n'
+assert_contains "流量接口消失无法确认" "$OUT" 'eth1：采样期间消失'
+assert_contains "流量新接口无法确认" "$OUT" 'eth2：采样期间新出现'
+# 非交互下 sys_traffic 只采样一次不循环（ASSUME_TTY 取消）
+reset_state
+run_case_notty '' vpscmd_sys_traffic
+assert_contains "非交互流量单次采样" "$OUT" '实时网络流量'
+
+# =====================================================================
+# 04 网络检测
+# =====================================================================
+reset_state
+run_case 'example.com\n' vpscmd_net_ping
+assert_contains "Ping 成功" "$OUT" 'Ping 通'
+assert_log_contains "Ping 调用假 ping" 'ping -c 4'
+put "$FAKE_STATE/ping_rc" '1\n'
+run_case 'example.com\n' vpscmd_net_ping
+assert_contains "Ping 失败说明不等于网站打不开" "$OUT" '禁用 Ping'
+reset_state
+run_case 'example.com;id\n' vpscmd_net_ping
+assert_contains "Ping 注入地址拒绝" "$OUT" '地址不合法'
+assert_log_not_contains "Ping 注入未执行" 'ping -c'
+
+reset_state
+run_case 'example.com\n' vpscmd_net_dns
+assert_contains "DNS dig A 记录" "$OUT" '93.184.216.34'
+assert_contains "DNS dig AAAA 记录" "$OUT" '2606:2800'
+: > "$FAKE_STATE/dig_a"; : > "$FAKE_STATE/dig_aaaa"
+run_case 'example.com\n' vpscmd_net_dns
+assert_contains "DNS 无记录如实说明" "$OUT" '没有查到'
+# 无 dig 走 nslookup
+reset_state
+run_case_path "$BIN_NO_DIG:$MINBIN" 'example.com\n' vpscmd_net_dns
+assert_contains "DNS nslookup 兜底" "$OUT" 'nslookup'
+# 无 dig/nslookup 走 getent，必须标注系统解析不是 DNS 记录
+run_case_path "$BIN_NO_DNS:$MINBIN" 'example.com\n' vpscmd_net_dns
+assert_contains "DNS getent 标注系统解析" "$OUT" '系统解析结果'
+assert_contains "DNS getent 不是 DNS 记录说明" "$OUT" '不是 DNS 记录查询'
+assert_contains "DNS getent 结果显示" "$OUT" '93.184.216.34'
+run_case 'bad_domain!\n' vpscmd_net_dns
+assert_contains "DNS 非法域名拒绝" "$OUT" '域名不合法'
+
+reset_state
+run_case 'https://example.com/\n' vpscmd_net_website
+assert_contains "网站访问成功" "$OUT" '网站可以访问'
+assert_contains "网站状态码显示" "$OUT" 'HTTP 状态码 200'
+put "$FAKE_STATE/website_rc" '7\n'
+run_case 'https://example.com/\n' vpscmd_net_website
+assert_contains "网站访问失败" "$OUT" '访问失败'
+reset_state
+run_case 'https://example.com;id\n' vpscmd_net_website
+assert_contains "URL 带分号拒绝" "$OUT" '网址不合法'
+assert_log_not_contains "URL 注入未调用 curl" 'curl -sS'
+run_case 'ftp://example.com/\n' vpscmd_net_website
+assert_contains "非 http URL 拒绝" "$OUT" '网址不合法'
+
+# TCP：本机临时监听（只连 127.0.0.1，不外联）
+reset_state
+if command -v python3 >/dev/null 2>&1; then
+  put "$TMPROOT/listener.py" 'import socket,sys,time\ns=socket.socket()\ns.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\ns.bind(("127.0.0.1",0))\ns.listen(5)\nopen(sys.argv[1],"w").write(str(s.getsockname()[1]))\nend=time.time()+30\ns.settimeout(1)\nwhile time.time()<end:\n    try:\n        c,_=s.accept(); c.close()\n    except socket.timeout:\n        pass\n'
+  python3 "$TMPROOT/listener.py" "$TMPROOT/listener.port" &
+  LISTENER_PID=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMPROOT/listener.port" ] && break; sleep 0.2; done
+  LISTEN_PORT=$(cat "$TMPROOT/listener.port" 2>/dev/null)
+  run_case "127.0.0.1\n$LISTEN_PORT\n" vpscmd_net_tcp
+  assert_contains "TCP 端口通" "$OUT" 'TCP 端口通'
+  kill "$LISTENER_PID" 2>/dev/null; LISTENER_PID=""
+  sleep 0.2
+  run_case "127.0.0.1\n$LISTEN_PORT\n" vpscmd_net_tcp
+  assert_contains "TCP 端口不通" "$OUT" 'TCP 连接失败'
+else
+  echo "skip - 无 python3，TCP 本机监听测试跳过"
+fi
+run_case '127.0.0.1\n99999\n' vpscmd_net_tcp
+assert_contains "TCP 非法端口拒绝" "$OUT" '端口不合法'
+run_case 'bad;host\n80\n' vpscmd_net_tcp
+assert_contains "TCP 非法主机拒绝" "$OUT" '地址不合法'
+
+# 双栈检查
+reset_state
+run_case '' vpscmd_net_ip_stack
+assert_contains "双栈 IPv4 地址" "$OUT" '192.0.2.10/24'
+assert_contains "双栈 IPv4 连通" "$OUT" 'IPv4 连通'
+assert_contains "双栈 IPv6 地址" "$OUT" '2001:db8::10/64'
+assert_contains "双栈 IPv6 连通" "$OUT" 'IPv6 连通'
+: > "$FAKE_STATE/ip6_addr"
+run_case '' vpscmd_net_ip_stack
+assert_contains "无 IPv6 不算故障说明" "$OUT" '不算网络故障'
+reset_state
+put "$FAKE_STATE/ping4_rc" '1\n'
+run_case '' vpscmd_net_ip_stack
+assert_contains "IPv4 Ping 失败无法确认" "$OUT" 'IPv4 连通无法确认'
+
+# 公网 IP：Cloudflare 成功 / 主失败 ipify 备选 / 非法返回 / 族不匹配 / 双失败
+reset_state
+run_case '' vpscmd_net_public_ip
+assert_contains "公网 IPv4 Cloudflare 成功" "$OUT" '公网 IPv4：203.0.113.10（来源 Cloudflare）'
+assert_contains "公网 IPv6 Cloudflare 成功" "$OUT" '公网 IPv6：2001:db8::10（来源 Cloudflare）'
+assert_contains "本机地址不等于公网 IP 说明" "$OUT" '不等于公网 IP'
+
+reset_state
+put "$FAKE_STATE/curl_cf4" 'FAIL'
+put "$FAKE_STATE/curl_cf6" 'FAIL'
+run_case '' vpscmd_net_public_ip
+assert_contains "Cloudflare 失败 ipify 备选 v4" "$OUT" '公网 IPv4：203.0.113.20（来源 ipify）'
+assert_contains "Cloudflare 失败 ipify 备选 v6" "$OUT" '公网 IPv6：2001:db8::20（来源 ipify）'
+
+reset_state
+put "$FAKE_STATE/curl_cf4" 'fl=1\nip=not-an-ip\n'
+put "$FAKE_STATE/curl_cf6" 'fl=1\nip=garbage\n'
+run_case '' vpscmd_net_public_ip
+assert_contains "Cloudflare 非法返回转 ipify" "$OUT" '来源 ipify'
+assert_not_contains "非法 IP 不展示" "$OUT" 'not-an-ip'
+
+reset_state
+put "$FAKE_STATE/curl_cf4" 'fl=1\nip=2001:db8::99\n'
+put "$FAKE_STATE/curl_cf6" 'fl=1\nip=203.0.113.99\n'
+run_case '' vpscmd_net_public_ip
+assert_contains "族不匹配 v4 转 ipify" "$OUT" '公网 IPv4：203.0.113.20'
+assert_contains "族不匹配 v6 转 ipify" "$OUT" '公网 IPv6：2001:db8::20'
+assert_not_contains "族不匹配地址不展示" "$OUT" '2001:db8::99'
+
+reset_state
+put "$FAKE_STATE/curl_cf4" 'FAIL'; put "$FAKE_STATE/curl_ipify4" 'FAIL'
+put "$FAKE_STATE/curl_cf6" 'FAIL'; put "$FAKE_STATE/curl_ipify6" 'FAIL'
+run_case '' vpscmd_net_public_ip
+assert_contains "公网 IPv4 双失败无法获取" "$OUT" '公网 IPv4 无法获取'
+assert_contains "公网 IPv6 双失败无法获取" "$OUT" '公网 IPv6：无法获取'
+assert_not_contains "双失败不拿本机地址冒充" "$OUT" '公网 IPv4：192.0.2.10'
+
+# =====================================================================
+# 05 软件管理（APT/dpkg）
+# =====================================================================
+reset_state
+run_case '' vpscmd_pkg_update_list
+assert_contains "更新软件包列表成功" "$OUT" '操作成功'
+assert_log_contains "更新列表调用 apt-get update" 'apt-get update'
+put "$FAKE_STATE/apt_update_rc" '100\n'
+run_case '' vpscmd_pkg_update_list
+assert_contains "更新软件包列表失败" "$OUT" '操作失败'
+
+reset_state
+run_case '' vpscmd_pkg_list_upgradable
+assert_contains "可更新软件列表" "$OUT" 'openssl'
+assert_contains "可更新数量" "$OUT" '共 2 个可更新'
+: > "$FAKE_STATE/apt_upgradable"
+run_case '' vpscmd_pkg_list_upgradable
+assert_contains "无可更新如实说明" "$OUT" '没有可更新'
+
+reset_state
+run_case 'n\n' vpscmd_pkg_upgrade
+assert_contains "升级预览显示包" "$OUT" 'openssl'
+assert_contains "升级取消未执行" "$OUT" '未执行'
+assert_log_not_contains "升级取消未真升级" 'apt-get upgrade -y'
+
+reset_state
+run_case 'y\n' vpscmd_pkg_upgrade
+assert_contains "升级成功" "$OUT" '操作成功'
+assert_log_contains "升级调用 apt-get upgrade -y" 'apt-get upgrade -y'
+
+reset_state
+touch "$FAKE_STATE/apt_upgrade_keep"
+run_case 'y\n' vpscmd_pkg_upgrade
+assert_contains "升级后仍有可升级为部分成功" "$OUT" '部分成功'
+
+reset_state
+: > "$FAKE_STATE/apt_upgradable"
+run_case 'y\n' vpscmd_pkg_upgrade
+assert_contains "无可升级不操作" "$OUT" '没有可升级'
+assert_log_not_contains "无可升级未调用真升级" 'apt-get upgrade -y'
+
+reset_state
+run_case 'htop\ny\n' vpscmd_pkg_install
+assert_contains "安装软件成功" "$OUT" '操作成功'
+assert_log_contains "安装调用 apt-get install" 'apt-get install -y -- htop'
+if [ -f "$FAKE_STATE/apt_installed/htop" ]; then ok "安装后 dpkg 状态落盘"; else bad "安装后 dpkg 状态落盘"; fi
+
+reset_state
+run_case 'vim\ny\n' vpscmd_pkg_install
+assert_contains "已安装不重复装" "$OUT" '已经安装'
+assert_log_not_contains "已安装未调用 install" 'apt-get install -y'
+
+reset_state
+run_case 'nosuchpkg\ny\n' vpscmd_pkg_install
+assert_contains "包不存在如实报告" "$OUT" '找不到软件包'
+assert_log_not_contains "包不存在未真安装" 'apt-get install -y'
+
+reset_state
+run_case 'htop\nn\n' vpscmd_pkg_install
+assert_contains "安装取消未执行" "$OUT" '未执行'
+assert_log_not_contains "安装取消未真安装" 'apt-get install -y'
+
+reset_state
+run_case 'vim\ny\ny\n' vpscmd_pkg_remove
+assert_contains "卸载软件成功" "$OUT" '操作成功'
+assert_log_contains "卸载调用 apt-get remove" 'apt-get remove -y -- vim'
+if [ ! -f "$FAKE_STATE/apt_installed/vim" ]; then ok "卸载后 dpkg 状态消失"; else bad "卸载后 dpkg 状态消失"; fi
+
+reset_state
+run_case 'htop\ny\ny\n' vpscmd_pkg_remove
+assert_contains "未安装不用卸载" "$OUT" '没有安装'
+assert_log_not_contains "未安装未调用 remove" 'apt-get remove -y'
+
+reset_state
+run_case 'vim\ny\nn\n' vpscmd_pkg_remove
+assert_contains "卸载二次取消未执行" "$OUT" '未执行'
+assert_log_not_contains "卸载取消未真卸载" 'apt-get remove -y'
+
+# APT 锁占用（假 fuser 返回占用）
+reset_state
+put "$FAKE_STATE/fuser_rc" '0\n'
+run_case 'htop\ny\n' vpscmd_pkg_install
+assert_contains "APT 锁占用拒绝安装" "$OUT" '正被别的进程占用'
+assert_log_not_contains "锁占用未调用 install" 'apt-get install'
+run_case '' vpscmd_pkg_update_list
+assert_contains "APT 锁占用拒绝更新列表" "$OUT" '正被别的进程占用'
+assert_log_not_contains "锁占用未调用 update" 'apt-get update'
+
+# 非法包名/注入
+reset_state
+for badpkg in 'htop;id' 'htop vim' 'HTOP' '-htop' 'a'; do
+  run_case "$badpkg\ny\n" vpscmd_pkg_install
+  assert_contains "非法包名 [$badpkg] 拒绝" "$OUT" '包名不合法'
+done
+assert_log_not_contains "非法包名未调用 install" 'apt-get install -y'
+
+# =====================================================================
+# 06 日志排查
+# =====================================================================
+reset_state
+run_case 'nginx\n' vpscmd_log_service recent
+assert_contains "服务最近日志" "$OUT" 'started fake'
+run_case 'nginx\n' vpscmd_log_service error
+assert_contains "服务错误日志" "$OUT" 'error fake'
+run_case 'nginx\n' vpscmd_log_service follow
+assert_contains "服务实时日志" "$OUT" '实时日志'
+run_case 'bad\n' vpscmd_log_service failed
+assert_contains "服务启动失败原因含状态" "$OUT" '当前状态：failed'
+assert_contains "服务启动失败原因含错误日志" "$OUT" 'error fake'
+run_case 'nosuchsvc\n' vpscmd_log_service recent
+assert_contains "日志服务不存在" "$OUT" '不存在'
+
+reset_state
+put "$FAKE_STATE/journal_mode" 'empty\n'
+run_case 'nginx\n' vpscmd_log_service recent
+assert_contains "日志无记录如实说明" "$OUT" '没有相关日志记录'
+put "$FAKE_STATE/journal_mode" 'permission\n'
+run_case 'nginx\n' vpscmd_log_service recent
+assert_contains "日志权限不足如实说明" "$OUT" '权限不足'
+assert_contains "权限不足不等于没错误" "$OUT" '不代表没有错误'
+put "$FAKE_STATE/journal_mode" 'fail\n'
+run_case '' vpscmd_log_system_error
+assert_contains "日志获取失败如实说明" "$OUT" '日志无法获取'
+
+reset_state
+run_case '' vpscmd_log_system_error
+assert_contains "系统错误日志" "$OUT" 'error fake'
+run_case '' vpscmd_log_kernel
+assert_contains "内核日志" "$OUT" 'fake kernel warning'
+run_case '' vpscmd_log_oom
+assert_contains "OOM 无记录如实说明" "$OUT" '没有查到 OOM 记录'
+printf 'Jan 01 07:00:00 fakehost kernel: Out of memory: Killed process 4242 (fakehog)\n' >> "$FAKE_STATE/journal_kernel"
+run_case '' vpscmd_log_oom
+assert_contains "OOM 有记录展示" "$OUT" 'Killed process 4242'
+# 无 journalctl 时 OOM 走 dmesg 兜底
+reset_state
+put "$FAKE_STATE/dmesg_out" 'kernel: oom-kill fake event\n'
+run_case_path "$BIN_NO_JOURNAL:$MINBIN" '' vpscmd_log_oom
+assert_contains "OOM dmesg 兜底" "$OUT" 'oom-kill fake'
+run_case_path "$BIN_NO_JOURNAL:$MINBIN" '' vpscmd_log_system_error
+assert_contains "无 journalctl 日志无法获取" "$OUT" '缺少 journalctl'
+
+# =====================================================================
+# 07 SSH、安全与时间
+# =====================================================================
+reset_state
+run_case '' vpscmd_ssh_status
+assert_contains "SSH 服务状态 active" "$OUT" 'ssh.service：active'
+assert_contains "SSH 状态含端口置信度" "$OUT" '置信度 confirmed'
+run_case '' vpscmd_ssh_ports
+assert_contains "SSH 端口 confirmed" "$OUT" 'SSH 端口：27182'
+assert_contains "SSH 端口已确认说明" "$OUT" '已确认'
+
+# partial：只有 sshd -T 一类证据
+reset_state
+put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=200,fd=6))\n'
+run_case '' vpscmd_ssh_ports
+assert_contains "SSH 端口 partial" "$OUT" '部分确认'
+assert_contains "SSH partial 端口值" "$OUT" 'SSH 端口：27182'
+
+# unknown 冲突：sshd -T 27182 与 ss 监听 22 不一致
+reset_state
+put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n'
+run_case '' vpscmd_ssh_ports
+assert_contains "SSH 证据冲突 unknown" "$OUT" '无法确认'
+assert_contains "SSH 冲突不猜端口" "$OUT" '不猜端口'
+
+# unknown 无证据
+reset_state
+touch "$FAKE_STATE/sshd_fail"
+put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
+run_case '' vpscmd_ssh_ports
+assert_contains "SSH 无证据 unknown" "$OUT" '无法确认'
+
+# socket 激活证据 + sshd -T 一致 => confirmed
+reset_state
+set_svc ssh.socket active
+put "$FAKE_STATE/listen_ssh.socket" '0.0.0.0:27182 (Stream)\n'
+put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=200,fd=6))\n'
+run_case '' vpscmd_ssh_ports
+assert_contains "SSH socket 证据 confirmed" "$OUT" '已确认'
+assert_contains "SSH socket 证据端口" "$OUT" 'SSH 端口：27182'
+
+# 当前会话证据单独一类 => partial，且会话列表显示
+reset_state
+touch "$FAKE_STATE/sshd_fail"
+put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
+export SSH_CONNECTION='203.0.113.99 5555 192.0.2.10 27182'
+run_case '' vpscmd_ssh_ports
+assert_contains "SSH 会话证据 partial" "$OUT" '部分确认'
+run_case '' vpscmd_ssh_sessions
+assert_contains "登录会话 who 显示" "$OUT" 'pts/0'
+assert_contains "当前 SSH 连接显示" "$OUT" '当前 SSH 连接'
+unset SSH_CONNECTION
+
+# 登录记录：journald 优先
+reset_state
+run_case '' vpscmd_ssh_login_history success
+assert_contains "SSH 成功登录记录" "$OUT" 'Accepted publickey'
+assert_contains "登录记录来源 journald" "$OUT" '数据来源：journald'
+run_case '' vpscmd_ssh_login_history fail
+assert_contains "SSH 失败登录记录" "$OUT" 'Failed password'
+assert_contains "失败记录不全是爆破提醒" "$OUT" '不全是爆破'
+
+# 登录记录：journald 无记录时 auth.log 兜底（sysroot 假文件）
+reset_state
+: > "$FAKE_STATE/journal_ssh"
+put "$SYSROOT/var/log/auth.log" 'Jan 01 06:00:00 fakehost sshd[100]: Accepted password for root from 203.0.113.50 port 1111 ssh2\nJan 01 06:05:00 fakehost sshd[100]: Failed password for root from 198.51.100.9 port 2222 ssh2\n'
+run_case '' vpscmd_ssh_login_history success
+assert_contains "登录记录 auth.log 兜底" "$OUT" 'Accepted password'
+assert_contains "登录记录来源 auth.log" "$OUT" '数据来源：/var/log/auth.log'
+run_case '' vpscmd_ssh_login_history fail
+assert_contains "失败记录 auth.log 兜底" "$OUT" '198.51.100.9'
+
+# 时间显示/同步
+reset_state
+run_case '' vpscmd_time_show
+assert_contains "时区显示 UTC" "$OUT" '时区：UTC'
+assert_contains "本地时间显示" "$OUT" '本地时间：'
+run_case '' vpscmd_time_sync
+assert_contains "时间已同步" "$OUT" '时间已同步'
+put "$FAKE_STATE/ntp_synced" 'no\n'
+run_case '' vpscmd_time_sync
+assert_contains "时间未同步提醒" "$OUT" '时间未同步'
+: > "$FAKE_STATE/ntp_synced"
+run_case '' vpscmd_time_sync
+assert_contains "同步状态无法获取" "$OUT" '同步状态无法获取'
+
+# 改时区：预设成功 / 自定义成功 / 不存在 / 已是目标 / 取消
+reset_state
+run_case '1\ny\n' vpscmd_time_set_timezone
+assert_contains "改时区上海成功" "$OUT" '操作成功'
+assert_log_contains "改时区调用 timedatectl" 'timedatectl set-timezone Asia/Shanghai'
+assert_file_contains "时区状态落盘" "$FAKE_STATE/tz" 'Asia/Shanghai'
+
+reset_state
+run_case '6\nEurope/Paris\ny\n' vpscmd_time_set_timezone
+assert_contains "改时区自定义成功" "$OUT" '操作成功'
+assert_file_contains "自定义时区落盘" "$FAKE_STATE/tz" 'Europe/Paris'
+
+reset_state
+run_case '6\nAtlantis/Nowhere\ny\n' vpscmd_time_set_timezone
+assert_contains "时区不存在拒绝" "$OUT" '不存在'
+assert_log_not_contains "时区不存在未调用 set-timezone" 'set-timezone'
+
+reset_state
+put "$FAKE_STATE/tz" 'Asia/Shanghai\n'
+run_case '1\ny\n' vpscmd_time_set_timezone
+assert_contains "已是目标时区不修改" "$OUT" '不用修改'
+assert_log_not_contains "已是目标未调用 set-timezone" 'set-timezone'
+
+reset_state
+run_case '1\nn\n' vpscmd_time_set_timezone
+assert_contains "改时区取消未执行" "$OUT" '未执行'
+assert_log_not_contains "取消未调用 set-timezone" 'set-timezone'
+
+reset_state
+run_case '0\n' vpscmd_time_set_timezone
+assert_contains "改时区菜单取消" "$OUT" '未执行'
+run_case '99\n' vpscmd_time_set_timezone
+assert_contains "改时区非法选择拒绝" "$OUT" '输入不合法'
+
+# 重启提示有/无
+reset_state
+run_case '' vpscmd_reboot_required
+assert_contains "无重启提示如实说明" "$OUT" '没有给出重启提示'
+touch "$SYSROOT/var/run/reboot-required"
+put "$SYSROOT/var/run/reboot-required.pkgs" 'linux-image-fake\n'
+run_case '' vpscmd_reboot_required
+assert_contains "有重启提示展示" "$OUT" '系统提示需要重启'
+assert_contains "重启提示相关包" "$OUT" 'linux-image-fake'
+
+# 重启：取消 / 二次确认不通过 / 确认（假 systemctl 记录，不真重启）/ 失败
+reset_state
+run_case 'n\n' vpscmd_reboot
+assert_contains "重启取消未执行" "$OUT" '未执行'
+assert_log_not_contains "重启取消未调用 reboot" 'systemctl reboot'
+
+reset_state
+run_case 'y\nreboot\n' vpscmd_reboot
+assert_contains "重启二次确认不通过" "$OUT" '二次确认未通过'
+assert_log_not_contains "二次确认不通过未调用 reboot" 'systemctl reboot'
+
+reset_state
+run_case 'y\nREBOOT\n' vpscmd_reboot
+assert_log_contains "重启确认调用假 systemctl reboot" 'systemctl reboot'
+assert_contains "重启结果无法本会话验证" "$OUT" '无法在本会话验证'
+
+reset_state
+put "$FAKE_STATE/reboot_rc" '1\n'
+run_case 'y\nREBOOT\n' vpscmd_reboot
+assert_contains "重启命令失败如实报告" "$OUT" '操作失败'
+
+# =====================================================================
+# 安全边界：非交互拒绝 / 并发锁 / 注入汇总
+# =====================================================================
+# 非交互（管道、无假终端）：修改一律拒绝，假命令日志无执行
+reset_state
+run_case_notty 'cron\ny\n' vpscmd_svc_action start
+assert_contains "非交互启动服务拒绝" "$OUT" '没有交互终端'
+assert_log_not_contains "非交互未调用 systemctl start" 'systemctl start'
+
+reset_state
+run_case_notty '8080\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "非交互开放端口拒绝" "$OUT" '没有交互终端'
+assert_log_not_contains "非交互未调用 ufw allow" 'ufw allow'
+
+reset_state
+run_case_notty 'htop\ny\n' vpscmd_pkg_install
+assert_contains "非交互安装拒绝" "$OUT" '没有交互终端'
+assert_log_not_contains "非交互未调用 apt install" 'apt-get install -y'
+
+reset_state
+run_case_notty 'y\nREBOOT\n' vpscmd_reboot
+assert_contains "非交互重启拒绝" "$OUT" '没有交互终端'
+assert_log_not_contains "非交互未调用 reboot" 'systemctl reboot'
+
+reset_state
+run_case_notty 'y\n' vpscmd_fw_ufw_enable
+assert_contains "非交互启用 UFW 拒绝" "$OUT" '没有交互终端'
+assert_log_not_contains "非交互未调用 enable" '--force enable'
+
+# 并发锁：主进程先占修改锁，独立进程的修改应被拒（真实跨进程 flock）
+reset_state
+if state_mutation_lock; then
+  OUT=$(printf 'cron\ny\n' | bash -c '
+    . core/detect.sh; . core/state.sh; . core/ui.sh; . core/commands.sh
+    vpscmd_svc_action start' 2>&1)
+  state_mutation_unlock
+  assert_contains "并发锁占用时修改被拒" "$OUT" '正在改这台机器'
+  assert_log_not_contains "并发被拒未调用 systemctl start" 'systemctl start'
+else
+  bad "并发锁测试前置加锁"
+fi
+# 释放后同一修改可正常执行
+run_case 'cron\ny\n' vpscmd_svc_action start
+assert_contains "锁释放后修改可执行" "$OUT" '操作成功'
+
+# 注入汇总：服务名分号 / 包名空格 / URL 分号均拒绝且无执行记录
+reset_state
+run_case 'nginx;systemctl reboot\n' vpscmd_svc_action restart
+assert_contains "服务名注入拒绝（动作）" "$OUT" '服务名不合法'
+run_case 'htop;reboot\ny\n' vpscmd_pkg_remove
+assert_contains "包名注入拒绝（卸载）" "$OUT" '包名不合法'
+# shellcheck disable=SC2016 # 注入用例，故意单引号字面量
+run_case 'https://example.com/$(reboot)\n' vpscmd_net_website
+assert_contains "URL 命令替换注入拒绝" "$OUT" '网址不合法'
+assert_log_not_contains "注入汇总无 systemctl restart" 'systemctl restart'
+assert_log_not_contains "注入汇总无 apt remove" 'apt-get remove'
+assert_log_not_contains "注入汇总无 curl 执行" 'curl -sS'
+assert_log_not_contains "全程无真 reboot 假命令外调用" 'reboot '
+
+
+
+# ---------- 对抗审阅回归 ----------
+# active 状态增删规则（verbose 格式）
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "active开放端口成功" "$OUT" '操作成功'
+run_case '8080\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "active删除规则成功" "$OUT" '操作成功'
+# SSH 证据 unknown + active 删 TCP 拒绝
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/sshd_ports" ''
+put "$FAKE_STATE/ss_listen" 'tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=200,fd=6))\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "SSH证据unknown删规则拒绝" "$OUT" '拒绝删除'
+# target 单元拒绝启停
+reset_state
+run_case 'poweroff.target\ny\n' vpscmd_svc_action start
+assert_contains "poweroff.target拒绝" "$OUT" '拒绝操作'
+assert_log_not_contains "poweroff未执行" 'systemctl start poweroff'
+run_case 'multi-user.target\ny\n' vpscmd_svc_action stop
+assert_contains "multi-user.target拒绝" "$OUT" '拒绝操作'
+# 安装连带关键包拒绝
+reset_state
+put "$FAKE_STATE/apt_install_extra" 'systemd\n'
+run_case 'somepkg2\n' vpscmd_pkg_install
+assert_contains "安装连带关键包拒绝" "$OUT" '连带卸载关键包'
+
+# ---------- 防误操作保护分级 ----------
+# 删 SSH 放行规则：UFW 启用中直接拒绝
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+run_case '27182\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "删SSH规则启用中拒绝" "$OUT" '拒绝删除'
+assert_log_not_contains "删SSH规则未调用delete" 'delete allow'
+# 删 SSH 规则未启用：警告+二次确认，取消不删
+reset_state
+run_case '27182\nn\n' vpscmd_fw_rule_change delete tcp
+assert_contains "删SSH规则未启用警告" "$OUT" 'SSH 登录端口'
+assert_log_not_contains "删SSH规则取消未delete" 'delete allow'
+# 开放端口明说所有来源
+reset_state
+run_case '8081\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "开放端口明说所有来源" "$OUT" '所有来源都能连'
+# 停关键服务 ssh：红色警告+二次确认，一次确认后取消不执行
+reset_state
+run_case 'ssh\ny\nn\n' vpscmd_svc_action stop
+assert_contains "停ssh关键警告" "$OUT" '关键服务'
+assert_log_not_contains "停ssh二次取消未执行" 'systemctl stop'
+# 重启 ssh 二次确认后执行
+reset_state
+run_case 'ssh\ny\ny\n' vpscmd_svc_action restart
+assert_contains "重启ssh成功" "$OUT" '操作成功'
+# 卸关键包直接拒绝并给正规路径
+reset_state
+touch "$FAKE_STATE/apt_installed/openssh-server"
+run_case 'openssh-server\n' vpscmd_pkg_remove
+assert_contains "卸关键包拒绝" "$OUT" '拒绝卸载'
+assert_contains "卸关键包给正规路径" "$OUT" '救援模式'
+assert_log_not_contains "卸关键包未调用remove" 'apt-get remove'
+# 连带关键包拒绝（模拟预览 Remv 含 systemd）
+reset_state
+touch "$FAKE_STATE/apt_installed/somepkg"
+put "$FAKE_STATE/apt_remove_extra" 'systemd\n'
+run_case 'somepkg\n' vpscmd_pkg_remove
+assert_contains "连带关键包拒绝" "$OUT" '连带'
+assert_log_not_contains "连带关键包未remove" 'apt-get remove -y'
+
+echo ""
+echo "test-commands 通过 $PASS，失败 $FAIL"
+[ "$FAIL" -eq 0 ]

@@ -1,5 +1,5 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 2.2.2 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 3.0.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -23,7 +23,7 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="2.2.2"
+VPSDAZI_RELEASE_VERSION="3.0.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
 VPSDAZI_PIN_COMMIT="1a88650e109abf6cbba1565fd06d402da4439fdb"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
@@ -32,18 +32,19 @@ VPSDAZI_PIN_COMMIT="1a88650e109abf6cbba1565fd06d402da4439fdb"
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md 9da9c7dacce3002dc3e27c2f782684ee9e13d85637ee7783db122d2d1881a882
-bin/vpsdazi 9095a06a245edd0bbdca65b36fea80b4f0950e9ddf0e893bc3d83a97984d5797
+README.md bd321015df3b11c03376c8d5c28890da58eeed613733b1c5ecb8af7cdf7b18f8
+bin/vpsdazi b60c5a0ed55e6d077016fe4848737d5203297c5291f2f47d6bb5b15b721c567d
 catalog/locks.tsv 9da74a80718883c1b2c6f3b9727fac645055e1764a66587a45a8654a40659c5f
 catalog/tools.tsv 0a26e0db05ccf6a315bdba13e0549849471d15b092f4ff02ac472639013b78d2
+core/commands.sh 65ef188dd3304247c2fc7a66203742555e03ffb3a7834373ad50990f9da761bc
 core/detect.sh b43f13d40f336bb354a3650901b2b93a291fef7efbe35fc9536388ea84cbfaaf
 core/diagnostics.sh f10984a8d0be72f8527ccc447fd4cf4de6179f5887ca766711828251ff554034
 core/exec.sh 211ebeb7bd8c06e065d9bd28510843a156479e94193f3aa1ee2acd61b5d8f52b
 core/rules.sh 5ae835c517d09b8b860eb89951425c0b6eaaf008e724f2c3496b7feff352e024
 core/state.sh a8afcc2e470dfe1cd6c7165d57cb1c5a58a905dd5e0f03558702cef68fbc8cd1
 core/toolbox.sh 9d1770a4c7aa83093a63a019afd6a3aa30b0098bf149e49977844c0986a54d6c
-core/ui.sh 1237d8a5e6a1271afb969c36dd4146df8b913adbe54ca9c7d04975b2878604e8
-docs/beginner-guide.md c4c127386e016ac4f4f4e8260642a8e4036a2d2432238b6aa3dd7e98bd7db951
+core/ui.sh 7b834964dfeec7064e278c44339d23313e5b5707e5525e2b0a00577516c24e34
+docs/beginner-guide.md d9d990ee15f941f94d5a8b2a992283145e98ad90a5cccfeb9f999b84d643ff60
 docs/history/audit-v201.md 3dc2319fa760c1ceb20db3582a2d011b15859df3045033c10a6f62c68e5229ff
 docs/history/handoff.md 38987ea58873f4a5c14682b7832c01b249853b792e189df40b8d24a29979566a
 docs/history/roadmap.md ae37aa6ffe2958be3fddc6b788abee1a1f4432aed72531ecfea0cc4640b564b9
@@ -452,6 +453,10 @@ for f in "$STAGING"/scripts/*.sh; do
   [ -e "$f" ] || continue
   chmod +x "$f"
 done
+# 归一化权限：来源压缩包目录可能是 750，非 root 运行会 Permission
+# denied 而不是友好的 root 提示。目录 755、文件全局可读（不加写）。
+find "$STAGING" -type d -exec chmod 755 {} +
+find "$STAGING" -type f -exec chmod a+r {} +
 
 
 # 静默判断一个已存在的版本目录是否与 MANIFEST 完全一致

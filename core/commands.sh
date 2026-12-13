@@ -1,0 +1,2156 @@
+# shellcheck shell=bash
+# 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
+# 与脚本合集的区别：这里不下载、不运行第三方脚本，不自动装软件；
+# 只用 Bash、/proc、/sys、coreutils、iproute2、systemd、APT/dpkg。
+# 权限：首页全局 root 门禁不变（bin/menu_main 把关），本模块全部功能
+# 在 root 会话内使用；修改操作另须交互终端+明确确认+系统修改锁，
+# 执行后重新读取真实状态验证，不只看退出码。拿不准写「无法确认」。
+
+# ---------- 基础助手 ----------
+vpscmd_have() { command -v "$1" >/dev/null 2>&1; }
+
+# 系统文件路径：测试模式走 SYSROOT 映射（复用 detect 的映射），生产原样。
+vpscmd_sys_path() {
+  if declare -F detect_sys_path >/dev/null 2>&1; then
+    detect_sys_path "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+vpscmd_is_tty() {
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ "${VPSDAZI_TEST_ASSUME_TTY:-}" = "1" ]; then
+    return 0
+  fi
+  [ -t 0 ] && [ -t 1 ]
+}
+
+# 五分结果：成功/失败/部分成功/无法确认/未执行，文案与真实状态一致。
+vpscmd_result() { # <ok|fail|partial|unknown|skipped> <说明>
+  case "$1" in
+    ok) ui_success "操作成功：$2" ;;
+    fail) ui_error "操作失败：$2" ;;
+    partial) ui_notice "部分成功：$2" ;;
+    unknown) ui_notice "结果无法确认：$2" ;;
+    skipped) ui_notice "未执行：$2" ;;
+  esac
+}
+
+vpscmd_number() { # 菜单数字解析：只接受 1-3 位纯数字，01 与 1 等价
+  [[ "$1" =~ ^[0-9]{1,3}$ ]] || return 1
+  printf '%s\n' "$((10#$1))"
+}
+
+# 读一行输入到指定变量；EOF/Ctrl+C 返回 1（取消本次操作，不退出程序）。
+vpscmd_read() { # <提示> <变量名>
+  local _v
+  ui_prompt "$1"
+  IFS= read -r _v || return 1
+  printf -v "$2" '%s' "$_v"
+}
+
+# 普通确认：必须明确输入 y/yes；非交互终端一律不执行修改。
+vpscmd_confirm() { # <提示>
+  local ans
+  if ! vpscmd_is_tty; then
+    ui_notice "没有交互终端，修改操作不执行。请在终端里手动运行 vpsdazi。"
+    return 1
+  fi
+  ui_prompt "$1 [输入 y 继续，回车=取消] "
+  IFS= read -r ans || return 1
+  case "$ans" in
+    y|Y|yes|YES) return 0 ;;
+    *) ui_notice "已取消，没有做任何修改。"; return 1 ;;
+  esac
+}
+
+# 修改前置检查：root + 交互终端。测试模式下 root 检查放行（假命令隔离，
+# 真实系统不会被改）；生产安装版已剥离测试模式变量，无法绕过。
+vpscmd_require_mutation() {
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$EUID" -ne 0 ]; then
+    echo "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i" >&2
+    return 1
+  fi
+  if ! vpscmd_is_tty; then
+    ui_notice "没有交互终端，修改操作不执行。请在终端里手动运行 vpsdazi。"
+    return 1
+  fi
+  return 0
+}
+
+
+# ---------- 防误操作保护分级（横扫全部修改操作）----------
+# 依据：停掉这些服务会断远程登录/断网/断 DNS/失去防护，属成熟运维
+# 通行认定的关键服务。分级：stop 红色警告+二次确认；restart 一次
+# 警告确认（ssh/networking 重启同样二次确认，断连风险接近停止）。
+# 名单逐个理由：ssh/sshd 远程登录入口；networking/systemd-networkd/
+# NetworkManager 网络本身；systemd-resolved DNS 解析；ufw 防火墙；
+# fail2ban 防爆破；cron 定时任务；dbus 系统总线（多数服务依赖）；
+# systemd-journald 日志；systemd-logind 登录会话；docker/containerd
+# 容器业务；x-ui 用户面板业务。
+vpscmd_critical_service() { # 输出后果说明，非关键返回 1
+  case "$1" in
+    ssh.service|sshd.service|ssh.socket|sshd.socket)
+      echo "这是远程登录入口，停掉后新 SSH 连接进不来，可能把自己关在门外" ;;
+    networking.service|systemd-networkd.service|NetworkManager.service)
+      echo "这是网络服务，停掉后机器可能断网失联" ;;
+    systemd-resolved.service)
+      echo "这是 DNS 解析服务，停掉后域名解析可能失效" ;;
+    ufw.service)
+      echo "这是防火墙服务，停掉后入站防护失效" ;;
+    fail2ban.service)
+      echo "这是防爆破守护，停掉后 SSH 失去自动封禁保护" ;;
+    cron.service)
+      echo "这是定时任务服务，停掉后所有计划任务不再执行" ;;
+    dbus.service)
+      echo "这是系统消息总线，停掉后多数系统服务会异常" ;;
+    systemd-journald.service)
+      echo "这是日志服务，停掉后系统日志停止记录" ;;
+    systemd-logind.service)
+      echo "这是登录会话管理，停掉后登录会话可能异常" ;;
+    docker.service|containerd.service)
+      echo "这是容器运行时，停掉后所有容器业务会中断" ;;
+    x-ui.service)
+      echo "这是 3x-ui 面板服务，停掉后节点面板和代理可能中断" ;;
+    *) return 1 ;;
+  esac
+}
+
+# 红色警告（复用 ui_error 的红色，但不是报错）
+vpscmd_warn_red() {
+  if ui_color_ok; then printf '\033[1;31m警告：%s\033[0m\n' "$1";
+  else printf '警告：%s\n' "$1"; fi
+}
+
+# ---------- 输入验证 ----------
+vpscmd_valid_port() {
+  [[ "$1" =~ ^[0-9]{1,5}$ ]] || return 1
+  local p=$((10#$1))
+  [ "$p" -ge 1 ] && [ "$p" -le 65535 ]
+}
+
+# 服务名：字母数字与 @ . _ -，不以 - 开头（防参数注入）；自动补 .service
+vpscmd_valid_service() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9@._-]*$ ]]
+}
+vpscmd_service_unit() {
+  case "$1" in
+    *.service|*.socket|*.timer|*.target|*.mount) printf '%s\n' "$1" ;;
+    *) printf '%s.service\n' "$1" ;;
+  esac
+}
+
+vpscmd_valid_hostname() { # 域名或主机名（不含下划线/空格/斜杠）
+  [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$ ]] \
+    && [ "${#1}" -le 253 ]
+}
+
+vpscmd_valid_ipv4() {
+  local IFS=. a b c d extra
+  read -r a b c d extra <<< "$1"
+  [ -z "${extra:-}" ] || return 1
+  local o
+  for o in "$a" "$b" "$c" "$d"; do
+    [[ "$o" =~ ^[0-9]{1,3}$ ]] || return 1
+    [ "$((10#$o))" -le 255 ] || return 1
+  done
+  return 0
+}
+
+vpscmd_valid_ipv6() {
+  # 结构校验：至多一个 ::，每组 1-4 位十六进制，无 :: 时须 8 组
+  case "$1" in *[!0-9A-Fa-f:]*) return 1 ;; esac
+  case "$1" in *:::*) return 1 ;; esac
+  local addr="$1" groups=0 part
+  case "$addr" in
+    *::*::* ) return 1 ;;
+  esac
+  local old_ifs="$IFS"; IFS=:
+  # shellcheck disable=SC2086 # 按冒号拆组校验
+  set -- $addr
+  IFS="$old_ifs"
+  for part in "$@"; do
+    [ -z "$part" ] && continue
+    case "$part" in *[!0-9A-Fa-f]*) return 1 ;; esac
+    [ "${#part}" -gt 4 ] && return 1
+    groups=$((groups+1))
+  done
+  case "$addr" in
+    *::*) [ "$groups" -le 7 ] ;;
+    *) [ "$groups" -eq 8 ] ;;
+  esac
+}
+
+vpscmd_valid_host() { # IP 或域名
+  vpscmd_valid_ipv4 "$1" || vpscmd_valid_ipv6 "$1" || vpscmd_valid_hostname "$1"
+}
+
+vpscmd_valid_url() {
+  case "$1" in
+    http://*|https://*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in *[[:space:]]*|*\"*|*\'*|*\`*|*\$*|*\;*|*\|*) return 1 ;; esac
+  local rest="${1#*://}"
+  local hostport="${rest%%/*}"
+  local host="${hostport%%:*}"
+  [ -n "$host" ] || return 1
+  vpscmd_valid_host "$host"
+}
+
+vpscmd_valid_package() { # Debian 包名：小写字母数字 + . + -，至少 2 字符
+  [[ "$1" =~ ^[a-z0-9][a-z0-9.+-]+$ ]]
+}
+
+# IANA 时区：格式粗筛 + zoneinfo 文件真实存在（tzdata 缺失则不可用，不自动装）
+vpscmd_valid_timezone() {
+  case "$1" in ''|/*|*..*|*[[:space:]]*) return 1 ;; esac
+  [[ "$1" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] || return 1
+  [ -f "$(vpscmd_sys_path "/usr/share/zoneinfo/$1")" ]
+}
+
+# ---------- systemd 基础 ----------
+vpscmd_systemd_ok() {
+  vpscmd_have systemctl || return 1
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then return 0; fi
+  [ -d /run/systemd/system ]
+}
+
+vpscmd_service_state() { # 输出 active/inactive/failed/unknown/not-found
+  local unit="$1" load state
+  load=$(systemctl show -p LoadState --value "$unit" 2>/dev/null) || load=""
+  if [ "$load" = "not-found" ]; then echo "not-found"; return 0; fi
+  state=$(systemctl is-active "$unit" 2>/dev/null | head -n1)
+  case "$state" in
+    active|inactive|failed|activating|deactivating|reloading) echo "$state" ;;
+    *) echo "unknown" ;;
+  esac
+}
+
+# 让用户选服务：直接输入名字；回车先看实际服务列表再输一次（只问一次名字）。
+# 结果写入全局 VPSCMD_SERVICE（完整 unit 名）；取消/非法返回 1。
+VPSCMD_SERVICE=""
+vpscmd_pick_service() {
+  VPSCMD_SERVICE=""
+  if ! vpscmd_systemd_ok; then
+    ui_notice "systemd 不可用（systemctl 缺失或系统未以 systemd 启动），服务管理功能不可用。"
+    return 1
+  fi
+  local name
+  vpscmd_read "服务名（例如 ssh、nginx；不知道就直接回车看列表）： " name || return 1
+  if [ -z "$name" ]; then
+    echo "正在运行的服务："
+    systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null \
+      | awk '{print "  " $1}' | head -n 40
+    vpscmd_read "服务名： " name || return 1
+  fi
+  if [ -z "$name" ] || ! vpscmd_valid_service "$name"; then
+    ui_notice "服务名不合法（只能是字母、数字和 @ . _ -），没有执行。"
+    return 1
+  fi
+  VPSCMD_SERVICE=$(vpscmd_service_unit "$name")
+  return 0
+}
+
+# ---------- 01 服务管理 ----------
+vpscmd_svc_list_running() {
+  vpscmd_systemd_ok || { ui_notice "systemd 不可用，无法查看服务。"; return 0; }
+  ui_section "正在运行的服务"
+  local out
+  out=$(systemctl list-units --type=service --state=running --no-pager 2>/dev/null)
+  if [ -n "$out" ]; then printf '%s\n' "$out"; else ui_notice "无法获取服务列表（systemctl 无输出），不能当成没有服务在运行。"; fi
+}
+
+vpscmd_svc_status() {
+  vpscmd_pick_service || return 0
+  local state
+  state=$(vpscmd_service_state "$VPSCMD_SERVICE")
+  if [ "$state" = "not-found" ]; then
+    ui_notice "服务 $VPSCMD_SERVICE 不存在（systemd 里找不到这个 unit）。"
+    return 0
+  fi
+  systemctl status "$VPSCMD_SERVICE" --no-pager 2>/dev/null | head -n 25
+  echo "当前状态：$state"
+}
+
+vpscmd_svc_action() { # <start|stop|restart>
+  local action="$1" verb state_before state_after
+  case "$action" in
+    start) verb="启动" ;; stop) verb="停止" ;; restart) verb="重启" ;;
+  esac
+  vpscmd_pick_service || return 0
+  # 动作只允许普通服务与 ssh socket：target/mount/timer 等启动停止
+  # 可能关机或连带停掉整组服务（poweroff.target/multi-user.target）
+  case "$VPSCMD_SERVICE" in
+    *.service|ssh.socket|sshd.socket) ;;
+    *)
+      vpscmd_result skipped "拒绝操作 $VPSCMD_SERVICE：启停只支持普通 .service 服务，target/mount/timer 等单元可能关机或连带影响整组服务，本功能不操作。查看状态可以用「查看指定服务状态」。"
+      return 0 ;;
+  esac
+  state_before=$(vpscmd_service_state "$VPSCMD_SERVICE")
+  if [ "$state_before" = "not-found" ]; then
+    vpscmd_result skipped "服务 $VPSCMD_SERVICE 不存在，没有执行。"
+    return 0
+  fi
+  echo "服务 $VPSCMD_SERVICE 当前状态：$state_before"
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  local crit=""
+  crit=$(vpscmd_critical_service "$VPSCMD_SERVICE") || crit=""
+  if [ -n "$crit" ] && [ "$action" != "start" ]; then
+    vpscmd_warn_red "$VPSCMD_SERVICE 是关键服务：$crit。"
+    vpscmd_confirm "确认${verb}关键服务 $VPSCMD_SERVICE 吗？" \
+      || { vpscmd_result skipped "用户取消。"; return 0; }
+    # stop 一律二次确认；restart 仅 ssh/网络类二次确认
+    if [ "$action" = "stop" ] || case "$VPSCMD_SERVICE" in ssh*|networking*|systemd-networkd*|NetworkManager*) true;; *) false;; esac; then
+      vpscmd_confirm "再次确认：真的要${verb} $VPSCMD_SERVICE 吗？后果见上。" \
+        || { vpscmd_result skipped "用户取消。"; return 0; }
+    fi
+  else
+    vpscmd_confirm "确认${verb}服务 $VPSCMD_SERVICE 吗？正在使用它的连接可能中断。" \
+      || { vpscmd_result skipped "用户取消。"; return 0; }
+  fi
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  # 锁内复查：状态可能在确认期间被别人改掉
+  state_before=$(vpscmd_service_state "$VPSCMD_SERVICE")
+  local rc=0
+  systemctl "$action" "$VPSCMD_SERVICE" 2>/dev/null </dev/null || rc=$?
+  state_after=$(vpscmd_service_state "$VPSCMD_SERVICE")
+  local tries=0
+  while case "$state_after" in activating|deactivating|reloading) true;; *) false;; esac && [ "$tries" -lt 5 ]; do
+    sleep 1; tries=$((tries+1))
+    state_after=$(vpscmd_service_state "$VPSCMD_SERVICE")
+  done
+  state_mutation_unlock
+  case "$action" in
+    start|restart)
+      if [ "$state_after" = "active" ]; then
+        vpscmd_result ok "$VPSCMD_SERVICE 已${verb}，重新查询状态为 active。"
+      elif [ "$state_after" = "unknown" ]; then
+        vpscmd_result unknown "已执行${verb}（退出码 $rc），但重新查询不到状态，请手动 systemctl status $VPSCMD_SERVICE 复核。"
+      else
+        vpscmd_result fail "${verb}后状态为 $state_after（退出码 $rc），看日志排查：journalctl -u $VPSCMD_SERVICE -n 50"
+      fi
+      ;;
+    stop)
+      if [ "$state_after" = "inactive" ] || [ "$state_after" = "failed" ]; then
+        vpscmd_result ok "$VPSCMD_SERVICE 已停止，重新查询状态为 $state_after。"
+      elif [ "$state_after" = "unknown" ]; then
+        vpscmd_result unknown "已执行停止（退出码 $rc），但重新查询不到状态，请手动复核。"
+      else
+        vpscmd_result fail "停止后状态仍为 $state_after（退出码 $rc）。"
+      fi
+      ;;
+  esac
+}
+
+vpscmd_svc_failed() {
+  vpscmd_systemd_ok || { ui_notice "systemd 不可用，无法查看失败服务。"; return 0; }
+  ui_section "启动失败的服务"
+  local out rc=0
+  out=$(systemctl --failed --type=service --no-legend --no-pager 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    ui_notice "查询失败服务列表失败（退出码 $rc），无法确认有没有失败服务，不能当成没有。"
+  elif [ -n "$out" ]; then
+    printf '%s\n' "$out"
+    ui_notice "上面是 systemd 记录的失败服务；原因到「日志排查」里看对应服务日志。"
+  else
+    echo "systemd 没有记录启动失败的服务（已查询 --failed 列表为空）。"
+  fi
+}
+
+# ---------- SSH 端口证据（防火墙与 SSH 分类共用）----------
+# 四类证据：sshd -T 生效配置（覆盖 Include）/ ss 实际监听 sshd 进程 /
+# ssh.socket|sshd.socket 激活时的 Listen / 当前会话 SSH_CONNECTION。
+# 任两类无交集=冲突，整体 unknown；>=2 类一致=confirmed；1 类=partial。
+# 结果写入 VPSCMD_SSH_PORTS（逗号串或 unknown）、VPSCMD_SSH_CONFIDENCE、
+# VPSCMD_SSH_EVIDENCE（人话说明）。绝不猜 22。
+VPSCMD_SSH_PORTS="unknown"
+VPSCMD_SSH_CONFIDENCE="unknown"
+VPSCMD_SSH_EVIDENCE=""
+vpscmd_ssh_evidence() {
+  VPSCMD_SSH_PORTS="unknown"; VPSCMD_SSH_CONFIDENCE="unknown"; VPSCMD_SSH_EVIDENCE=""
+  local ev_config="" ev_listen="" ev_socket="" ev_session="" classes=0 union="" conflict="no"
+  local out unit state
+  if vpscmd_have sshd; then
+    out=$(sshd -T 2>/dev/null) || out=""
+    if [ -n "$out" ]; then
+      ev_config=$(printf '%s\n' "$out" | awk '$1=="port"{print $2}' | detect_ports_normalize)
+    fi
+  fi
+  if vpscmd_have ss; then
+    out=$(ss -nltp 2>/dev/null) || out=""
+    if [ -n "$out" ]; then
+      ev_listen=$(printf '%s\n' "$out" \
+        | awk '$0 ~ /"sshd"|"sshd-session"|"sshd-auth"/ {for(i=1;i<=NF;i++) if($i ~ /:[0-9]+$/){print $i; break}}' \
+        | sed 's/.*://' | detect_ports_normalize)
+    fi
+  fi
+  if vpscmd_have systemctl; then
+    for unit in ssh.socket sshd.socket; do
+      state=$(systemctl is-active "$unit" 2>/dev/null | head -n1)
+      if [ "$state" = "active" ]; then
+        out=$(systemctl show -p Listen --value "$unit" 2>/dev/null) || out=""
+        if [ -n "$out" ]; then
+          local p
+          p=$(printf '%s\n' "$out" | awk '{print $1}' | sed 's/.*://' | detect_ports_normalize)
+          [ -n "$p" ] && ev_socket=$(printf '%s,%s' "$ev_socket" "$p" | detect_ports_normalize)
+        fi
+      fi
+    done
+  fi
+  if [ -n "${SSH_CONNECTION:-}" ]; then
+    local sp
+    sp=$(printf '%s' "$SSH_CONNECTION" | awk '{print $4}')
+    ev_session=$(printf '%s' "$sp" | detect_ports_normalize)
+  fi
+  local ev label
+  for pair in "生效配置(sshd -T):$ev_config" "实际监听(ss):$ev_listen" \
+              "socket激活:$ev_socket" "当前会话:$ev_session"; do
+    label="${pair%%:*}"; ev="${pair#*:}"
+    [ -n "$ev" ] || continue
+    classes=$((classes + 1))
+    VPSCMD_SSH_EVIDENCE="${VPSCMD_SSH_EVIDENCE}${label}=${ev}；"
+    if [ -n "$union" ] && ! detect_ports_intersect "$ev" "$union"; then
+      conflict="yes"
+    fi
+    union=$(printf '%s,%s' "$union" "$ev" | detect_ports_normalize)
+  done
+  if [ "$classes" -eq 0 ] || [ "$conflict" = "yes" ] || [ -z "$union" ]; then
+    VPSCMD_SSH_PORTS="unknown"; VPSCMD_SSH_CONFIDENCE="unknown"
+    [ "$conflict" = "yes" ] && VPSCMD_SSH_EVIDENCE="${VPSCMD_SSH_EVIDENCE}证据互相冲突；"
+  elif [ "$classes" -ge 2 ]; then
+    VPSCMD_SSH_PORTS="$union"; VPSCMD_SSH_CONFIDENCE="confirmed"
+  else
+    VPSCMD_SSH_PORTS="$union"; VPSCMD_SSH_CONFIDENCE="partial"
+  fi
+}
+
+# ---------- 02 端口与防火墙 ----------
+vpscmd_fw_listening() {
+  if ! vpscmd_have ss; then
+    ui_notice "缺少 ss 命令（iproute2），无法查看监听端口。本功能不会自动安装软件。"
+    return 0
+  fi
+  ui_section "当前监听端口（TCP+UDP）"
+  local out
+  out=$(ss -tulnp 2>/dev/null) || out=""
+  if [ -z "$out" ]; then
+    out=$(ss -tuln 2>/dev/null) || out=""
+    [ -n "$out" ] && ui_notice "带进程名的查询失败，下面不含进程名。"
+  fi
+  if [ -n "$out" ]; then printf '%s\n' "$out"; else ui_notice "无法获取监听列表（ss 无输出），不能当成没有端口在监听。"; fi
+  ui_notice "监听只说明本机程序在等连接，不等于公网能访问（还要看防火墙和云厂商安全组）。"
+}
+
+vpscmd_fw_port_check() {
+  local port
+  vpscmd_read "要检查的端口（1-65535）： " port || return 0
+  if ! vpscmd_valid_port "$port"; then
+    ui_notice "端口不合法（必须是 1-65535 的数字），没有执行。"
+    return 0
+  fi
+  port=$((10#$port))
+  if ! vpscmd_have ss; then
+    ui_notice "缺少 ss 命令，无法检查端口占用。"
+    return 0
+  fi
+  local raw rc=0 out
+  raw=$(ss -tulnp 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    ui_notice "ss 查询失败（退出码 $rc），无法确认端口 $port 是否被占用，不能当成没监听。"
+    return 0
+  fi
+  out=$(printf '%s\n' "$raw" | awk -v p=":$port" '$5 ~ p"$" {print}')
+  if [ -n "$out" ]; then
+    echo "端口 $port 有程序在监听："
+    printf '%s\n' "$out"
+    ui_notice "进程名和 PID 在最后一列；监听不等于公网可访问。"
+  else
+    echo "端口 $port 当前没有程序监听（ss 已查询 TCP+UDP）。"
+    ui_notice "没监听不代表防火墙放行了；要对外提供服务还需程序监听+防火墙放行+云安全组放行。"
+  fi
+}
+
+vpscmd_ufw_present() { vpscmd_have ufw; }
+
+# UFW 状态：输出 active/inactive/unknown/absent
+vpscmd_ufw_state() {
+  vpscmd_ufw_present || { echo "absent"; return 0; }
+  local out first
+  out=$(LC_ALL=C ufw status 2>/dev/null) || { echo "unknown"; return 0; }
+  first=$(printf '%s\n' "$out" | head -n1)
+  case "$first" in
+    "Status: active") echo "active" ;;
+    "Status: inactive") echo "inactive" ;;
+    *) echo "unknown" ;;
+  esac
+}
+
+vpscmd_fw_ufw_status() {
+  if ! vpscmd_ufw_present; then
+    ui_notice "这台机器没有安装 UFW，防火墙相关功能不可用。本功能不会自动安装。"
+    return 0
+  fi
+  ui_section "UFW 防火墙状态"
+  ufw status verbose 2>/dev/null || ui_notice "无法获取 UFW 状态（命令失败），不要当成防火墙已关闭或已开启。"
+}
+
+vpscmd_fw_ufw_rules() {
+  if ! vpscmd_ufw_present; then
+    ui_notice "这台机器没有安装 UFW，没有 UFW 规则可看。"
+    return 0
+  fi
+  ui_section "现有防火墙规则"
+  local out
+  if [ "$(vpscmd_ufw_state)" = "inactive" ]; then
+    echo "UFW 未启用，下面是已保存、启用后生效的规则："
+    out=$(ufw show added 2>/dev/null) || out=""
+  else
+    out=$(ufw status numbered 2>/dev/null) || out=""
+  fi
+  if [ -n "$out" ]; then printf '%s\n' "$out"; else ui_notice "无法获取规则列表（命令失败），不能当成没有规则。"; fi
+  ui_notice "删规则时按端口删，不用记编号（编号会随增删变化）。"
+}
+
+# 规则判定：$1=端口 $2=tcp|udp。按 UFW 首匹配顺序解析。
+# 返回 0=已放行(ALLOW/LIMIT,来源Anywhere) 1=无放行规则 2=无法确认
+#      3=被更靠前的 DENY/REJECT 遮蔽。VPSCMD_RULE_KIND=allow|limit
+vpscmd_ufw_rule_exists() {
+  local port="$1" proto="$2" state out line act
+  VPSCMD_RULE_KIND=""
+  state=$(vpscmd_ufw_state)
+  if [ "$state" = "active" ]; then
+    out=$(LC_ALL=C ufw status verbose 2>/dev/null) || return 2
+    [ -n "$out" ] || return 2
+    while IFS= read -r line; do
+      # 形如 22/tcp ALLOW IN Anywhere / 22/tcp (v6) LIMIT IN Anywhere (v6)
+      #      22/tcp (OpenSSH) ALLOW IN Anywhere；来源限定不算全放行
+      case "$line" in
+        "${port}/${proto} "*|"${port}/${proto} ("*)
+          act=$(printf '%s' "$line" | awk '{for(i=1;i<=NF;i++) if($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT"){print $i; exit}}')
+          case "$line" in *" Anywhere"*) ;; *) continue ;; esac
+          case "$act" in
+            ALLOW) VPSCMD_RULE_KIND=allow; return 0 ;;
+            LIMIT) VPSCMD_RULE_KIND=limit; return 0 ;;
+            DENY|REJECT) return 3 ;;
+          esac
+          ;;
+      esac
+    done <<EOF
+$out
+EOF
+    return 1
+  elif [ "$state" = "inactive" ]; then
+    out=$(LC_ALL=C ufw show added 2>/dev/null) || return 2
+    [ -n "$out" ] || return 2
+    while IFS= read -r line; do
+      # ufw allow 22/tcp / ufw limit 22 / ufw deny 22/tcp / ufw allow OpenSSH
+      case "$line" in
+        "ufw allow ${port}/${proto}"|"ufw allow ${port}/${proto} "*)
+          VPSCMD_RULE_KIND=allow; return 0 ;;
+        "ufw limit ${port}/${proto}"|"ufw limit ${port}/${proto} "*)
+          VPSCMD_RULE_KIND=limit; return 0 ;;
+        "ufw allow ${port}"|"ufw allow ${port} "*)
+          VPSCMD_RULE_KIND=allow; return 0 ;;
+        "ufw limit ${port}"|"ufw limit ${port} "*)
+          VPSCMD_RULE_KIND=limit; return 0 ;;
+        "ufw deny ${port}/${proto}"*|"ufw reject ${port}/${proto}"*|\
+        "ufw deny ${port}"|"ufw deny ${port} "*|"ufw reject ${port}"|"ufw reject ${port} "*)
+          return 3 ;;
+        "ufw allow OpenSSH"*|"ufw limit OpenSSH"*|"ufw allow ssh"*|"ufw limit ssh"*)
+          if [ "$port" -eq 22 ] && [ "$proto" = "tcp" ]; then
+            VPSCMD_RULE_KIND=allow; return 0
+          fi ;;
+      esac
+    done <<EOF
+$out
+EOF
+    return 1
+  fi
+  return 2
+}
+
+# UFW 默认入站策略：启用时读 status verbose，未启用读 /etc/default/ufw。
+# 输出 deny/allow/reject/unknown。
+vpscmd_ufw_default_in() {
+  local state out v
+  state=$(vpscmd_ufw_state)
+  if [ "$state" = "active" ]; then
+    out=$(LC_ALL=C ufw status verbose 2>/dev/null) || { echo unknown; return 0; }
+    v=$(printf '%s\n' "$out" | sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' | head -n1)
+    [ -n "$v" ] && { echo "$v"; return 0; }
+    echo unknown; return 0
+  fi
+  local f
+  f=$(vpscmd_sys_path /etc/default/ufw)
+  if [ -f "$f" ]; then
+    v=$(sed -n 's/^DEFAULT_INPUT_POLICY="\?\([A-Z]*\)"\?.*/\1/p' "$f" | head -n1)
+    case "$v" in
+      DROP) echo deny; return 0 ;;
+      ACCEPT) echo allow; return 0 ;;
+      REJECT) echo reject; return 0 ;;
+    esac
+  fi
+  echo unknown
+}
+
+# 规则增删：$1=allow|delete $2=tcp|udp|both
+vpscmd_fw_rule_change() {
+  local op="$1" proto="$2" port
+  if ! vpscmd_ufw_present; then
+    ui_notice "这台机器没有安装 UFW，无法增删规则。本功能不会自动安装。"
+    return 0
+  fi
+  vpscmd_read "端口（1-65535）： " port || return 0
+  if ! vpscmd_valid_port "$port"; then
+    ui_notice "端口不合法（必须是 1-65535 的数字），没有执行。"
+    return 0
+  fi
+  port=$((10#$port))
+  local -a protos=()
+  case "$proto" in
+    tcp) protos=(tcp) ;; udp) protos=(udp) ;; both) protos=(tcp udp) ;;
+  esac
+  # 防失联：删 SSH 登录端口放行规则。UFW 启用中直接拒绝；
+  # 未启用时红色警告+二次确认（启用后同样会锁死）。
+  local pre_confirmed=0
+  if [ "$op" = "delete" ]; then
+    vpscmd_ssh_evidence
+    # SSH 端口拿不准时更不能放行删除：unknown/partial 且删 TCP 规则
+    if [ "$VPSCMD_SSH_CONFIDENCE" != "confirmed" ] && [ "$proto" != "udp" ]; then
+      if [ "$(vpscmd_ufw_state)" = "active" ]; then
+        vpscmd_result skipped "拒绝删除：无法确认 SSH 实际登录端口（证据：$VPSCMD_SSH_EVIDENCE），UFW 启用中删 TCP 放行规则可能把自己关在门外。先到「07 SSH、安全与时间」确认 SSH 端口再删。"
+        return 0
+      fi
+      vpscmd_warn_red "无法确认 SSH 实际登录端口，这个端口可能就是登录端口，删掉放行后启用 UFW 会失联。"
+      vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+      vpscmd_confirm "确认删除端口 $port 的放行规则吗？" \
+        || { vpscmd_result skipped "用户取消。"; return 0; }
+      vpscmd_confirm "再次确认：真的删吗？启用防火墙前必须确认 SSH 放行。" \
+        || { vpscmd_result skipped "用户取消。"; return 0; }
+      pre_confirmed=1
+    else
+    case ",$VPSCMD_SSH_PORTS," in
+      *",$port,"*)
+        if [ "$(vpscmd_ufw_state)" = "active" ]; then
+          vpscmd_result skipped "拒绝删除：$port 是 SSH 登录端口，UFW 正在启用，删掉放行规则会把自己关在门外。真要改 SSH 端口，先用一条龙的登录端口设置走双监听+验证流程，或先放行新端口、验证新登录后再删旧规则。"
+          return 0
+        fi
+        vpscmd_warn_red "$port 是 SSH 登录端口。删掉放行规则后，一旦启用 UFW 就会把自己关在门外。"
+        vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+        vpscmd_confirm "确认删除 SSH 端口 $port 的放行规则吗？" \
+          || { vpscmd_result skipped "用户取消。"; return 0; }
+        vpscmd_confirm "再次确认：真的删吗？启用防火墙前必须重新放行 SSH 端口。" \
+          || { vpscmd_result skipped "用户取消。"; return 0; }
+        pre_confirmed=1
+        ;;
+    esac
+    fi
+  fi
+  local p exists
+  for p in "${protos[@]}"; do
+    vpscmd_ufw_rule_exists "$port" "$p"; exists=$?
+    if [ "$op" = "allow" ] && [ "$exists" -eq 0 ]; then
+      echo "规则 ${port}/${p} 已经存在（ALLOW），不用重复添加。"
+    elif [ "$op" = "delete" ] && [ "$exists" -eq 1 ]; then
+      echo "规则 ${port}/${p} 没有全来源放行规则，没有可删的（来源限定的规则请看现有规则手动处理）。"
+    elif [ "$exists" -eq 3 ]; then
+      vpscmd_result skipped "端口 ${port}/${p} 有更靠前的 DENY/REJECT 规则遮蔽（UFW 首匹配为准），追加放行也不会生效。先到现有规则确认那条拒绝规则的来历，手动删掉后再开放。"
+      return 0
+    elif [ "$exists" -eq 2 ]; then
+      ui_notice "无法确认规则 ${port}/${p} 当前是否存在（UFW 状态读不到），先不操作。"
+      return 0
+    fi
+  done
+  # 过滤出真正需要操作的协议
+  local -a todo=()
+  for p in "${protos[@]}"; do
+    vpscmd_ufw_rule_exists "$port" "$p"; exists=$?
+    if [ "$op" = "allow" ] && [ "$exists" -eq 1 ]; then todo+=("$p"); fi
+    if [ "$op" = "delete" ] && [ "$exists" -eq 0 ]; then todo+=("$p"); fi
+  done
+  if [ "${#todo[@]}" -eq 0 ]; then
+    vpscmd_result skipped "目标状态已经符合，没有需要修改的规则。"
+    return 0
+  fi
+  local verb="开放"
+  [ "$op" = "delete" ] && verb="删除放行规则"
+  echo "将要${verb}：端口 $port，协议 ${todo[*]}。当前 UFW 状态：$(vpscmd_ufw_state)"
+  if [ "$op" = "allow" ]; then
+    ui_notice "开放后所有来源都能连这个端口（不限 IP）。只开放你确实要对外提供的服务端口。"
+  fi
+  if [ "$(vpscmd_ufw_state)" = "inactive" ] && [ "$op" = "allow" ]; then
+    ui_notice "UFW 现在没启用，加的规则要等启用后才生效；启用前请先确认 SSH 放行。"
+  fi
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  if [ "$pre_confirmed" -eq 0 ]; then
+    vpscmd_confirm "确认${verb} ${port}（${todo[*]}）吗？" \
+      || { vpscmd_result skipped "用户取消。"; return 0; }
+  fi
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  # 锁内复查 SSH 保护：确认期间状态可能已变
+  if [ "$op" = "delete" ] && [ "$proto" != "udp" ]; then
+    vpscmd_ssh_evidence
+    if [ "$(vpscmd_ufw_state)" = "active" ]; then
+      case ",$VPSCMD_SSH_PORTS," in
+        *",$port,"*)
+          state_mutation_unlock
+          vpscmd_result skipped "拒绝删除：复查发现 $port 是 SSH 登录端口且 UFW 已启用，没有执行。"
+          return 0 ;;
+      esac
+      if [ "$VPSCMD_SSH_CONFIDENCE" != "confirmed" ]; then
+        state_mutation_unlock
+        vpscmd_result skipped "拒绝删除：复查仍无法确认 SSH 登录端口且 UFW 已启用，没有执行。"
+        return 0
+      fi
+    fi
+  fi
+  local ok_list="" fail_list=""
+  for p in "${todo[@]}"; do
+    # 锁内复查，避免确认期间状态变化导致重复/误删
+    vpscmd_ufw_rule_exists "$port" "$p"; exists=$?
+    if [ "$op" = "allow" ] && [ "$exists" -eq 0 ]; then ok_list="$ok_list $p(已存在)"; continue; fi
+    if [ "$op" = "delete" ] && [ "$exists" -eq 1 ]; then ok_list="$ok_list $p(已不存在)"; continue; fi
+    if [ "$exists" -eq 2 ]; then fail_list="$fail_list $p(状态无法确认)"; continue; fi
+    if [ "$op" = "allow" ]; then
+      ufw allow "${port}/${p}" >/dev/null 2>&1 </dev/null
+    elif [ "$VPSCMD_RULE_KIND" = "limit" ]; then
+      ufw --force delete limit "${port}/${p}" >/dev/null 2>&1 </dev/null
+    else
+      ufw --force delete allow "${port}/${p}" >/dev/null 2>&1 </dev/null
+    fi
+    # 重新读取验证，不只看退出码
+    vpscmd_ufw_rule_exists "$port" "$p"; exists=$?
+    if [ "$op" = "allow" ] && [ "$exists" -eq 0 ]; then
+      ok_list="$ok_list $p"
+    elif [ "$op" = "delete" ] && [ "$exists" -eq 1 ]; then
+      ok_list="$ok_list $p"
+    elif [ "$exists" -eq 2 ]; then
+      fail_list="$fail_list $p(执行后无法验证)"
+    else
+      fail_list="$fail_list $p"
+    fi
+  done
+  state_mutation_unlock
+  if [ -z "$fail_list" ]; then
+    vpscmd_result ok "端口 $port 的 ${todo[*]} 规则已${verb}，重新读取 UFW 规则验证通过。"
+  elif [ -n "$ok_list" ]; then
+    vpscmd_result partial "成功：${ok_list}；失败：${fail_list}。请看现有规则复核。"
+  else
+    vpscmd_result fail "端口 $port 的 ${todo[*]} 规则${verb}失败：${fail_list}。"
+  fi
+}
+
+# Docker 是否可能绕过 UFW：docker 服务在跑或 DOCKER 链存在。
+# 输出 yes/no/unknown。绕过意味着发布端口不受 UFW 管，不等于锁 SSH。
+vpscmd_docker_bypass() {
+  local svc="unknown"
+  if vpscmd_have systemctl; then
+    local st
+    st=$(systemctl is-active docker.service 2>/dev/null | head -n1)
+    case "$st" in
+      active) echo "yes"; return 0 ;;
+      inactive|failed) svc="no" ;;
+    esac
+  fi
+  if vpscmd_have iptables; then
+    if iptables -t nat -L DOCKER -n >/dev/null 2>&1; then echo "yes"; return 0; fi
+  fi
+  if [ "$svc" = "no" ]; then echo "no"; else echo "unknown"; fi
+}
+
+# 启用 UFW：最高风险。SSH 端口/放行规则/默认策略/双栈任一无法可靠
+# 确认就拒绝；不 reset、不改默认策略。云安全组不在本机控制内，明说。
+vpscmd_fw_ufw_enable() {
+  if ! vpscmd_ufw_present; then
+    ui_notice "这台机器没有安装 UFW，无法启用。本功能不会自动安装。"
+    return 0
+  fi
+  local state
+  state=$(vpscmd_ufw_state)
+  if [ "$state" = "active" ]; then
+    echo "UFW 已经启用（重新查询状态为 active），不用重复启用。"
+    ufw status verbose 2>/dev/null | head -n 20
+    return 0
+  fi
+  if [ "$state" != "inactive" ]; then
+    vpscmd_result skipped "UFW 当前状态无法确认（读不到 Status），为防把自己关在门外，不启用。"
+    return 0
+  fi
+  # 1) SSH 实际端口：必须多类证据一致
+  vpscmd_ssh_evidence
+  echo "SSH 端口证据：${VPSCMD_SSH_EVIDENCE:-无}置信度：$VPSCMD_SSH_CONFIDENCE"
+  if [ "$VPSCMD_SSH_CONFIDENCE" != "confirmed" ] || [ "$VPSCMD_SSH_PORTS" = "unknown" ]; then
+    vpscmd_result skipped "SSH 实际端口无法可靠确认（证据不足或冲突），禁止启用 UFW。先核对 sshd 配置与监听，再回来启用。"
+    return 0
+  fi
+  # 2) 现有规则与默认策略
+  local default_in
+  default_in=$(vpscmd_ufw_default_in)
+  if [ "$default_in" = "unknown" ]; then
+    vpscmd_result skipped "无法确认 UFW 默认入站策略（/etc/default/ufw 读不到），禁止启用（本功能不擅自改默认策略）。"
+    return 0
+  fi
+  echo "默认入站策略：$default_in（启用时不改它）"
+  echo "已保存规则（启用后生效）："
+  ufw show added 2>/dev/null | head -n 30
+  # 3) 每个 SSH 端口必须有 TCP 放行规则；IPv6 启用时还要 v6 规则
+  local ipv6_cfg="unknown" ufw_default_file
+  ufw_default_file=$(vpscmd_sys_path /etc/default/ufw)
+  if [ -f "$ufw_default_file" ]; then
+    if grep -Eq '^IPV6=yes' "$ufw_default_file"; then ipv6_cfg="yes";
+    elif grep -Eq '^IPV6=no' "$ufw_default_file"; then ipv6_cfg="no"; fi
+  fi
+  local -a ports=()
+  IFS=, read -ra ports <<< "$VPSCMD_SSH_PORTS"
+  local p exists missing=""
+  for p in "${ports[@]}"; do
+    vpscmd_ufw_rule_exists "$p" tcp; exists=$?
+    if [ "$exists" -eq 3 ]; then
+      vpscmd_result skipped "SSH 端口 ${p}/tcp 被更靠前的 DENY/REJECT 规则遮蔽（首匹配为准），启用会失联，禁止启用。先处理那条拒绝规则。"
+      return 0
+    fi
+    if [ "$exists" -ne 0 ]; then missing="$missing ${p}/tcp"; fi
+    # before/after.rules 里的手工 DROP 同样能锁死，查到就拒绝
+    local rf
+    for rf in /etc/ufw/before.rules /etc/ufw/after.rules /etc/ufw/before6.rules /etc/ufw/after6.rules; do
+      local rpath; rpath=$(vpscmd_sys_path "$rf")
+      if [ -f "$rpath" ] && grep -Eq -- "--dport[ =]${p}([[:space:]]|$).*-j (DROP|REJECT)" "$rpath"; then
+        vpscmd_result skipped "$rf 里有针对 SSH 端口 $p 的 DROP/REJECT 手工规则，启用可能失联，禁止启用。先核对该文件。"
+        return 0
+      fi
+    done
+  done
+  if [ "$ipv6_cfg" = "unknown" ]; then
+    vpscmd_result skipped "无法确认 UFW 的 IPv6 开关（/etc/default/ufw 读不到 IPV6 设置），双栈规则无法核对，禁止启用。"
+    return 0
+  fi
+  if [ -n "$missing" ]; then
+    vpscmd_result skipped "SSH 放行规则不完整，缺少：${missing}。先到「开放 TCP 端口」把 SSH 端口放行，再启用；现在启用可能把自己关在门外。"
+    return 0
+  fi
+  echo "SSH 放行已确认：端口 $VPSCMD_SSH_PORTS 的 TCP 规则存在（IPv6 开关：$ipv6_cfg）。"
+  # 4) Docker 绕过评估
+  local docker_state
+  docker_state=$(vpscmd_docker_bypass)
+  case "$docker_state" in
+    yes) ui_notice "检测到 Docker 在运行：Docker 发布的端口可能绕过 UFW，启用 UFW 不等于管住了 Docker 端口。" ;;
+    unknown) ui_notice "无法确认 Docker 是否在运行；如果在用 Docker，它的发布端口可能绕过 UFW。" ;;
+    no) echo "未检测到 Docker 运行（服务未激活且无 DOCKER 链）。" ;;
+  esac
+  ui_notice "云厂商安全组是另一道门，本机看不到也管不了；启用后请另开一个终端验证新 SSH 登录，不要关当前窗口。"
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  vpscmd_confirm "确认启用 UFW 吗？SSH 端口 $VPSCMD_SSH_PORTS 已放行，但其他没放行的入站端口会被默认策略处理。" \
+    || { vpscmd_result skipped "用户取消。"; return 0; }
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  # 锁内复查 SSH 证据与放行，防确认期间被改；端口集合变了就中止
+  local ports_before="$VPSCMD_SSH_PORTS"
+  vpscmd_ssh_evidence
+  local recheck_ok=1
+  if [ "$VPSCMD_SSH_CONFIDENCE" != "confirmed" ]; then recheck_ok=0; fi
+  if [ "$VPSCMD_SSH_PORTS" != "$ports_before" ]; then recheck_ok=0; fi
+  for p in "${ports[@]}"; do
+    vpscmd_ufw_rule_exists "$p" tcp || recheck_ok=0
+  done
+  if [ "$recheck_ok" -ne 1 ]; then
+    state_mutation_unlock
+    vpscmd_result skipped "复查时 SSH 端口或放行规则已变化/无法确认，没有启用。"
+    return 0
+  fi
+  local rc=0
+  ufw --force enable >/dev/null 2>&1 </dev/null || rc=$?
+  state=$(vpscmd_ufw_state)
+  state_mutation_unlock
+  if [ "$state" = "active" ]; then
+    local v6_missing=""
+    if [ "$ipv6_cfg" = "yes" ]; then
+      local verbose; verbose=$(LC_ALL=C ufw status verbose 2>/dev/null)
+      for p in "${ports[@]}"; do
+        if ! printf '%s\n' "$verbose" | grep -Eq "^${p}/tcp \(v6\)[[:space:]]+(ALLOW|LIMIT)[[:space:]]+IN"; then
+          v6_missing="$v6_missing ${p}/tcp(v6)"
+        fi
+      done
+    fi
+    if [ -n "$v6_missing" ]; then
+      vpscmd_result partial "UFW 已启用，但 SSH 的 IPv6 放行行缺失：${v6_missing}。经 IPv6 登录可能失联，不要关当前窗口；先在本窗口补放行或关闭 UFW 复核。"
+    else
+      vpscmd_result ok "UFW 已启用，重新查询状态为 active，SSH 双栈放行行齐全。请立刻另开终端验证新 SSH 登录，确认没问题再关当前窗口。"
+    fi
+    ufw status verbose 2>/dev/null | head -n 20
+  elif [ "$state" = "unknown" ]; then
+    vpscmd_result unknown "已执行启用（退出码 $rc），但重新查询不到状态，请手动 ufw status verbose 复核，不要关当前 SSH 窗口。"
+  else
+    vpscmd_result fail "启用后状态为 $state（退出码 $rc），UFW 没有成功启用。"
+  fi
+}
+
+vpscmd_fw_ufw_disable() {
+  if ! vpscmd_ufw_present; then
+    ui_notice "这台机器没有安装 UFW，无需关闭。"
+    return 0
+  fi
+  local state
+  state=$(vpscmd_ufw_state)
+  if [ "$state" = "inactive" ]; then
+    echo "UFW 已经是关闭状态（重新查询为 inactive）。"
+    return 0
+  fi
+  if [ "$state" != "active" ]; then
+    vpscmd_result skipped "UFW 当前状态无法确认，先不操作，手动 ufw status 复核。"
+    return 0
+  fi
+  ui_notice "关闭 UFW 后，本机防火墙不再拦截入站连接，所有监听端口都直接暴露（云安全组仍在）。"
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  vpscmd_confirm "确认关闭 UFW 吗？" || { vpscmd_result skipped "用户取消。"; return 0; }
+  vpscmd_confirm "再次确认：真的要关闭防火墙吗？" || { vpscmd_result skipped "用户取消。"; return 0; }
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  local rc=0
+  ufw disable >/dev/null 2>&1 </dev/null || rc=$?
+  state=$(vpscmd_ufw_state)
+  state_mutation_unlock
+  if [ "$state" = "inactive" ]; then
+    vpscmd_result ok "UFW 已关闭，重新查询状态为 inactive。规则保留，重新启用时还在。"
+  elif [ "$state" = "unknown" ]; then
+    vpscmd_result unknown "已执行关闭（退出码 $rc），但重新查询不到状态，请手动复核。"
+  else
+    vpscmd_result fail "关闭后状态仍为 $state（退出码 $rc）。"
+  fi
+}
+
+# ---------- 03 服务器状态 ----------
+vpscmd_sys_basic() {
+  ui_section "服务器基本信息"
+  local os_pretty="无法确认" f
+  f=$(vpscmd_sys_path /etc/os-release)
+  if [ -f "$f" ]; then
+    os_pretty=$(sed -n 's/^PRETTY_NAME=//p' "$f" | head -n1 | tr -d '"')
+    [ -n "$os_pretty" ] || os_pretty="无法确认"
+  fi
+  echo "系统：$os_pretty"
+  echo "内核：$(uname -r 2>/dev/null || echo 无法确认)（$(uname -m 2>/dev/null || echo 无法确认)）"
+  local cpu_model="无法确认" cpuinfo
+  cpuinfo=$(vpscmd_sys_path /proc/cpuinfo)
+  if [ -f "$cpuinfo" ]; then
+    cpu_model=$(sed -n 's/^model name[[:space:]]*: //p' "$cpuinfo" | head -n1)
+    [ -n "$cpu_model" ] || cpu_model="无法确认（/proc/cpuinfo 无 model name）"
+  fi
+  echo "CPU：$cpu_model"
+  echo "核心数：$(nproc 2>/dev/null || echo 无法确认)"
+  local meminfo mem_total="无法确认" swap_total="无法确认"
+  meminfo=$(vpscmd_sys_path /proc/meminfo)
+  if [ -f "$meminfo" ]; then
+    mem_total=$(awk '/^MemTotal:/{printf "%.1f GB", $2/1048576}' "$meminfo")
+    swap_total=$(awk '/^SwapTotal:/{printf "%.1f GB", $2/1048576}' "$meminfo")
+  fi
+  echo "内存：$mem_total"
+  echo "Swap：$swap_total"
+  if vpscmd_have df; then
+    echo "磁盘（根分区）：$(df -h / 2>/dev/null | awk 'NR==2{print "总 "$2"，已用 "$3"（"$5"），可用 "$4}')"
+  else
+    echo "磁盘：无法确认（缺少 df）"
+  fi
+  echo "主机名：$(hostname 2>/dev/null || echo 无法确认)"
+  local up="无法确认" upfile
+  upfile=$(vpscmd_sys_path /proc/uptime)
+  if [ -f "$upfile" ]; then
+    up=$(awk '{s=int($1); printf "%d 天 %d 小时 %d 分", s/86400, (s%86400)/3600, (s%3600)/60}' "$upfile")
+  fi
+  echo "运行时间：$up"
+}
+
+vpscmd_sys_cpu_load() {
+  ui_section "CPU 和系统负载"
+  local f
+  f=$(vpscmd_sys_path /proc/loadavg)
+  if [ -f "$f" ]; then
+    awk '{printf "负载（1/5/15 分钟）：%s / %s / %s\n", $1, $2, $3}' "$f"
+    echo "核心数：$(nproc 2>/dev/null || echo 无法确认)（负载长期高于核心数说明 CPU 排队）"
+  else
+    ui_notice "无法读取 /proc/loadavg，负载无法确认。"
+  fi
+  if vpscmd_have uptime; then uptime; fi
+}
+
+vpscmd_sys_memory() {
+  ui_section "内存使用情况"
+  if vpscmd_have free; then
+    free -h
+  else
+    local f
+    f=$(vpscmd_sys_path /proc/meminfo)
+    if [ -f "$f" ]; then grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' "$f";
+    else ui_notice "无法获取内存信息（free 缺失且 /proc/meminfo 读不到）。"; fi
+  fi
+}
+
+vpscmd_sys_swap() {
+  ui_section "Swap 使用情况"
+  local f
+  f=$(vpscmd_sys_path /proc/swaps)
+  if [ -f "$f" ]; then
+    if [ "$(wc -l < "$f")" -gt 1 ]; then
+      cat "$f"
+    else
+      echo "没有启用 Swap（/proc/swaps 只有表头）。"
+    fi
+  else
+    ui_notice "无法读取 /proc/swaps，Swap 状态无法确认。"
+  fi
+  if vpscmd_have free; then free -h | grep -i swap; fi
+}
+
+vpscmd_sys_disk() {
+  ui_section "磁盘空间使用情况"
+  if vpscmd_have df; then
+    df -hT -x tmpfs -x devtmpfs 2>/dev/null || df -h
+  else
+    ui_notice "缺少 df，无法查看磁盘空间。"
+  fi
+}
+
+vpscmd_sys_top_cpu() {
+  ui_section "CPU 占用较高的进程（只展示，不结束进程）"
+  if vpscmd_have ps; then
+    ps aux --sort=-%cpu 2>/dev/null | head -n 11 || ui_notice "无法获取进程列表。"
+  else
+    ui_notice "缺少 ps，无法查看进程。"
+  fi
+}
+
+vpscmd_sys_top_mem() {
+  ui_section "内存占用较高的进程（只展示，不结束进程）"
+  if vpscmd_have ps; then
+    ps aux --sort=-%mem 2>/dev/null | head -n 11 || ui_notice "无法获取进程列表。"
+  else
+    ui_notice "缺少 ps，无法查看进程。"
+  fi
+}
+
+# /proc/net/dev 快照：输出 "网卡 接收字节 发送字节" 每行一个
+vpscmd_traffic_snapshot() {
+  local f
+  f=$(vpscmd_sys_path /proc/net/dev)
+  [ -f "$f" ] || return 1
+  awk -F: 'NR>2 {gsub(/ /,"",$1); split($2,a," "); print $1, a[1], a[9]}' "$f"
+}
+
+vpscmd_traffic_once() { # 采样一次速率并显示；返回 0 成功
+  local interval="${VPSCMD_TRAFFIC_INTERVAL:-1}"
+  case "$interval" in ''|*[!0-9.]*) interval=1 ;; esac
+  awk -v v="$interval" 'BEGIN{exit !(v>0)}' 2>/dev/null || interval=1
+  local before after
+  before=$(vpscmd_traffic_snapshot) || { ui_notice "无法读取 /proc/net/dev，流量无法确认。"; return 1; }
+  sleep "$interval"
+  after=$(vpscmd_traffic_snapshot) || { ui_notice "采样期间 /proc/net/dev 读不到，流量无法确认。"; return 1; }
+  local tmp
+  tmp=$(mktemp) || { ui_notice "无法创建临时文件，流量无法确认。"; return 1; }
+  printf '%s\n' "$before" > "$tmp"
+  awk -v iv="$interval" '
+    FNR==NR { rx[$1]=$2; tx[$1]=$3; seen[$1]=1; next }
+    {
+      if (!($1 in seen)) { printf "  %s：采样期间新出现，速率无法确认\n", $1; next }
+      drx=$2-rx[$1]; dtx=$3-tx[$1]
+      if (drx<0 || dtx<0) {
+        printf "  %s：计数器回绕或接口重置，本次速率无法确认（累计接收 %.1f MB，发送 %.1f MB）\n", $1, $2/1048576, $3/1048576
+      } else {
+        printf "  %s：下载 %.1f KB/s，上传 %.1f KB/s（累计接收 %.1f MB，发送 %.1f MB）\n", $1, drx/iv/1024, dtx/iv/1024, $2/1048576, $3/1048576
+      }
+      delete seen[$1]
+    }
+    END { for (i in seen) printf "  %s：采样期间消失，速率无法确认\n", i }
+  ' "$tmp" <(printf '%s\n' "$after")
+  rm -f "$tmp"
+  return 0
+}
+
+vpscmd_sys_traffic() {
+  ui_section "实时网络流量（分网卡，速率与累计分开）"
+  if ! vpscmd_is_tty; then
+    vpscmd_traffic_once
+    return 0
+  fi
+  VPSCMD_TRAFFIC_STOP=0
+  trap 'VPSCMD_TRAFFIC_STOP=1' INT
+  while [ "$VPSCMD_TRAFFIC_STOP" -eq 0 ]; do
+    ui_clear
+    ui_section "实时网络流量（每秒刷新）"
+    ui_notice "按 Ctrl+C 返回菜单。"
+    VPSCMD_TRAFFIC_INTERVAL=1 vpscmd_traffic_once || break
+  done
+  trap ':' INT  # 恢复菜单的 Ctrl+C 保护
+  echo "已停止流量刷新。"
+}
+
+# ---------- 04 网络检测 ----------
+vpscmd_net_ping() {
+  local host
+  vpscmd_read "要 Ping 的 IP 或域名： " host || return 0
+  if ! vpscmd_valid_host "$host"; then
+    ui_notice "地址不合法（请输入 IP 或域名），没有执行。"
+    return 0
+  fi
+  if ! vpscmd_have ping; then
+    ui_notice "缺少 ping 命令，无法检测。本功能不会自动安装。"
+    return 0
+  fi
+  local -a args=(-c 4 -W 2)
+  case "$host" in *:*) args=(-6 "${args[@]}") ;; esac
+  echo "Ping $host（4 次，每次最多等 2 秒）…"
+  if timeout 15 ping "${args[@]}" -- "$host"; then
+    echo "Ping 通：对方回应了 ICMP。"
+  else
+    ui_notice "Ping 不通或超时。注意：很多服务器禁用 Ping，Ping 失败不代表网站打不开，可再用「测试网站是否可以访问」确认。"
+  fi
+}
+
+vpscmd_net_dns() {
+  local domain
+  vpscmd_read "要查询的域名： " domain || return 0
+  if ! vpscmd_valid_hostname "$domain"; then
+    ui_notice "域名不合法，没有执行。"
+    return 0
+  fi
+  if vpscmd_have dig; then
+    echo "DNS 记录查询（dig，超时 3 秒）："
+    local a aaaa
+    a=$(timeout 8 dig +short +time=3 +tries=1 A "$domain" 2>/dev/null) || a=""
+    aaaa=$(timeout 8 dig +short +time=3 +tries=1 AAAA "$domain" 2>/dev/null) || aaaa=""
+    if [ -n "$a" ]; then echo "A 记录："; printf '%s\n' "$a" | sed 's/^/  /';
+    else echo "A 记录：没有查到（无记录或查询超时，无法区分）。"; fi
+    if [ -n "$aaaa" ]; then echo "AAAA 记录："; printf '%s\n' "$aaaa" | sed 's/^/  /';
+    else echo "AAAA 记录：没有查到（无记录或查询超时，无法区分）。"; fi
+  elif vpscmd_have nslookup; then
+    echo "DNS 记录查询（nslookup，超时 8 秒）："
+    timeout 8 nslookup "$domain" 2>/dev/null || ui_notice "查询失败或超时，无法确认该域名解析。"
+  elif vpscmd_have getent; then
+    ui_notice "没有 dig/nslookup，下面是系统解析结果（走 NSS，可能读 /etc/hosts），不是 DNS 记录查询。"
+    local out
+    out=$(timeout 8 getent hosts "$domain" 2>/dev/null) || out=""
+    if [ -n "$out" ]; then printf '%s\n' "$out"; else ui_notice "系统解析不到 $domain。"; fi
+  else
+    ui_notice "缺少 dig/nslookup/getent，无法查询解析。本功能不会自动安装。"
+  fi
+}
+
+vpscmd_net_website() {
+  local url
+  vpscmd_read "网站地址（http:// 或 https:// 开头）： " url || return 0
+  if ! vpscmd_valid_url "$url"; then
+    ui_notice "网址不合法（须以 http:// 或 https:// 开头），没有执行。"
+    return 0
+  fi
+  if vpscmd_have curl; then
+    local result rc
+    result=$(curl -sS -o /dev/null -m 10 -w 'HTTP 状态码 %{http_code}，总耗时 %{time_total} 秒' -- "$url" 2>&1)
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "网站可以访问：$result"
+    else
+      ui_notice "访问失败（curl 退出码 $rc）：$result"
+      ui_notice "可能是域名解析、连接、TLS 证书或对方服务器问题；Ping 通不等于网站能打开，反之亦然。"
+    fi
+  elif vpscmd_have wget; then
+    if timeout 15 wget -q --spider --timeout=10 --tries=1 -- "$url"; then
+      echo "网站可以访问（wget 探测成功）。"
+    else
+      ui_notice "访问失败或超时，无法确认是网络还是对方服务器问题。"
+    fi
+  else
+    ui_notice "缺少 curl/wget，无法测试网站。本功能不会自动安装。"
+  fi
+}
+
+vpscmd_net_tcp() {
+  local host port
+  vpscmd_read "目标 IP 或域名： " host || return 0
+  if ! vpscmd_valid_host "$host"; then
+    ui_notice "地址不合法，没有执行。"
+    return 0
+  fi
+  vpscmd_read "TCP 端口（1-65535）： " port || return 0
+  if ! vpscmd_valid_port "$port"; then
+    ui_notice "端口不合法（必须是 1-65535 的数字），没有执行。"
+    return 0
+  fi
+  port=$((10#$port))
+  echo "测试 TCP 连接 $host:$port（最多等 5 秒）…"
+  # 参数走位置参数传递，不拼接用户输入进命令字符串
+  # shellcheck disable=SC2016 # $1/$2 是位置参数，故意单引号防注入
+  if timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$host" "$port" 2>/dev/null; then
+    echo "TCP 端口通：$host:$port 能建立连接。"
+  else
+    ui_notice "TCP 连接失败或超时：对方没监听、防火墙拦截或网络不通都可能。注意这测的是 TCP，不是 UDP。"
+  fi
+}
+
+vpscmd_net_ip_stack() {
+  ui_section "IPv4 / IPv6 网络连接"
+  local v4_addr="" v6_addr=""
+  if vpscmd_have ip; then
+    v4_addr=$(ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2}' | head -n 3)
+    v6_addr=$(ip -6 addr show scope global 2>/dev/null | awk '/inet6 /{print $2}' | grep -v '^fd' | grep -v '^fc' | head -n 3)
+  fi
+  if [ -n "$v4_addr" ]; then
+    echo "IPv4 地址：$(printf '%s' "$v4_addr" | tr '\n' ' ')"
+  else
+    echo "IPv4 地址：没查到全局地址（无法确认是未配置还是查询失败）。"
+  fi
+  if vpscmd_have ping && timeout 8 ping -4 -c 2 -W 2 1.1.1.1 >/dev/null 2>&1; then
+    echo "IPv4 连通：能 Ping 通 1.1.1.1。"
+  else
+    ui_notice "IPv4 连通无法确认：Ping 1.1.1.1 失败或超时（ICMP 可能被禁，不等于 IPv4 不通）。"
+  fi
+  if [ -n "$v6_addr" ]; then
+    echo "IPv6 地址：$(printf '%s' "$v6_addr" | tr '\n' ' ')"
+    if vpscmd_have ping && timeout 8 ping -6 -c 2 -W 2 2606:4700:4700::1111 >/dev/null 2>&1; then
+      echo "IPv6 连通：能 Ping 通公共 IPv6 DNS 地址。"
+    else
+      ui_notice "IPv6 已配置但连通无法确认：Ping 失败或超时（ICMPv6 可能被禁，不等于 IPv6 不通）。"
+    fi
+  else
+    echo "IPv6：没有查到全局 IPv6 地址。没有 IPv6 配置不算网络故障，很多 VPS 只有 IPv4。"
+  fi
+}
+
+vpscmd_net_public_ip() {
+  ui_section "VPS 公网 IP"
+  if ! vpscmd_have curl && ! vpscmd_have wget; then
+    ui_notice "缺少 curl/wget，无法查询公网 IP。本功能不会自动安装。"
+    return 0
+  fi
+  # 只在用户主动选本项时请求。主方案 Cloudflare trace，失败才用 ipify
+  # 备选；HTTPS+超时；返回严格校验合法 IP 且与请求族一致；标注来源。
+  local fam ip source
+  for fam in 4 6; do
+    ip=""; source=""
+    local raw=""
+    if vpscmd_have curl; then
+      raw=$(curl -"$fam" -fsS --connect-timeout 3 -m 5 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null) || raw=""
+    else
+      raw=$(timeout 8 wget -qO- --timeout=5 --inet${fam}-only --tries=1 "https://www.cloudflare.com/cdn-cgi/trace" 2>/dev/null) || raw=""
+    fi
+    if [ -n "$raw" ]; then
+      ip=$(printf '%s\n' "$raw" | sed -n 's/^ip=//p' | head -n1 | tr -d '\r')
+      source="Cloudflare"
+    fi
+    if [ "$fam" = "4" ] && ! vpscmd_valid_ipv4 "$ip"; then ip=""; fi
+    if [ "$fam" = "6" ] && ! vpscmd_valid_ipv6 "$ip"; then ip=""; fi
+    if [ -z "$ip" ]; then
+      local url="https://api.ipify.org"
+      [ "$fam" = "6" ] && url="https://api6.ipify.org"
+      if vpscmd_have curl; then
+        ip=$(curl -"$fam" -fsS --connect-timeout 3 -m 5 -- "$url" 2>/dev/null) || ip=""
+      else
+        ip=$(timeout 8 wget -qO- --timeout=5 --inet${fam}-only --tries=1 -- "$url" 2>/dev/null) || ip=""
+      fi
+      ip=$(printf '%s' "$ip" | tr -d ' \r\n')
+      source="ipify"
+      if [ "$fam" = "4" ] && ! vpscmd_valid_ipv4 "$ip"; then ip=""; fi
+      if [ "$fam" = "6" ] && ! vpscmd_valid_ipv6 "$ip"; then ip=""; fi
+    fi
+    if [ -n "$ip" ]; then
+      echo "公网 IPv${fam}：$ip（来源 $source）"
+    elif [ "$fam" = "6" ]; then
+      echo "公网 IPv6：无法获取（可能没有 IPv6 出口，或查询超时；没有 IPv6 不算故障）。"
+    else
+      ui_notice "公网 IPv4 无法获取（Cloudflare 与 ipify 都失败或超时），不影响其他功能。"
+    fi
+  done
+  if vpscmd_have ip; then
+    local local_addr
+    local_addr=$(ip -brief addr show scope global 2>/dev/null | awk '{print $1": "$3}' | head -n 4)
+    if [ -n "$local_addr" ]; then
+      echo "本机网卡地址（不等于公网 IP，NAT 后面会不同）："
+      printf '%s\n' "$local_addr" | sed 's/^/  /'
+    fi
+  fi
+}
+
+# ---------- 05 软件管理（APT/dpkg）----------
+vpscmd_apt_present() { vpscmd_have apt-get && vpscmd_have dpkg-query; }
+
+# APT 锁占用检测：fuser 查锁文件，退而查 apt/dpkg 进程。
+# 返回 0=被占用 1=空闲 2=无法确认。绝不删锁文件、不杀进程。
+vpscmd_apt_busy() {
+  local lock
+  if vpscmd_have fuser; then
+    for lock in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock; do
+      local path
+      path=$(vpscmd_sys_path "$lock")
+      if [ -e "$path" ] && fuser "$path" >/dev/null 2>&1; then
+        return 0
+      fi
+    done
+    return 1
+  fi
+  if vpscmd_have pgrep; then
+    if pgrep -x apt-get >/dev/null 2>&1 || pgrep -x dpkg >/dev/null 2>&1 \
+       || pgrep -x apt >/dev/null 2>&1; then
+      return 0
+    fi
+    return 1
+  fi
+  return 2
+}
+
+vpscmd_apt_guard() { # 修改类 APT 操作前置：工具存在+锁空闲
+  if ! vpscmd_apt_present; then
+    ui_notice "缺少 apt-get/dpkg-query，软件管理不可用（仅支持 APT/dpkg 系统）。"
+    return 1
+  fi
+  local busy
+  vpscmd_apt_busy; busy=$?
+  if [ "$busy" -eq 0 ]; then
+    ui_notice "软件包管理器正被别的进程占用（可能在自动更新）。等它结束再试，不要删锁文件、不要杀进程。"
+    return 1
+  fi
+  if [ "$busy" -eq 2 ]; then
+    ui_notice "无法确认 APT 锁状态（缺 fuser/pgrep），为安全先不操作。"
+    return 1
+  fi
+  return 0
+}
+
+vpscmd_pkg_installed() { # $1=包名；0=已装 1=未装 2=无法确认
+  local out err
+  err=$(mktemp) || return 2
+  out=$(dpkg-query -W -f='${Status}' -- "$1" 2>"$err")
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if grep -q 'no packages found' "$err"; then rm -f "$err"; return 1; fi
+    rm -f "$err"; return 2
+  fi
+  rm -f "$err"
+  case "$out" in
+    "install ok installed") return 0 ;;
+    *"config-files"*) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# APT 模拟：输出到 stdout，退出码透传；失败时首行错误进 stderr 展示
+vpscmd_apt_simulate() { # <apt-get 参数...>
+  local out rc=0
+  out=$(apt-get -s "$@" 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  return "$rc"
+}
+
+# 模拟输出里连带卸载的关键包名单（去架构后缀）
+vpscmd_sim_critical_removals() { # stdin=模拟输出
+  local rp hits=""
+  # shellcheck disable=SC2013 # 包名无空格，逐词即可
+  for rp in $(awk '/^Remv /{print $2}'); do
+    rp=${rp%%:*}
+    if vpscmd_critical_package "$rp"; then hits="$hits $rp"; fi
+  done
+  printf '%s' "$hits"
+}
+
+vpscmd_pkg_update_list() {
+  vpscmd_apt_guard || return 0
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  echo "更新软件包列表（apt-get update，只刷新索引，不升级软件）…"
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  local busy rc=0
+  vpscmd_apt_busy; busy=$?
+  if [ "$busy" -ne 1 ]; then
+    state_mutation_unlock
+    vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有更新列表，等占用结束再试。"
+    return 0
+  fi
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update </dev/null || rc=$?
+  local lists_mtime=""
+  lists_mtime=$(stat -c '%y' "$(vpscmd_sys_path /var/lib/apt/lists)" 2>/dev/null | cut -d. -f1)
+  state_mutation_unlock
+  if [ "$rc" -eq 0 ]; then
+    vpscmd_result ok "软件包列表已更新（索引目录时间：${lists_mtime:-无法读取}）。"
+  else
+    vpscmd_result fail "apt-get update 退出码 $rc，看上面输出排查（网络或软件源问题）。"
+  fi
+}
+
+vpscmd_pkg_list_upgradable() {
+  if ! vpscmd_apt_present; then
+    ui_notice "缺少 apt-get，无法查看可更新软件。"
+    return 0
+  fi
+  ui_section "可更新的软件（按当前索引，未联网刷新）"
+  local sim sim_rc=0 out
+  sim=$(vpscmd_apt_simulate upgrade) || sim_rc=$?
+  if [ "$sim_rc" -ne 0 ]; then
+    ui_notice "模拟升级失败（退出码 $sim_rc），无法确认可更新清单，不能当成没有可更新。首行错误：$(printf '%s' "$sim" | head -n1)"
+    return 0
+  fi
+  out=$(printf '%s\n' "$sim" | awk '/^Inst /{print "  " $2 " " $3 " -> " $4}')
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+    echo "共 $(printf '%s\n' "$out" | wc -l) 个可更新。先「更新软件包列表」再看会更准。"
+  else
+    echo "按当前索引没有可更新的软件（索引可能过期，先更新软件包列表再确认）。"
+  fi
+}
+
+vpscmd_pkg_upgrade() {
+  vpscmd_apt_guard || return 0
+  echo "先模拟预览升级影响（不真改）…"
+  local sim sim_rc=0 preview count
+  sim=$(vpscmd_apt_simulate upgrade) || sim_rc=$?
+  if [ "$sim_rc" -ne 0 ]; then
+    vpscmd_result unknown "模拟升级失败（退出码 $sim_rc），无法确认升级影响，没有执行。首行错误：$(printf '%s' "$sim" | head -n1)"
+    return 0
+  fi
+  preview=$(printf '%s\n' "$sim" | awk '/^Inst /{print "  " $2 " " $3 " -> " $4}')
+  count=$(printf '%s' "$preview" | grep -c . || true)
+  if [ -z "$preview" ]; then
+    echo "按当前索引没有可升级的软件，不用操作。索引过期时先更新软件包列表。"
+    return 0
+  fi
+  printf '%s\n' "$preview"
+  echo "将升级 $count 个软件包（普通 upgrade，不做 full-upgrade，不自动删包）。"
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  vpscmd_confirm "确认升级这 $count 个软件包吗？升级期间服务可能重启。" \
+    || { vpscmd_result skipped "用户取消。"; return 0; }
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  local busy rc=0
+  vpscmd_apt_busy; busy=$?
+  if [ "$busy" -ne 1 ]; then
+    state_mutation_unlock
+    vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有升级，等占用结束再试。"
+    return 0
+  fi
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get upgrade -y </dev/null || rc=$?
+  local remain sim2 sim2_rc=0
+  sim2=$(vpscmd_apt_simulate upgrade) || sim2_rc=$?
+  remain=$(printf '%s\n' "$sim2" | grep -c '^Inst ' || true)
+  state_mutation_unlock
+  if [ "$sim2_rc" -ne 0 ]; then
+    vpscmd_result unknown "升级命令退出码 $rc，但复查模拟失败，无法确认是否还有待升级包，请手动 apt-get -s upgrade 复核。"
+  elif [ "$rc" -eq 0 ] && [ "${remain:-0}" -eq 0 ]; then
+    vpscmd_result ok "升级完成，复查模拟升级已无待升级包。"
+  elif [ "$rc" -eq 0 ]; then
+    vpscmd_result partial "升级命令完成，但复查仍有 $remain 个可升级（可能被保留或需 full-upgrade，本功能不自动处理）。"
+  else
+    vpscmd_result fail "apt-get upgrade 退出码 $rc，看上面输出排查；复查仍有 ${remain:-未知} 个可升级。"
+  fi
+}
+
+vpscmd_pkg_install() {
+  vpscmd_apt_guard || return 0
+  local pkg
+  vpscmd_read "要安装的软件包名（例如 htop）： " pkg || return 0
+  if ! vpscmd_valid_package "$pkg"; then
+    ui_notice "包名不合法（Debian 包名是小写字母、数字和 . + -），没有执行。"
+    return 0
+  fi
+  local installed
+  vpscmd_pkg_installed "$pkg"; installed=$?
+  if [ "$installed" -eq 0 ]; then
+    echo "$pkg 已经安装（dpkg 状态 install ok installed），不用重复装。"
+    return 0
+  elif [ "$installed" -eq 2 ]; then
+    vpscmd_result unknown "dpkg 查询 $pkg 状态失败，无法确认是否已安装，没有执行。先手动 dpkg -s $pkg 复核。"
+    return 0
+  fi
+  echo "先模拟预览安装影响（不真改）…"
+  local preview preview_rc=0
+  preview=$(vpscmd_apt_simulate install -- "$pkg") || preview_rc=$?
+  if printf '%s' "$preview" | grep -qi 'unable to locate\|no installation candidate\|无法定位'; then
+    vpscmd_result fail "找不到软件包 $pkg（名字写错或索引过期；先更新软件包列表再试）。"
+    return 0
+  fi
+  if [ "$preview_rc" -ne 0 ]; then
+    vpscmd_result unknown "模拟安装失败（退出码 $preview_rc），无法确认影响，没有执行。首行错误：$(printf '%s' "$preview" | head -n1)"
+    return 0
+  fi
+  local crit_hit
+  crit_hit=$(printf '%s\n' "$preview" | vpscmd_sim_critical_removals)
+  if [ -n "$crit_hit" ]; then
+    vpscmd_pkg_remove_refuse "$pkg" "$crit_hit"
+    vpscmd_result skipped "安装 $pkg 会连带卸载关键包，拒绝执行，没有做任何修改。"
+    return 0
+  fi
+  local preview_lines
+  preview_lines=$(printf '%s\n' "$preview" | grep -cE '^Inst |^Remv ' || true)
+  printf '%s\n' "$preview" | grep -E '^Inst |^Remv |newly installed|个新安装' | head -n 30
+  if [ "${preview_lines:-0}" -gt 30 ]; then
+    ui_notice "预览共 $preview_lines 行包变更，上面只显示前 30 行。"
+  fi
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  vpscmd_confirm "确认安装 $pkg 吗？依赖包会一并安装。" \
+    || { vpscmd_result skipped "用户取消。"; return 0; }
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  local busy rc=0
+  vpscmd_apt_busy; busy=$?
+  if [ "$busy" -ne 1 ]; then
+    state_mutation_unlock
+    vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有安装。"
+    return 0
+  fi
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -- "$pkg" </dev/null || rc=$?
+  vpscmd_pkg_installed "$pkg"; installed=$?
+  state_mutation_unlock
+  if [ "$installed" -eq 0 ] && [ "$rc" -eq 0 ]; then
+    vpscmd_result ok "$pkg 已安装，dpkg 状态验证为 install ok installed。"
+  elif [ "$installed" -eq 0 ]; then
+    vpscmd_result partial "$pkg 已装上，但 apt-get 退出码 $rc（依赖或配置脚本可能有问题），看上面输出复核。"
+  elif [ "$rc" -ne 0 ]; then
+    vpscmd_result fail "安装失败（apt-get 退出码 $rc），dpkg 里也没有 $pkg，看上面输出排查。"
+  else
+    vpscmd_result unknown "安装命令退出码 0，但 dpkg 查不到 $pkg 的已安装状态，请手动 dpkg -s $pkg 复核。"
+  fi
+}
+
+
+# 关键包判断：dpkg Essential/Priority 官方字段 + 明确名单（远程登录、
+# 系统初始化、包管理、基础命令、网络与权限）。卸载连带带走同样拒绝。
+vpscmd_critical_package() { # $1=包名；0=关键
+  case "$1" in
+    openssh-server|openssh-client|systemd|systemd-sysv|apt|dpkg|bash|    coreutils|libc6|sudo|iproute2|init|login|passwd|util-linux|mount|    ufw|fail2ban|cron|dbus|udev|kmod|procps|grep|sed|awk|mawk|gawk|    debianutils|base-files|base-passwd|adduser|hostname|ncurses-base|    libpam-modules|libpam-runtime|openssh-sftp-server|initramfs-tools|    iptables|nftables|ca-certificates|tzdata|network-manager|ifupdown|    netplan.io|dbus-daemon|systemd-resolved|systemd-timesyncd|    grub-common|grub2-common|grub-efi-amd64|grub-pc|linux-image-*|    linux-headers-*)
+      return 0 ;;
+  esac
+  local meta
+  meta=$(dpkg-query -W -f='${Essential} ${Priority}' -- "$1" 2>/dev/null) || return 1
+  case "$meta" in
+    "yes "*|*" required") return 0 ;;
+  esac
+  return 1
+}
+
+vpscmd_pkg_remove_refuse() { # $1=包名 $2=连带名单(可空)
+  vpscmd_warn_red "$1 是系统关键包，卸载会让机器失去远程登录、包管理或基础功能，甚至无法开机，本功能拒绝卸载。"
+  if [ -n "${2:-}" ]; then
+    echo "模拟预览发现卸载还会连带带走关键包：$2"
+  fi
+  echo "真要处理时走正规路径：先确认替代方案并在云厂商控制台/救援模式下操作；"
+  echo "只是想停用服务，去「01 服务管理」停止服务即可，不用卸包；"
+  echo "确需手动卸载请先快照备份，再用 apt-get remove 并逐项核对连带清单，后果自负。"
+}
+
+vpscmd_pkg_remove() {
+  vpscmd_apt_guard || return 0
+  local pkg
+  vpscmd_read "要卸载的软件包名： " pkg || return 0
+  if ! vpscmd_valid_package "$pkg"; then
+    ui_notice "包名不合法，没有执行。"
+    return 0
+  fi
+  local installed
+  vpscmd_pkg_installed "$pkg"; installed=$?
+  if [ "$installed" -eq 2 ]; then
+    vpscmd_result unknown "dpkg 查询 $pkg 状态失败，无法确认是否已安装，没有执行。"
+    return 0
+  elif [ "$installed" -ne 0 ]; then
+    echo "$pkg 没有安装（dpkg 查不到已安装状态），不用卸载。"
+    return 0
+  fi
+  if vpscmd_critical_package "$pkg"; then
+    vpscmd_pkg_remove_refuse "$pkg" ""
+    vpscmd_result skipped "关键包拒绝卸载，没有执行。"
+    return 0
+  fi
+  echo "先模拟预览卸载影响（不真改）…"
+  local sim sim_rc=0 crit_hit=""
+  sim=$(vpscmd_apt_simulate remove -- "$pkg") || sim_rc=$?
+  if [ "$sim_rc" -ne 0 ]; then
+    vpscmd_result unknown "模拟卸载失败（退出码 $sim_rc），无法确认连带影响，没有执行。首行错误：$(printf '%s' "$sim" | head -n1)"
+    return 0
+  fi
+  printf '%s\n' "$sim" | grep -E '^Remv |to remove|个要卸载' | head -n 30
+  crit_hit=$(printf '%s\n' "$sim" | vpscmd_sim_critical_removals)
+  if [ -n "$crit_hit" ]; then
+    vpscmd_pkg_remove_refuse "$pkg" "$crit_hit"
+    vpscmd_result skipped "连带卸载关键包，拒绝执行，没有做任何修改。"
+    return 0
+  fi
+  ui_notice "默认 remove：只删程序，保留配置文件；不 purge、不 autoremove 连带删依赖。"
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  vpscmd_confirm "确认卸载 $pkg 吗？" || { vpscmd_result skipped "用户取消。"; return 0; }
+  vpscmd_confirm "再次确认：卸载可能让依赖它的服务停掉，真的卸载 $pkg 吗？" \
+    || { vpscmd_result skipped "用户取消。"; return 0; }
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  local busy rc=0
+  vpscmd_apt_busy; busy=$?
+  if [ "$busy" -ne 1 ]; then
+    state_mutation_unlock
+    vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有卸载。"
+    return 0
+  fi
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get remove -y -- "$pkg" </dev/null || rc=$?
+  vpscmd_pkg_installed "$pkg"; installed=$?
+  state_mutation_unlock
+  if [ "$installed" -eq 1 ] && [ "$rc" -eq 0 ]; then
+    vpscmd_result ok "$pkg 已卸载，dpkg 复查已无已安装状态（配置文件保留）。"
+  elif [ "$installed" -eq 1 ]; then
+    vpscmd_result partial "$pkg 已卸载，但 apt-get 退出码 $rc（卸载脚本可能有问题），看上面输出复核。"
+  elif [ "$installed" -eq 2 ]; then
+    vpscmd_result unknown "卸载命令退出码 $rc，但 dpkg 复查失败，无法确认结果，手动 dpkg -s $pkg 复核。"
+  else
+    vpscmd_result fail "卸载后 dpkg 仍显示 $pkg 已安装（apt-get 退出码 $rc），看上面输出排查。"
+  fi
+}
+
+# ---------- 06 日志排查 ----------
+# journalctl 输出分类：区分无记录/权限不足/服务不存在/无法获取。
+# 参数透传给 journalctl（数组），默认限制行数由调用方给 -n。
+vpscmd_journal() { # <说明> <journalctl 参数...>
+  local desc="$1"; shift
+  if ! vpscmd_have journalctl; then
+    ui_notice "缺少 journalctl（系统可能不是 systemd/journald 环境），日志无法获取，不能当成没有错误。"
+    return 0
+  fi
+  local out rc
+  out=$(journalctl "$@" --no-pager 2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    case "$out" in
+      *[Pp]ermission*|*"not in"*group*|*权限*)
+        ui_notice "日志权限不足，无法读取（$desc）。这不代表没有错误记录。" ;;
+      *)
+        ui_notice "日志无法获取（$desc，journalctl 退出码 $rc）：$(printf '%s' "$out" | head -n1)" ;;
+    esac
+    return 0
+  fi
+  case "$out" in
+    ""|*"-- No entries --"*)
+      echo "$desc：没有相关日志记录（journalctl 已查询，无条目；日志轮转后旧记录可能已不在）。" ;;
+    *)
+      printf '%s\n' "$out" ;;
+  esac
+}
+
+vpscmd_log_service() { # <recent|error|follow|failed>
+  local mode="$1"
+  vpscmd_pick_service || return 0
+  local state
+  state=$(vpscmd_service_state "$VPSCMD_SERVICE")
+  if [ "$state" = "not-found" ]; then
+    ui_notice "服务 $VPSCMD_SERVICE 不存在，没有它的日志。"
+    return 0
+  fi
+  case "$mode" in
+    recent)
+      ui_section "$VPSCMD_SERVICE 最近日志（50 行）"
+      vpscmd_journal "$VPSCMD_SERVICE 日志" -u "$VPSCMD_SERVICE" -n 50 ;;
+    error)
+      ui_section "$VPSCMD_SERVICE 错误日志（最近 50 条）"
+      vpscmd_journal "$VPSCMD_SERVICE 错误日志" -u "$VPSCMD_SERVICE" -p err -n 50 ;;
+    follow)
+      if ! vpscmd_have journalctl; then
+        ui_notice "缺少 journalctl，无法实时看日志。"
+        return 0
+      fi
+      ui_notice "正在实时显示 $VPSCMD_SERVICE 日志，按 Ctrl+C 返回菜单。"
+      journalctl -u "$VPSCMD_SERVICE" -n 20 -f --no-pager || true
+      echo "已停止实时日志。" ;;
+    failed)
+      ui_section "$VPSCMD_SERVICE 启动失败原因"
+      echo "当前状态：$state"
+      systemctl status "$VPSCMD_SERVICE" --no-pager 2>/dev/null | head -n 15
+      vpscmd_journal "$VPSCMD_SERVICE 错误日志" -u "$VPSCMD_SERVICE" -p err -n 30 ;;
+  esac
+}
+
+vpscmd_log_system_error() {
+  ui_section "系统错误日志（最近 50 条）"
+  vpscmd_journal "系统错误日志" -p err -n 50
+}
+
+vpscmd_log_kernel() {
+  ui_section "内核异常信息（最近 50 条，warning 及以上）"
+  vpscmd_journal "内核日志" -k -p warning -n 50
+}
+
+vpscmd_log_oom() {
+  ui_section "OOM 内存不足记录"
+  if vpscmd_have journalctl; then
+    local raw rc=0 out
+    raw=$(journalctl -k --no-pager 2>&1) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      ui_notice "journalctl 查询失败（退出码 $rc），OOM 记录无法获取，不能当成没有发生过。"
+      return 0
+    fi
+    out=$(printf '%s\n' "$raw" | grep -iE 'out of memory|oom-kill|killed process' | tail -n 20)
+    if [ -n "$out" ]; then
+      printf '%s\n' "$out"
+      ui_notice "上面是内核 OOM 记录：内存不够时系统杀掉了进程。看「服务器状态」的内存和 Swap。"
+      return 0
+    fi
+    echo "journalctl 内核日志里没有查到 OOM 记录（已查询；日志轮转后旧记录可能不在，不能保证从没发生）。"
+    return 0
+  fi
+  if vpscmd_have dmesg; then
+    local raw rc=0 out
+    raw=$(dmesg 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      ui_notice "dmesg 查询失败（退出码 $rc，可能无权限），OOM 记录无法获取。"
+      return 0
+    fi
+    out=$(printf '%s\n' "$raw" | grep -iE 'out of memory|oom-kill|killed process' | tail -n 20)
+    if [ -n "$out" ]; then printf '%s\n' "$out";
+    else echo "dmesg 里没有查到 OOM 记录（缓冲区有限，旧记录可能已被冲掉）。"; fi
+    return 0
+  fi
+  ui_notice "缺少 journalctl/dmesg，OOM 记录无法获取，不能当成没有发生过。"
+}
+
+# ---------- 07 SSH、安全与时间 ----------
+vpscmd_ssh_status() {
+  ui_section "SSH 服务状态"
+  if ! vpscmd_systemd_ok; then
+    ui_notice "systemd 不可用，无法查询 SSH 服务状态；端口证据见下一项。"
+  else
+    local unit found=0
+    for unit in ssh.service sshd.service ssh.socket sshd.socket; do
+      local st
+      st=$(vpscmd_service_state "$unit")
+      if [ "$st" != "not-found" ]; then
+        echo "$unit：$st"
+        found=1
+      fi
+    done
+    [ "$found" -eq 1 ] || ui_notice "systemd 里找不到 ssh/sshd 服务（可能未安装 OpenSSH，或服务名不同）。"
+  fi
+  vpscmd_ssh_evidence
+  echo "SSH 监听端口：$VPSCMD_SSH_PORTS（置信度 $VPSCMD_SSH_CONFIDENCE）"
+  echo "证据：${VPSCMD_SSH_EVIDENCE:-无}"
+}
+
+vpscmd_ssh_ports() {
+  ui_section "SSH 实际监听端口"
+  vpscmd_ssh_evidence
+  if [ "$VPSCMD_SSH_PORTS" = "unknown" ]; then
+    ui_notice "SSH 端口无法确认（证据：${VPSCMD_SSH_EVIDENCE:-无}）。不猜端口；手动核对：sshd -T | grep -i ^port 和 ss -nltp。"
+    return 0
+  fi
+  echo "SSH 端口：$VPSCMD_SSH_PORTS"
+  case "$VPSCMD_SSH_CONFIDENCE" in
+    confirmed) echo "置信度：已确认（多类证据一致）。证据：$VPSCMD_SSH_EVIDENCE" ;;
+    partial) ui_notice "置信度：部分确认（只有一类证据）。证据：$VPSCMD_SSH_EVIDENCE 动防火墙前请再核对。" ;;
+  esac
+}
+
+vpscmd_ssh_sessions() {
+  ui_section "当前登录会话"
+  if vpscmd_have who; then
+    local out
+    out=$(who 2>/dev/null)
+    if [ -n "$out" ]; then printf '%s\n' "$out";
+    else echo "who 没有查到登录会话记录（可能 utmp 未启用，不能当成没人登录）。"; fi
+  else
+    ui_notice "缺少 who，无法查看登录会话。"
+  fi
+  if [ -n "${SSH_CONNECTION:-}" ]; then
+    echo "当前 SSH 连接：$SSH_CONNECTION（客户端IP 客户端端口 服务端IP 服务端端口）"
+  fi
+}
+
+# 登录记录：journald 优先，其次 auth.log，再次 last/lastb。说明来源范围。
+vpscmd_ssh_login_history() { # <success|fail>
+  local kind="$1" pattern title
+  if [ "$kind" = "success" ]; then
+    pattern="Accepted"; title="SSH 历史成功登录记录（最近 20 条）"
+  else
+    pattern="Failed|Invalid user|authentication failure"
+    title="SSH 登录失败记录（最近 20 条）"
+  fi
+  ui_section "$title"
+  local out=""
+  if vpscmd_have journalctl; then
+    out=$(journalctl -u ssh.service -u sshd.service --no-pager 2>/dev/null \
+      | grep -E "$pattern" | tail -n 20)
+    if [ -n "$out" ]; then
+      echo "数据来源：journald（ssh/sshd 服务日志，范围为日志保留期内）。"
+      printf '%s\n' "$out"
+      [ "$kind" = "fail" ] && ui_notice "登录失败不全是爆破：自己输错、密钥不对、扫描都会留下记录，结合来源 IP 和频率判断。"
+      return 0
+    fi
+  fi
+  local authlog
+  authlog=$(vpscmd_sys_path /var/log/auth.log)
+  if [ -f "$authlog" ]; then
+    if [ ! -r "$authlog" ]; then
+      ui_notice "auth.log 存在但无权读取，登录记录无法获取，不能当成没有记录。"
+      return 0
+    fi
+    out=$(grep -E "$pattern" "$authlog" 2>/dev/null | tail -n 20)
+    echo "数据来源：/var/log/auth.log（当前文件，轮转前的旧记录不在内）。"
+    if [ -n "$out" ]; then printf '%s\n' "$out";
+    else echo "没有查到相关记录（已查 auth.log）。"; fi
+    [ "$kind" = "fail" ] && ui_notice "登录失败不全是爆破，结合来源 IP 和频率判断。"
+    return 0
+  fi
+  if [ "$kind" = "success" ] && vpscmd_have last; then
+    echo "数据来源：last（wtmp 记录）。"
+    last -n 20 2>/dev/null || ui_notice "last 查询失败，记录无法获取。"
+    return 0
+  fi
+  if [ "$kind" = "fail" ] && vpscmd_have lastb; then
+    echo "数据来源：lastb（btmp 记录）。"
+    lastb -n 20 2>/dev/null || ui_notice "lastb 查询失败，记录无法获取（可能无权限或 btmp 不存在）。"
+    return 0
+  fi
+  ui_notice "没有可用数据源（journald 无记录、auth.log 不存在、last/lastb 缺失），登录记录无法获取，不能当成没有登录过。"
+}
+
+vpscmd_time_show() {
+  ui_section "当前系统时间和时区"
+  echo "本地时间：$(date '+%Y-%m-%d %H:%M:%S %Z (%z)' 2>/dev/null || echo 无法确认)"
+  echo "UTC 时间：$(TZ=UTC date '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null || echo 无法确认)"
+  if vpscmd_have timedatectl; then
+    local tz
+    tz=$(timedatectl show -p Timezone --value 2>/dev/null)
+    if [ -n "$tz" ]; then echo "时区：$tz"; else ui_notice "时区无法确认（timedatectl 无输出）。"; fi
+  else
+    local link
+    link=$(readlink "$(vpscmd_sys_path /etc/localtime)" 2>/dev/null)
+    if [ -n "$link" ]; then echo "时区（/etc/localtime 链接）：$link";
+    else ui_notice "缺少 timedatectl 且读不到 /etc/localtime，时区无法确认。"; fi
+  fi
+}
+
+vpscmd_time_set_timezone() {
+  if ! vpscmd_have timedatectl; then
+    ui_notice "缺少 timedatectl，无法修改时区。本功能不会自动安装。"
+    return 0
+  fi
+  echo "选择时区："
+  ui_menu_item 1 '上海 Asia/Shanghai' ''
+  ui_menu_item 2 '东京 Asia/Tokyo' ''
+  ui_menu_item 3 '洛杉矶 America/Los_Angeles' ''
+  ui_menu_item 4 '纽约 America/New_York' ''
+  ui_menu_item 5 '伦敦 Europe/London' ''
+  ui_menu_item 6 '自定义 IANA 时区' ''
+  ui_menu_item 0 '取消' ''
+  local input n tz=""
+  vpscmd_read "请选择 [0-6]： " input || return 0
+  n=$(vpscmd_number "$input") || n=-1
+  case "$n" in
+    1) tz="Asia/Shanghai" ;;
+    2) tz="Asia/Tokyo" ;;
+    3) tz="America/Los_Angeles" ;;
+    4) tz="America/New_York" ;;
+    5) tz="Europe/London" ;;
+    6) vpscmd_read "IANA 时区（例如 Europe/Paris）： " tz || return 0 ;;
+    0) vpscmd_result skipped "用户取消。"; return 0 ;;
+    *) ui_notice "输入不合法，没有执行。"; return 0 ;;
+  esac
+  if ! vpscmd_valid_timezone "$tz"; then
+    vpscmd_result skipped "时区 $tz 不存在或 tzdata 数据缺失（/usr/share/zoneinfo 里没有），没有修改，也不会自动安装 tzdata。"
+    return 0
+  fi
+  local current
+  current=$(timedatectl show -p Timezone --value 2>/dev/null)
+  echo "当前时区：${current:-无法确认}；目标时区：$tz"
+  ui_notice "改时区只改显示的本地时间，不改变 UTC 时间戳和文件时间。"
+  if [ "$current" = "$tz" ]; then
+    echo "已经是 $tz，不用修改。"
+    return 0
+  fi
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  vpscmd_confirm "确认把时区改为 $tz 吗？" || { vpscmd_result skipped "用户取消。"; return 0; }
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  local rc=0
+  timedatectl set-timezone "$tz" 2>/dev/null || rc=$?
+  local after
+  after=$(timedatectl show -p Timezone --value 2>/dev/null)
+  state_mutation_unlock
+  if [ "$after" = "$tz" ]; then
+    vpscmd_result ok "时区已改为 $tz，重新读取验证通过。现在本地时间：$(date '+%Y-%m-%d %H:%M:%S %Z')"
+  elif [ -z "$after" ]; then
+    vpscmd_result unknown "已执行修改（退出码 $rc），但重新读取不到时区，请手动 timedatectl 复核。"
+  else
+    vpscmd_result fail "修改后时区仍为 $after（退出码 $rc），没有改成 $tz。"
+  fi
+}
+
+vpscmd_time_sync() {
+  ui_section "系统时间同步状态"
+  if ! vpscmd_have timedatectl; then
+    ui_notice "缺少 timedatectl，同步状态无法获取（不能当成未同步）。"
+    return 0
+  fi
+  local synced ntp
+  synced=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)
+  ntp=$(timedatectl show -p NTP --value 2>/dev/null)
+  case "$synced" in
+    yes) echo "时间已同步（NTPSynchronized=yes，NTP 服务：${ntp:-无法确认}）。" ;;
+    no) ui_notice "时间未同步（NTPSynchronized=no，NTP 服务：${ntp:-无法确认}）。证书和日志时间可能不准。" ;;
+    *) ui_notice "同步状态无法获取（timedatectl 无有效输出），不能当成未同步。" ;;
+  esac
+  timedatectl 2>/dev/null | head -n 8
+}
+
+vpscmd_reboot_required() {
+  ui_section "系统是否提示需要重启"
+  local f
+  f=$(vpscmd_sys_path /var/run/reboot-required)
+  if [ -f "$f" ]; then
+    ui_notice "系统提示需要重启（/var/run/reboot-required 存在，通常是内核或关键库升级后）。"
+    local pkgs
+    pkgs=$(vpscmd_sys_path /var/run/reboot-required.pkgs)
+    [ -f "$pkgs" ] && { echo "相关软件包："; sed 's/^/  /' "$pkgs"; }
+    echo "选好时间用本分类「重启 VPS」，重启前先确认业务和 SSH 能重连。"
+  else
+    echo "系统没有给出重启提示（/var/run/reboot-required 不存在）。"
+    ui_notice "没有提示不保证绝对不需要重启（该文件主要由 apt 系升级维护）。"
+  fi
+}
+
+vpscmd_reboot() {
+  ui_notice "重启 VPS 会断开当前 SSH 连接，所有服务会停机再启动，业务会中断。"
+  vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
+  vpscmd_confirm "确认重启这台 VPS 吗？" || { vpscmd_result skipped "用户取消。"; return 0; }
+  local ans
+  vpscmd_read "二次确认：输入 REBOOT 才真的重启，回车取消： " ans || return 0
+  if [ "$ans" != "REBOOT" ]; then
+    vpscmd_result skipped "二次确认未通过，没有重启。"
+    return 0
+  fi
+  if ! state_mutation_lock; then
+    vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
+    return 0
+  fi
+  echo "正在重启，SSH 即将断开。等 1-2 分钟后重新连接验证。"
+  local rc=0
+  if vpscmd_have systemctl; then
+    systemctl reboot || rc=$?
+  else
+    reboot || rc=$?
+  fi
+  state_mutation_unlock
+  if [ "$rc" -ne 0 ]; then
+    vpscmd_result fail "重启命令退出码 $rc，机器可能没有重启，请手动复核。"
+  else
+    vpscmd_result unknown "重启命令已发出，无法在本会话验证结果；重新 SSH 登录后确认运行时间已重置。"
+  fi
+}
+
+# ---------- 菜单 ----------
+# 分类页通用渲染：$1=标题，剩余参数为条目（每项一句），0 返回。
+# 输入循环：非法输入重问不重绘；EOF/Ctrl+C 返回上一级。
+# 选中编号写入全局 VPSCMD_CHOICE（0=返回）。
+VPSCMD_CHOICE=0
+vpscmd_choose() { # <标题> <一行简介> <条目...>
+  local title="$1" desc="$2"; shift 2
+  local -a items=("$@")
+  ui_clear
+  ui_title_compact "$title"
+  [ -n "$desc" ] && ui_paint '2' "$desc" 2
+  echo ""
+  local i
+  for i in "${!items[@]}"; do
+    ui_menu_item "$((i + 1))" "${items[i]}" ''
+  done
+  echo ""
+  ui_menu_item 0 '返回' ''
+  echo ""
+  local input n
+  while true; do
+    ui_prompt "请选择 [0-${#items[@]}]："
+    if ! IFS= read -r input; then
+      VPSCMD_CHOICE=0
+      return 0
+    fi
+    n=$(vpscmd_number "$input") || n=-1
+    if [ "$n" -ge 0 ] && [ "$n" -le "${#items[@]}" ]; then
+      VPSCMD_CHOICE="$n"
+      return 0
+    fi
+    ui_notice "请输入 0-${#items[@]} 的数字，0 返回。"
+  done
+}
+
+# 执行一项后只暂停一次（交互终端），然后回分类页。
+vpscmd_run_item() { # <函数名> [参数...]
+  "$@"
+  ui_pause
+}
+
+vpscmd_service_menu() {
+  while true; do
+    vpscmd_choose '01 服务管理' '查看直接执行；启停重启先确认，关键服务额外警告' \
+      '查看正在运行的服务' '查看指定服务状态' '重启指定服务' \
+      '启动指定服务' '停止指定服务' '查看启动失败的服务'
+    case "$VPSCMD_CHOICE" in
+      0) return 0 ;;
+      1) vpscmd_run_item vpscmd_svc_list_running ;;
+      2) vpscmd_run_item vpscmd_svc_status ;;
+      3) vpscmd_run_item vpscmd_svc_action restart ;;
+      4) vpscmd_run_item vpscmd_svc_action start ;;
+      5) vpscmd_run_item vpscmd_svc_action stop ;;
+      6) vpscmd_run_item vpscmd_svc_failed ;;
+    esac
+  done
+}
+
+vpscmd_firewall_menu() {
+  while true; do
+    vpscmd_choose '02 端口与防火墙' '查看直接执行；改规则先确认，删 SSH 放行有防失联保护' \
+      '查看当前监听端口' '检查指定端口占用及对应程序、PID' \
+      '查看 UFW 防火墙状态' '查看现有防火墙规则' \
+      '开放 TCP 端口' '开放 UDP 端口' '同时开放 TCP 和 UDP' \
+      '删除 TCP 端口规则' '删除 UDP 端口规则' '同时删除 TCP 和 UDP 规则' \
+      '启用 UFW' '关闭 UFW'
+    case "$VPSCMD_CHOICE" in
+      0) return 0 ;;
+      1) vpscmd_run_item vpscmd_fw_listening ;;
+      2) vpscmd_run_item vpscmd_fw_port_check ;;
+      3) vpscmd_run_item vpscmd_fw_ufw_status ;;
+      4) vpscmd_run_item vpscmd_fw_ufw_rules ;;
+      5) vpscmd_run_item vpscmd_fw_rule_change allow tcp ;;
+      6) vpscmd_run_item vpscmd_fw_rule_change allow udp ;;
+      7) vpscmd_run_item vpscmd_fw_rule_change allow both ;;
+      8) vpscmd_run_item vpscmd_fw_rule_change delete tcp ;;
+      9) vpscmd_run_item vpscmd_fw_rule_change delete udp ;;
+      10) vpscmd_run_item vpscmd_fw_rule_change delete both ;;
+      11) vpscmd_run_item vpscmd_fw_ufw_enable ;;
+      12) vpscmd_run_item vpscmd_fw_ufw_disable ;;
+    esac
+  done
+}
+
+vpscmd_system_menu() {
+  while true; do
+    vpscmd_choose '03 服务器状态' '只看不改，数据来自系统原生接口' \
+      '查看服务器基本信息' '查看 CPU 和系统负载' '查看内存使用情况' \
+      '查看 Swap 使用情况' '查看磁盘空间使用情况' \
+      '查看 CPU 占用较高的进程' '查看内存占用较高的进程' '查看实时网络流量'
+    case "$VPSCMD_CHOICE" in
+      0) return 0 ;;
+      1) vpscmd_run_item vpscmd_sys_basic ;;
+      2) vpscmd_run_item vpscmd_sys_cpu_load ;;
+      3) vpscmd_run_item vpscmd_sys_memory ;;
+      4) vpscmd_run_item vpscmd_sys_swap ;;
+      5) vpscmd_run_item vpscmd_sys_disk ;;
+      6) vpscmd_run_item vpscmd_sys_top_cpu ;;
+      7) vpscmd_run_item vpscmd_sys_top_mem ;;
+      8) vpscmd_run_item vpscmd_sys_traffic ;;
+    esac
+  done
+}
+
+vpscmd_network_menu() {
+  while true; do
+    vpscmd_choose '04 网络检测' '只检测不改配置，全部带超时' \
+      'Ping 指定 IP 或域名' '查询域名 DNS 解析' '测试网站是否可以访问' \
+      '测试指定 IP 的 TCP 端口' '检查 IPv4 和 IPv6 网络连接' '查看 VPS 公网 IP'
+    case "$VPSCMD_CHOICE" in
+      0) return 0 ;;
+      1) vpscmd_run_item vpscmd_net_ping ;;
+      2) vpscmd_run_item vpscmd_net_dns ;;
+      3) vpscmd_run_item vpscmd_net_website ;;
+      4) vpscmd_run_item vpscmd_net_tcp ;;
+      5) vpscmd_run_item vpscmd_net_ip_stack ;;
+      6) vpscmd_run_item vpscmd_net_public_ip ;;
+    esac
+  done
+}
+
+vpscmd_package_menu() {
+  while true; do
+    vpscmd_choose '05 软件管理' '升级装卸先模拟预览，关键包拒绝卸载' \
+      '更新软件包列表' '查看可更新的软件' '更新已安装的软件' \
+      '安装软件' '卸载软件'
+    case "$VPSCMD_CHOICE" in
+      0) return 0 ;;
+      1) vpscmd_run_item vpscmd_pkg_update_list ;;
+      2) vpscmd_run_item vpscmd_pkg_list_upgradable ;;
+      3) vpscmd_run_item vpscmd_pkg_upgrade ;;
+      4) vpscmd_run_item vpscmd_pkg_install ;;
+      5) vpscmd_run_item vpscmd_pkg_remove ;;
+    esac
+  done
+}
+
+vpscmd_log_menu() {
+  while true; do
+    vpscmd_choose '06 日志排查' '只看日志，区分无记录与无法获取' \
+      '查看指定服务最近日志' '查看指定服务错误日志' '实时查看指定服务日志' \
+      '查看指定服务启动失败原因' '查看系统错误日志' '查看内核异常信息' \
+      '查看 OOM 内存不足记录'
+    case "$VPSCMD_CHOICE" in
+      0) return 0 ;;
+      1) vpscmd_run_item vpscmd_log_service recent ;;
+      2) vpscmd_run_item vpscmd_log_service error ;;
+      3) vpscmd_run_item vpscmd_log_service follow ;;
+      4) vpscmd_run_item vpscmd_log_service failed ;;
+      5) vpscmd_run_item vpscmd_log_system_error ;;
+      6) vpscmd_run_item vpscmd_log_kernel ;;
+      7) vpscmd_run_item vpscmd_log_oom ;;
+    esac
+  done
+}
+
+vpscmd_ssh_time_menu() {
+  while true; do
+    vpscmd_choose '07 SSH、安全与时间' '查看直接执行；改时区与重启先确认' \
+      '查看 SSH 服务状态' '查看 SSH 实际监听端口' '查看当前登录会话' \
+      '查看 SSH 历史成功登录记录' '查看 SSH 登录失败记录' \
+      '查看当前系统时间和时区' '修改系统时区' '查看系统时间同步状态' \
+      '查看系统是否提示需要重启' '重启 VPS'
+    case "$VPSCMD_CHOICE" in
+      0) return 0 ;;
+      1) vpscmd_run_item vpscmd_ssh_status ;;
+      2) vpscmd_run_item vpscmd_ssh_ports ;;
+      3) vpscmd_run_item vpscmd_ssh_sessions ;;
+      4) vpscmd_run_item vpscmd_ssh_login_history success ;;
+      5) vpscmd_run_item vpscmd_ssh_login_history fail ;;
+      6) vpscmd_run_item vpscmd_time_show ;;
+      7) vpscmd_run_item vpscmd_time_set_timezone ;;
+      8) vpscmd_run_item vpscmd_time_sync ;;
+      9) vpscmd_run_item vpscmd_reboot_required ;;
+      10) vpscmd_run_item vpscmd_reboot ;;
+    esac
+  done
+}
+
+# 第三项主菜单：七大分类。Ctrl+C 只回上一级/首页，不误触发危险操作：
+# trap 标记后 read 返回失败，choose 按返回处理；子命令收到默认信号。
+vpscmd_menu() {
+  trap ':' INT
+  while true; do
+    vpscmd_choose '精选VPS常用命令合集' '中文菜单调用系统原生命令，不下载脚本、不自动装软件' \
+      '01 服务管理' '02 端口与防火墙' '03 服务器状态' '04 网络检测' \
+      '05 软件管理' '06 日志排查' '07 SSH、安全与时间'
+    case "$VPSCMD_CHOICE" in
+      0) break ;;
+      1) vpscmd_service_menu ;;
+      2) vpscmd_firewall_menu ;;
+      3) vpscmd_system_menu ;;
+      4) vpscmd_network_menu ;;
+      5) vpscmd_package_menu ;;
+      6) vpscmd_log_menu ;;
+      7) vpscmd_ssh_time_menu ;;
+    esac
+  done
+  trap - INT
+  return 0
+}
