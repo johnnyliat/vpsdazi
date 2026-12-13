@@ -122,7 +122,7 @@ vpscmd_critical_service() { # 输出后果说明，非关键返回 1
 
 # 红色警告（复用 ui_error 的红色，但不是报错）
 vpscmd_warn_red() {
-  if ui_color_ok; then printf '\033[1;31m警告：%s\033[0m\n' "$1";
+  if ui_color_ok; then printf '\033[1;38;2;255;60;80m警告：%s\033[0m\n' "$1";
   else printf '警告：%s\n' "$1"; fi
 }
 

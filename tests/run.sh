@@ -232,7 +232,7 @@ out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示
 out=$(printf 'h\n\n0\n' | "${BIN[@]}"); assert_contains "菜单h详细说明入口" "$out" "详细说明（vpsdazi"
 out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化、2 精选常用VPS脚本合集、3 精选VPS常用命令合集、U 卸载、h 详细说明、0 退出"
 out=$(printf '0\n' | "${BIN[@]}"); assert_contains "菜单退出" "$out" "再见"
-out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS 搭子"
+out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS  搭子"
 unset VPSDAZI_FIXTURE_DIR
 
 # 9b 首页 v2：只 1 一条龙 / 2 工具箱 / 0 退出，一行系统，无状态/提醒/推荐
@@ -243,7 +243,7 @@ out=$(printf '0\n' | COLUMNS=80 NO_COLOR=1 "${BIN[@]}")
 for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "[0] 退出" "[U] 卸载" "Debian GNU/Linux 13"; do
   assert_contains "首页含 $name" "$out" "$name"
 done
-for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     BBR     : 未开  CPU: 2 核" "Memory  : 2.0 GB   Disk    : 40 GB（已用 20%）" "SSH     : 端口 22" "GitHub  : https://github.com/johnnyliat/vpsdazi" "TG      : https://t.me/JohnnyMsgBot" "陪您从新机开箱到日常使用"; do
+for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     BBR: 未开" "Memory  : 2.0 GB   Disk: 40 GB（已用 20%）" "SSH     : 端口 22" "GitHub  : https://github.com/johnnyliat/vpsdazi" "TG      : https://t.me/JohnnyMsgBot" "陪您从新机开箱到日常使用"; do
   assert_contains "首页信息区 $info" "$out" "$info"
 done
 assert_not_contains "首页无急救行" "$out" "急救"
@@ -257,7 +257,7 @@ done
 case "$out" in *$'\033'*) bad "首页无颜色转义（NO_COLOR）" ;; *) ok "首页无颜色转义（NO_COLOR）" ;; esac
 # 顺序：名称版本 → 一行系统 → [1] → [2] → [3] → [0]
 order=$(printf '%s\n' "$out" | awk '
-  /VPS 搭子 · 陪您/ && !a {a=NR}
+  /VPS  搭子/ && !a {a=NR}
   /Debian GNU\/Linux 13/ && !b {b=NR}
   /^  \[1\] VPS新开机一条龙优化/ && !c {c=NR}
   /^  \[2\] 精选常用VPS脚本合集/ && !d {d=NR}
@@ -360,7 +360,7 @@ if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "REA
 # UI Logo 宽度降级与无色（3.0.6 斜体线条字）
 for w in 80 60 40; do
   out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
-  assert_contains "Logo ${w}列含品牌" "$out" "VPS 搭子"
+  assert_contains "Logo ${w}列含品牌" "$out" "VPS  搭子"
 done
 out=$(COLUMNS=30 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
 assert_contains "Logo 窄屏纯文本" "$out" "VPSDAZI"
@@ -370,7 +370,7 @@ for w in 80 60 52 51 40; do
   if [ "$over" = "0" ]; then ok "Logo ${w}列不溢出"; else bad "Logo ${w}列不溢出（$over 行超宽）"; fi
 done
 out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
-assert_contains "Logo 副标题一行含版本" "$out" "VPS 搭子 · 陪您从新机开箱到日常使用，让 VPS 使用更省心 · v$bin_ver"
+assert_contains "Logo 副标题一行含版本" "$out" "VPS  搭子  ·  陪您从新机开箱到日常使用让VPS使用更省心  ·  v$bin_ver"
 assert_not_contains "Logo 版本不单独一行" "$out" "$(printf '\n  v%s\n' "$bin_ver")"
 assert_not_contains "Logo 无公共预览" "$out" "公共预览"
 

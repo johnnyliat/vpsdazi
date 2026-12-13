@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# 一条龙执行引擎（七模块极简）：先一屏方案表（逐模块 [n/7] 当前/建议/用途），
-# 再逐子项顺序执行（提示同样标所属模块），结束 [7/7] 验收结果单停住等回车。
+# 一条龙执行引擎（七模块极简）：先一屏方案表（逐模块 [n/9] 当前/建议/用途），
+# 再逐子项顺序执行（提示同样标所属模块），结束 [7/9] 验收结果单停住等回车。
 # 七模块：1 更新软件源与组件 2 配置防火墙保安全 3 校正上海时间同步
 # 4 限制日志防撑爆盘 5 内存网络性能优化 6 登录端口安全设置 7 防爆破守护登录口；
 # 另有可选自动安全更新与公钥关闭密码（默认跳过）。
@@ -3347,10 +3347,10 @@ ignoreip = ${f2b_ignoreip:-127.0.0.1/8 ::1}
 }
 
 # ---------- 一条龙编排（七模块极简） ----------
-# 先一屏方案表：七模块逐项 [n/7] 当前 / 建议 / 用途。
-# 再逐子项顺序执行，提示标所属模块 [n/7]（BBR 直接开不询问，
+# 先一屏方案表：七模块逐项 [n/9] 当前 / 建议 / 用途。
+# 再逐子项顺序执行，提示标所属模块 [n/9]（BBR 直接开不询问，
 # tcpfit 选了才运行原代码，SSH 回车不改、y 随机高位可自选）。
-# 结束 [7/7] 验收结果单停住等回车。跳过是用户选择，不算未验收、不算需要处理。
+# 结束 [7/9] 验收结果单停住等回车。跳过是用户选择，不算未验收、不算需要处理。
 
 _EXEC_ANY_FAIL=0
 _EXEC_LAST_FAIL_CLASS=""
@@ -3511,7 +3511,9 @@ _exec_print_plan() {
   _exec_print_line "4. 限制日志防撑爆盘\n   当前 $(_exec_zh "$_jcur")，$_jnote\n   防止日志吃满小硬盘" 2; echo ''
   _exec_print_line "5. 内存网络性能优化\n   Swap $(_d D_SWAP_MB unknown) MB / BBR $(_exec_accel_zh "$(_d D_BBR unknown)")\n   $performance" 2; echo ''
   _exec_print_line "6. 登录端口安全设置\n   SSH $ssh\n   选改随机高位，验证防失联" 2; echo ''
-  _exec_print_line "7. 防爆破守护登录口\n   Fail2ban $f2b；限制反复试密码\n   之后还有 2 项可选：自动安全更新、密钥登录关闭密码（默认不做）" 2
+  _exec_print_line "7. 防爆破守护登录口\n   Fail2ban $f2b；限制反复试密码" 2; echo ''
+  _exec_print_line "8. 自动安全更新\n   系统自己装安全补丁，默认不开启，你选 y 才开" 2; echo ''
+  _exec_print_line "9. 密钥登录关闭密码\n   用钥匙文件登录代替密码，默认不设置，你选 y 才设" 2
   # 风险线索不能被一屏方案吞掉：满盘/保护模式/已有业务单独一行提醒
   local _pct
   _pct=$(_d D_DISK_USED_PCT unknown)
@@ -3526,13 +3528,13 @@ _exec_print_plan() {
 }
 # 兼容旧函数名（方案表已改七模块呈现）
 
-# 逐子项提示：标所属模块 [n/7]，当前/建议/用途，读一行选择到 _EXEC_ANSWER
+# 逐子项提示：标所属模块 [n/9]，当前/建议/用途，读一行选择到 _EXEC_ANSWER
 _EXEC_ANSWER=""
 _exec_print_step_header() {
   local module
   module=$(_exec_module_of_step "$1")
   echo ''
-  if declare -F ui_section >/dev/null; then ui_section "[$module/7] $(_exec_module_title "$module")"; else echo "[$module/7] $(_exec_module_title "$module")"; fi
+  if declare -F ui_section >/dev/null; then ui_section "[$module/9] $(_exec_module_title "$module")"; else echo "[$module/9] $(_exec_module_title "$module")"; fi
   _exec_print_line "现状：$(_exec_step_current "$1")" 2
   _exec_print_line "说明：$(_exec_module_purpose "$module")" 2
 }
@@ -3949,7 +3951,7 @@ _exec_oneclick_finish() {
       cannot_judge) cannot_judge=$((cannot_judge + 1)) ;;
     esac
   done
-  echo "统计（共 $((n_ok+n_skip+n_block+n_fail+n_unknown)) 项：7 步 + 2 项可选）："
+  echo "统计（共 $((n_ok+n_skip+n_block+n_fail+n_unknown)) 项）："
   echo "  完成/已符合 ${n_ok} 项，跳过 ${n_skip} 项（不算未验收）"
   echo "  拦截 ${n_block} 项，失败 ${n_fail} 项，未确认 ${n_unknown} 项"
   if [ "$cannot_judge" -gt 0 ]; then
@@ -4030,7 +4032,7 @@ _run_oneclick_locked() {
     return 1
   fi
   if ! exec_test_mode; then
-    echo "接下来一步一步走完 7 步，之后还有 2 项可选（默认不做）："
+    echo "接下来一步一步走完 9 步（8、9 默认不做，你选 y 才做）："
     echo "每步先看现状，已合适的保持现状，"
     echo "需要改的会说明为什么、改什么，回车就是推荐选择，打错字会重问。"
     if _exec_is_business; then
@@ -4276,7 +4278,7 @@ _run_oneclick_locked() {
   done
   # 可选：自动安全更新（默认不开启；已开启直接说明）
   echo ""
-  if declare -F ui_section >/dev/null; then ui_section "[可选] 自动安全更新"; else echo "[可选] 自动安全更新"; fi
+  if declare -F ui_section >/dev/null; then ui_section "[8/9] 自动安全更新"; else echo "[8/9] 自动安全更新"; fi
   local _opt_ans="" _conf20
   _conf20=$(sysroot_path /etc/apt/apt.conf.d/20auto-upgrades)
   if [ -f "$_conf20" ] && grep -q 'Unattended-Upgrade "1"' "$_conf20" 2>/dev/null; then
@@ -4303,7 +4305,7 @@ _run_oneclick_locked() {
   fi
   # 第八步：公钥登录关闭密码（默认不设置；已关密码恭喜跳过）
   echo ""
-  if declare -F ui_section >/dev/null; then ui_section "[可选] 密钥登录关闭密码"; else echo "[可选] 密钥登录关闭密码"; fi
+  if declare -F ui_section >/dev/null; then ui_section "[9/9] 密钥登录关闭密码"; else echo "[9/9] 密钥登录关闭密码"; fi
   if ! exec_test_mode && declare -F detect_collect >/dev/null; then detect_collect; fi
   if [ "$(_d D_SSH_PASSWORD unknown)" = "no" ]; then
     _EXEC_STEP_DETAIL="恭喜：已经是密钥登录、密码已关闭，安全性很好，这步不用做"

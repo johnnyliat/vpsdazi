@@ -1037,14 +1037,14 @@ out=$(
 assert_eq "0" "$rc" "一条龙七模块全流程成功"
 assert_contains "$out" "一条龙方案（7 个模块" "一条龙先一屏方案表"
 for _m in 1 2 3 4 5 6 7; do
-  assert_contains "$out" "[$_m/7]" "方案表模块 [$_m/7]"
+  assert_contains "$out" "[$_m/9]" "方案表模块 [$_m/9]"
 done
-assert_contains "$out" "[3/7] 校正上海时间同步" "逐项模块3 时间"
-assert_contains "$out" "[4/7] 限制日志防撑爆盘" "逐项模块4 日志"
-assert_contains "$out" "[5/7] 内存网络性能优化" "逐项模块5 性能"
-assert_contains "$out" "[7/7] 防爆破守护登录口" "逐项模块7 Fail2ban"
+assert_contains "$out" "[3/9] 校正上海时间同步" "逐项模块3 时间"
+assert_contains "$out" "[4/9] 限制日志防撑爆盘" "逐项模块4 日志"
+assert_contains "$out" "[5/9] 内存网络性能优化" "逐项模块5 性能"
+assert_contains "$out" "[7/9] 防爆破守护登录口" "逐项模块7 Fail2ban"
 assert_eq "7" "$(printf '%s\n' "$out" | grep -c '^ *现状：')" "逐项现状共7行"
-assert_eq "1" "$(printf '%s\n' "$out" | grep -c '\[5/7\]')" "第5步标题只出现一次"
+assert_eq "1" "$(printf '%s\n' "$out" | grep -c '\[5/9\]')" "第5步标题只出现一次"
 assert_contains "$out" "性能现状：Swap" "结果单回显真实性能状态"
 assert_contains "$out" "现状：" "逐项提示-现状"
 assert_contains "$out" "说明：" "逐项提示-说明"
@@ -1247,9 +1247,9 @@ out=$(
   PATH="$IDBIN:$PATH"; export PATH
   printf 'n\nn\nn\nn\nn\n\nn\n\n' | run_oneclick 2>&1
 )
-assert_eq "7" "$(printf '%s\n' "$out" | grep -cE '^\[[1-7]/7\] ')" "逐项七模块标题共7行（每步一次）"
-# 方案表在执行提示之前：首个 [1/7] 标题后紧跟当前/建议/用途三行
-assert_eq "[1/7] 更新软件源与组件" "$(printf '%s\n' "$out" | grep -m1 '^\[1/7\]')" "方案表首模块系统更新"
+assert_eq "7" "$(printf '%s\n' "$out" | grep -cE '^\[[1-7]/9\] ')" "逐项七模块标题共7行（每步一次）"
+# 方案表在执行提示之前：首个 [1/9] 标题后紧跟当前/建议/用途三行
+assert_eq "[1/9] 更新软件源与组件" "$(printf '%s\n' "$out" | grep -m1 '^\[1/9\]')" "方案表首模块系统更新"
 assert_contains "$out" "tcpfit 调优" "方案含 tcpfit 性能调优"
 assert_contains "$out" "回车=推荐（不改）" "方案 SSH 默认不改"
 assert_contains "$out" "按实际登录方式防护反复尝试登录" "方案 Fail2ban 用途"
@@ -1580,8 +1580,8 @@ out=$(
   PATH="$IDBIN:$PATH"; export PATH
   printf 'n\nn\nn\nn\nn\n\nn\n\n' | run_oneclick 2>&1
 )
-assert_contains "$out" "[2/7] 配置防火墙保安全" "跳过模块1继续模块2"
-assert_contains "$out" "[7/7] 防爆破守护登录口" "逐项走到模块7 Fail2ban"
+assert_contains "$out" "[2/9] 配置防火墙保安全" "跳过模块1继续模块2"
+assert_contains "$out" "[7/9] 防爆破守护登录口" "逐项走到模块7 Fail2ban"
 assert_contains "$out" "本次优化结果" "最后结果单"
 
 assert_eq "$HOST_SNAPSHOT_BEFORE" "$(host_snapshot)" "测前后宿主机关键文件不变"
