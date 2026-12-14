@@ -121,7 +121,7 @@ out=$("${BIN[@]}" check --plan)
 assert_contains "ubuntu 方案保留现状" "$out" "保留"
 assert_contains "满盘建议" "$out" "90%"
 assert_contains "inode 建议" "$out" "88%"
-assert_contains "已有3xui不重装" "$out" "不重复安装"
+assert_not_contains "5.0.1 方案表头无无关3x-ui句" "$out" "已有 3x-ui"
 assert_contains "Docker绕UFW提示" "$out" "绕过 UFW"
 out=$("${BIN[@]}" diagnose disk); assert_contains "排查硬盘线索" "$out" "发现的线索"
 assert_contains "排查硬盘下一步" "$out" "下一步"
@@ -312,7 +312,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（5.0.0：新手表述、一行安装、三功能、一条龙1-9、常用十个、八大分类11-18、命令合集七分类）
+# 13 README 正式版一致（5.0.1：新手表述、一行安装、三功能、一条龙1-9、常用十个、八大分类11-18、命令合集七分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi commands" "vpsdazi run" "vpsdazi wizard" "vpsdazi diagnose" "vpsdazi history" "vpsdazi doctor" "vpsdazi uninstall" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -356,7 +356,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "5.0.0" ]; then ok "正式版版本 5.0.0"; else bad "正式版版本 5.0.0（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "5.0.1" ]; then ok "正式版版本 5.0.1"; else bad "正式版版本 5.0.1（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 

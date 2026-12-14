@@ -1161,7 +1161,8 @@ out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 assert_eq "0" "$rc" "Fail2ban 成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 22" "Fail2ban jail 匹配实际 SSH 端口"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "backend = systemd" "Fail2ban backend=systemd"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = iptables-multiport" "Fail2ban 无 ufw/nft 时 iptables banaction"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-multiport" "Fail2ban 全新无后端工具时选 nft（与将装的包一致）"
+assert_file_contains "$FAKE_LOG" "nftables" "Fail2ban 封禁后端工具 nftables 一并安装"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "maxretry = 5" "Fail2ban 温和档 maxretry=5"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "findtime = 600" "Fail2ban 温和档 findtime=600（10 分钟）"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "bantime = 3600" "Fail2ban 温和档 bantime=3600（1 小时）"
@@ -1170,7 +1171,7 @@ assert_file_contains "$FAKE_LOG" "python3-systemd" "Fail2ban 按需装 python3-s
 if grep -q "203.0.113.7" "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"; then not_ok "Fail2ban 动态 IP 不写永久白名单"; else ok "Fail2ban 动态 IP 不写永久白名单"; fi
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "ignoreip = 127.0.0.1/8 ::1" "Fail2ban 白名单只含回环"
 assert_contains "$out" "不写进永久白名单" "Fail2ban 说明动态 IP 不白名单"
-assert_file_contains "$FAKE_LOG" "systemctl enable --now fail2ban" "Fail2ban 已启用服务"
+assert_file_contains "$FAKE_LOG" "systemctl restart fail2ban" "5.0.1 Fail2ban 写jail后restart确保新配置生效"
 reset_case
 echo 1 > "$FAKE_STATE/ufw-active"; D_FW=ufw-active; D_SSH_PORTS="22,27182"
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
@@ -1522,7 +1523,7 @@ out=$(
   printf '4\n2\n2\n2\n2\n1\n1\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "1" "$rc" "危险步未确认一条龙返回失败"
-case "$out" in *"FAIL2BAN-SHOULD-NOT-RUN"*) not_ok "恢复未确认暂停 SSH/Fail2ban" ;; *) ok "恢复未确认暂停 SSH/Fail2ban" ;; esac
+case "$out" in *"FAIL2BAN-SHOULD-NOT-RUN"*) ok "5.0.1 恢复未确认只拦防火墙/改端口，Fail2ban可做" ;; *) not_ok "5.0.1 恢复未确认只拦防火墙/改端口，Fail2ban可做" ;; esac
 assert_contains "$out" "不能确认全部完成" "无法判断不标全部完成"
 assert_contains "$out" "本次优化结果" "结果单呈现未确认"
 
@@ -1861,7 +1862,7 @@ out=$(
 ); rc=$?
 assert_contains "$out" "安全阻断" "P0 正式编排 unknown 后危险步阻断"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "P0 暂停后不改 SSH"
-assert_absent "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "P0 暂停后不配 Fail2ban"
+assert_contains "$out" "防爆破守护登录口" "5.0.1 暂停后 Fail2ban 步仍进入"
 
 # P0-4/P1-6/P1-7 文案死路与假命令
 if grep -rn "首页 4" "$REPO_DIR/core" "$REPO_DIR/bin" "$REPO_DIR/docs/beginner-guide.md" "$REPO_DIR/docs/recovery-guide.md" "$REPO_DIR/install.sh" "$REPO_DIR/README.md" >/dev/null 2>&1; then not_ok "P0 无首页4死路文案"; else ok "P0 无首页4死路文案"; fi
@@ -2029,7 +2030,7 @@ assert_eq "SKIP" "$out" "EOF可选步安全跳过"
 # --- 3.0.1 回归 ---
 if grep -q 'ChallengeResponseAuthentication no' core/exec.sh && grep -q 'KbdInteractiveAuthentication no' core/exec.sh; then ok "drop-in双名都写"; else not_ok "drop-in双名都写"; fi
 if grep -q 'nft insert rule' core/exec.sh && grep -q '_exec_nft_rule_before_drop' core/exec.sh; then ok "nft insert+位置验证"; else not_ok "nft insert+位置验证"; fi
-if grep -q 'ControlMaster=no' core/exec.sh; then ok "ControlMaster提醒"; else not_ok "ControlMaster提醒"; fi
+if grep -q '_exec_ssh_login_example' core/exec.sh; then ok "5.0.1 第二终端给完整登录命令示例"; else not_ok "5.0.1 第二终端给完整登录命令示例"; fi
 if grep -q 'NEEDRESTART_MODE=l _exec_apt_run "apt-install-ufw"' core/exec.sh && grep -q 'NEEDRESTART_MODE=l _exec_apt_run "apt-install-fail2ban"' core/exec.sh; then ok "step_ufw/fail2ban NEEDRESTART=l"; else not_ok "step_ufw/fail2ban NEEDRESTART=l"; fi
 if grep -q 'f2b_dropped' core/exec.sh; then ok "ignoreip丢弃出声"; else not_ok "ignoreip丢弃出声"; fi
 
@@ -2102,7 +2103,7 @@ assert_file_contains "$FAKE_LOG" "action iptables-multiport port" "A2 再逐acti
 reset_case
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 assert_eq "0" "$rc" "A2 新写jail写后验证走actions接口成功"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = iptables-multiport[actionstart_on_demand=false]" "A2 iptables banaction带on_demand=false"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-multiport[actionstart_on_demand=false]" "A2 默认nft banaction带on_demand=false"
 reset_case
 D_FW=nftables
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
@@ -2541,6 +2542,24 @@ assert_eq "yes" "$(_exec_ssh_second_conn_evidence 2222 publickey root)" "B5 IPv4
 _exec_ssh_snapshot_peers 22,2222
 : > "$FAKE_STATE/journal-accepted"
 assert_eq "no" "$(_exec_ssh_second_conn_evidence 2222 publickey root)" "B5 新事务重拍快照旧连接不复用"
+# 5.0.1 关旧事务：第二终端双监听阶段已连新端口并保持，关旧后认账
+reset_case
+printf '%s' "$_b5_peer_new" > "$FAKE_STATE/peer-custom"
+_exec_ssh_snapshot_peers 2222
+printf 'Accepted publickey for root from 203.0.113.9 port 54322 ssh2\n' > "$FAKE_STATE/journal-accepted"
+assert_eq "yes" "$(_exec_ssh_second_conn_evidence 2222 publickey root existing)" "5.0.1 关旧后已存在第二连接认账"
+assert_eq "no" "$(_exec_ssh_second_conn_evidence 2222 publickey root)" "5.0.1 非关旧事务仍要求新连接"
+SSH_CONNECTION="203.0.113.9 54321 198.51.100.2 22"
+assert_contains "$(_exec_ssh_login_example 35280)" "ssh -p 35280" "5.0.1 登录命令示例含新端口"
+assert_contains "$(_exec_ssh_login_example 35280)" "198.51.100.2" "5.0.1 登录命令示例含服务器地址"
+# 5.0.1 5355 对外监听也是系统 LLMNR，不进保留清单
+reset_case
+D_SSH_PORTS="35280"
+D_LISTENERS="35280,5355"
+D_LISTENER_DETAIL="tcp 0.0.0.0:35280 sshd
+tcp 0.0.0.0:5355 systemd-resolve
+udp 0.0.0.0:5355 systemd-resolve"
+assert_eq "none" "$(_exec_ufw_extra_listeners)" "5.0.1 5355系统监听不建议保留放行"
 
 # B6 iptables/nft 运行时放行持久化未确认禁关旧
 reset_case

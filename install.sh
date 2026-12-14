@@ -1,5 +1,5 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 5.0.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 5.0.1 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
@@ -23,27 +23,27 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="5.0.0"
+VPSDAZI_RELEASE_VERSION="5.0.1"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="156c265f0d9f4d40da154c204cbe845e86812688"
+VPSDAZI_PIN_COMMIT="201f7fb8fd217df0f5f2f216972a15166d12b8b4"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md c7172d8303c1fe6c047bce61950176b964e756c182cbe971ac755afca929bfce
-bin/vpsdazi c5fd6b40339f8c97fe9d3ff7d5578bcbbf5c5e0c87efe19579446944228a9e05
+README.md 4ef963bad836fa7eae01bfc4e73a221b722e7b03e655b60f9ad7fada5dff0153
+bin/vpsdazi ceaf88f82cd4f800033c515785e5a1a0de4d60c70fd8011930181da4a889cd55
 catalog/locks.tsv 9da74a80718883c1b2c6f3b9727fac645055e1764a66587a45a8654a40659c5f
 catalog/tools.tsv 8feb1a97002ca026edd4355076a7924010c3e09cc476fd3a7727ea796bbd1ad8
 core/commands.sh 89eecefd7b824fdd3a1ab016678b8faec0e74f381fb620eec56a4bcfddcbb58f
 core/detect.sh a28f545a28f0602fc8c1ae36d22ce955fc4dd69f55588ed160168a0457842140
 core/diagnostics.sh f10984a8d0be72f8527ccc447fd4cf4de6179f5887ca766711828251ff554034
-core/exec.sh 2833384bd785430c587a0799e559f971ed920378c73866c7bb05fde0f0c69dd0
+core/exec.sh fc5a2f57ef072a30b2ecc9920e0a80087492b447dfe2dcaf1adb7531f9bb82e1
 core/rules.sh ab5403e15d1298ef484831ad3b3c205bd68c541834a51af90ceb736ab225626e
 core/state.sh b804fab519b56632d957b22659d37248f3ef2d4507897e146b169bb14d517198
-core/toolbox.sh 8c4ba74efef0ea46d1d202de26ef251a3923d22125a9f0f3ca7212b612c5bbb6
-core/ui.sh 729611f583df5a7f8a0facb389835db12caaf4db1fda5ae0df51000128ec2853
+core/toolbox.sh 40d087d593e87555343e49e6085c76b8a1d69ff1a006e2c7f3a8227a303d102b
+core/ui.sh 99b1055957aa9f5b6801124e16d1e1651c1be1a1a54355b3438872ad31d87df8
 docs/TEST_MATRIX.md 8d7c19b201c89e0b4601075221eb70b7f17782293d481a8f1ccad22ba1c066b3
 docs/beginner-guide.md d9d990ee15f941f94d5a8b2a992283145e98ad90a5cccfeb9f999b84d643ff60
 docs/history/audit-v201.md e245237a8ebeb8de9bf7b578789a37fcc101436834c4e85ef420cd8bafb21a86

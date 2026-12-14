@@ -2363,6 +2363,25 @@ tool_run_external() {
     else
       echo "NodeQuality 没有成功（退出码 $rc）且没找到报告链接，看上面输出排查，不要当成已生成报告。" >&2
     fi
+  elif [ "$id" = tcpfit ]; then
+    # tcpfit 会清屏：用 script 分配 pty 原生交互，同时把全程输出存
+    # 日志，退出后告知路径，之前的记录不丢。script 不可用退回直跑。
+    local _tf_log="" _tf_cmd="" _tok2
+    if declare -F state_dir >/dev/null 2>&1; then
+      mkdir -p "$(state_dir)/logs" 2>/dev/null && _tf_log="$(state_dir)/logs/tcpfit-$(date '+%Y%m%d-%H%M%S').log"
+    fi
+    for _tok2 in env -i "PATH=$run_path" "HOME=${HOME:-/root}" "TERM=${TERM:-xterm}" "LANG=${LANG:-C.UTF-8}" "TMPDIR=${TMPDIR:-/tmp}" "${run_env[@]+"${run_env[@]}"}" bash "$script" "${run_args[@]+"${run_args[@]}"}"; do
+      _tf_cmd="$_tf_cmd $(printf '%q' "$_tok2")"
+    done
+    if [ -n "$_tf_log" ] && command -v script >/dev/null 2>&1 && script --help 2>&1 | grep -q -- '--return'; then
+      echo "tcpfit 全程输出会存到 $_tf_log（它清屏也不丢记录）。"
+      ( cd "$tmpdir" && tool_run_tty script -q -e -c "exec$_tf_cmd" "$_tf_log" )
+      rc=$?
+      echo "tcpfit 输出日志：$_tf_log"
+    else
+      ( cd "$tmpdir" && tool_run_tty env -i PATH="$run_path" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" "${run_env[@]+"${run_env[@]}"}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
+      rc=$?
+    fi
   elif [ "${#run_env[@]}" -gt 0 ]; then
     ( cd "$tmpdir" && tool_run_tty env -i PATH="$run_path" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" ${http_proxy:+http_proxy="$http_proxy"} ${https_proxy:+https_proxy="$https_proxy"} ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} ${no_proxy:+no_proxy="$no_proxy"} ${NO_PROXY:+NO_PROXY="$NO_PROXY"} ${all_proxy:+all_proxy="$all_proxy"} ${ALL_PROXY:+ALL_PROXY="$ALL_PROXY"} "${run_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}" )
     rc=$?

@@ -18,7 +18,7 @@ ui_width() {
     w=${dims##* }
   fi
   case "$w" in ''|*[!0-9]*) w=80 ;; esac
-  [ "$w" -gt 76 ] && w=76
+  [ "$w" -gt 100 ] && w=100
   [ "$w" -lt 16 ] && w=16
   printf '%s\n' "$w"
 }
@@ -50,6 +50,8 @@ ui_wrap_text() {
   local w line="" lw=0 i ch cw cp pad=""
   local break_at=-1 break_lw=0 j punct_at=-1 punct_lw=0
   w=$(ui_width)
+  # 留 2 列边距：破折号/≥ 等符号各终端宽度判定不一，贴边必溢出
+  [ "$w" -gt 20 ] && w=$((w - 2))
   [ "$indent" -ge "$w" ] && indent=0
   printf -v pad '%*s' "$indent" ''
   for ((i=0;i<${#text};i++)); do
@@ -66,7 +68,7 @@ ui_wrap_text() {
       # 语义换行：优先在最近标点处断（距行尾 16 列内），避免孤字/断词；
       # 闭合标点不孤行到下一行开头。
       case "$ch" in '）'|'」'|'】'|'，'|'。'|'；'|'：'|'、') : ;; *)
-        if ((punct_at>0 && lw-punct_lw<=16)); then break_at=$punct_at; fi ;;
+        if ((punct_at>0 && lw-punct_lw<=24)); then break_at=$punct_at; fi ;;
       esac
       if ((break_at>0)); then
         # 在最近的断点（空格或中文后）折行，不切断英文单词
@@ -326,7 +328,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-5.0.0}"
+  echo "${VPSDAZI_VERSION:-5.0.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
