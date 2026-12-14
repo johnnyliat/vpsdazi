@@ -169,7 +169,9 @@ _state_now() { TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ'; }
 
 # 记录字段里不许出现分隔符和换行，避免把一行记录拆坏
 _state_clean() {
-  printf '%s' "$1" | tr '|\n\r\t' '    '
+  local v="$1"
+  v=${v//|/ }; v=${v//$'\n'/ }; v=${v//$'\r'/ }; v=${v//$'\t'/ }
+  printf '%s' "$v"
 }
 
 # 文件的 sha256；文件不存在或算不出时输出 none
@@ -222,12 +224,6 @@ state_recent() {
   if [ -f "$f" ]; then cat "$f"; fi
 }
 
-state_history() {
-  local f
-  f="$(state_dir)/history.log"
-  if [ -f "$f" ]; then cat "$f"; return 0; fi
-  return 1
-}
 
 # 追加一条变更历史：时间|module|action|detail。加锁追加，不改旧记录。
 history_append() {
@@ -384,16 +380,6 @@ baseline_save() {
   echo "基线已保存（$label）：$dest（sha256 $sha）"
 }
 
-baseline_show() {
-  local f
-  f="$(state_dir)/baseline.txt"
-  if [ -f "$f" ]; then
-    cat "$f"
-    return 0
-  fi
-  echo "还没有保存过基线。跑完一次一条龙或体检后会自动保存。"
-  return 1
-}
 
 # 有没有搭子自己的变更记录（detect 用它判断配置来源是不是 vpsdazi）
 state_has_records() {
@@ -407,7 +393,7 @@ state_has_records() {
 # 中途断电/被杀只会留临时文件，不会把正式文件写一半。目标是软链接
 # 直接拒绝（防写穿到状态目录外）。内容从 stdin 读，成功 echo 目标路径。
 state_atomic_write() { # <文件名> < 内容
-  local name="${1:-}" dir dest tmp
+  local name="${1:-}" dir dest tmp sha_before sha_after mode_after
   case "$name" in ''|*/*|.*) echo "状态文件名不合法：$name" >&2; return 2 ;; esac
   dir=$(state_ensure_dir) || return 1
   dest="$dir/$name"
@@ -422,14 +408,35 @@ state_atomic_write() { # <文件名> < 内容
     echo "状态文件写入失败：$dest（原文件未动）。" >&2
     return 1
   fi
-  chmod 600 "$tmp" 2>/dev/null
+  # 空内容不落盘：生产者截断/失败时空文件冒充成功比失败更危险
+  if [ ! -s "$tmp" ]; then
+    rm -f "$tmp"; _state_unlock
+    echo "状态文件内容为空，拒绝落盘：$dest（原文件未动）。" >&2
+    return 1
+  fi
+  if ! chmod 600 "$tmp" 2>/dev/null; then
+    rm -f "$tmp"; _state_unlock
+    echo "状态文件权限设置失败：$dest（原文件未动）。" >&2
+    return 1
+  fi
+  sha_before=$(_state_sha256 "$tmp")
+  if [ "$sha_before" = "none" ]; then
+    rm -f "$tmp"; _state_unlock
+    echo "状态文件校验和算不出，拒绝落盘：$dest（原文件未动）。" >&2
+    return 1
+  fi
   if ! mv "$tmp" "$dest"; then
     rm -f "$tmp"; _state_unlock
     echo "状态文件替换失败：$dest（原文件未动）。" >&2
     return 1
   fi
+  sha_after=$(_state_sha256 "$dest")
+  mode_after=$(stat -c '%a' "$dest" 2>/dev/null)
   _state_unlock
-  [ -f "$dest" ] && [ ! -L "$dest" ] || return 1
+  if [ ! -f "$dest" ] || [ -L "$dest" ] || [ "$sha_after" != "$sha_before" ] || [ "$mode_after" != "600" ]; then
+    echo "状态文件落盘后核对失败：$dest（校验和/权限对不上）。" >&2
+    return 1
+  fi
   echo "$dest"
 }
 
@@ -438,7 +445,6 @@ state_atomic_write() { # <文件名> < 内容
 state_write_handover() { # < 交接单全文
   state_atomic_write "handover.txt"
 }
-state_handover_path() { echo "$(state_dir)/handover.txt"; }
 
 # ---------- 一条龙进度（中断续跑） ----------
 # 格式版本化：v2 为 key=value 行（version/started_at/updated_at/mode/
@@ -484,15 +490,17 @@ _oc_prog_quarantine() { # path
   if mv "$1" "$dest" 2>/dev/null; then
     OC_PROG_CORRUPT_BACKUP="$dest"
   else
-    OC_PROG_CORRUPT_BACKUP=""
+    # shellcheck disable=SC2034 # 全局状态，exec.sh 读取
+  OC_PROG_CORRUPT_BACKUP=""
   fi
   _oc_prog_reset
   return 3
 }
 # 读进度：0=有效（可能刚迁移），1=没有进度，3=损坏已隔离。
 oneclick_progress_load() {
-  local f line key val n version="" seen=" " bad=0
+  local f line key val n version="" seen=" " bad=0 end_seen=""
   f=$(oneclick_progress_path)
+  # shellcheck disable=SC2034 # 全局状态，exec.sh 读取
   OC_PROG_CORRUPT_BACKUP=""
   _oc_prog_reset
   [ -e "$f" ] || [ -L "$f" ] || return 1
@@ -518,20 +526,25 @@ oneclick_progress_load() {
       step.[1-9].state)
         n="${key#step.}"; n="${n%.state}"
         _oc_prog_state_valid "$val" || { bad=1; break; }
-        OC_PROG_STEP_STATE[$n]="$val" ;;
+        OC_PROG_STEP_STATE[n]="$val" ;;
       step.[1-9].detail)
         n="${key#step.}"; n="${n%.detail}"
-        OC_PROG_STEP_DETAIL[$n]="$val" ;;
+        OC_PROG_STEP_DETAIL[n]="$val" ;;
+      end) end_seen="$val" ;;
       step[1-9]) # v1：stepN=状态，无 detail
         n="${key#step}"
         _oc_prog_state_valid "$val" || { bad=1; break; }
-        OC_PROG_STEP_STATE[$n]="$val" ;;
+        OC_PROG_STEP_STATE[n]="$val" ;;
       *) bad=1; break ;;
     esac
   done < "$f"
   # 版本判定：无 version 按 v1 迁移；2 正常；其他（未来版本/乱写）隔离，
   # 不拿看不懂的格式假装续跑。
   case "$version" in ''|1|2) ;; *) bad=1 ;; esac
+  # v2 必须有 end=1 收尾：缺尾 = 截断（生产者中途失败/断电），
+  # 合法前缀也不信任。v1 旧格式无尾标记，按迁移兼容。
+  if [ "$version" = "2" ] && [ "$end_seen" != "1" ]; then bad=1; fi
+  case "$end_seen" in ''|1) ;; *) bad=1 ;; esac
   case "$OC_PROG_MODE" in new|business) ;; *) bad=1 ;; esac
   [ -n "$OC_PROG_STARTED_AT" ] || bad=1
   case "$OC_PROG_SNAPSHOT" in
@@ -550,7 +563,7 @@ oneclick_progress_load() {
   esac
   # detail 必须有对应 state，孤儿 detail 说明文件被改坏
   for n in 1 2 3 4 5 6 7 8 9; do
-    if [ -n "${OC_PROG_STEP_DETAIL[$n]:-}" ] && [ -z "${OC_PROG_STEP_STATE[$n]:-}" ]; then
+    if [ -n "${OC_PROG_STEP_DETAIL[n]:-}" ] && [ -z "${OC_PROG_STEP_STATE[n]:-}" ]; then
       bad=1
     fi
   done
@@ -560,31 +573,47 @@ oneclick_progress_load() {
   if [ "$version" != "2" ]; then
     OC_PROG_MIGRATED="yes"
     # 迁移落盘失败不假装：内存里能用，但明说下次还会再迁移
+    # shellcheck disable=SC2034 # 全局状态，exec.sh 读取
     oneclick_progress_save >/dev/null 2>&1 || OC_PROG_MIGRATED="yes-unsaved"
   fi
   return 0
 }
 # 落盘当前全局进度（原子写）。started_at/mode 必须先设好。
 oneclick_progress_save() {
-  local n
+  local n content="" line
   [ -n "$OC_PROG_STARTED_AT" ] || return 1
   case "$OC_PROG_MODE" in new|business) ;; *) return 1 ;; esac
   OC_PROG_UPDATED_AT=$(_state_now)
-  {
-    printf 'version=2\n'
-    printf 'started_at=%s\n' "$(_state_clean "$OC_PROG_STARTED_AT")"
-    printf 'updated_at=%s\n' "$OC_PROG_UPDATED_AT"
-    printf 'mode=%s\n' "$OC_PROG_MODE"
-    printf 'snapshot=%s\n' "${OC_PROG_SNAPSHOT:-none}"
-    printf 'biz_listeners=%s\n' "${OC_PROG_BIZ_LISTENERS:-unknown}"
-    printf 'biz_services=%s\n' "${OC_PROG_BIZ_SERVICES:-}"
-    printf 'biz_entries=%s\n' "${OC_PROG_BIZ_ENTRIES:-}"
-    for n in 1 2 3 4 5 6 7 8 9; do
-      [ -n "${OC_PROG_STEP_STATE[$n]:-}" ] || continue
-      printf 'step.%s.state=%s\n' "$n" "${OC_PROG_STEP_STATE[$n]}"
-      printf 'step.%s.detail=%s\n' "$n" "$(_state_clean "${OC_PROG_STEP_DETAIL[$n]:-}")"
-    done
-  } | state_atomic_write "oneclick-progress.txt" >/dev/null
+  # 先在变量里拼全并逐行检查，再一次性喂原子写：不用管道生产者，
+  # 生产者失败/截断不会被管道末端成功掩盖（pipefail 等价防护）。
+  for line in \
+    "version=2" \
+    "started_at=$(_state_clean "$OC_PROG_STARTED_AT")" \
+    "updated_at=$OC_PROG_UPDATED_AT" \
+    "mode=$OC_PROG_MODE" \
+    "snapshot=${OC_PROG_SNAPSHOT:-none}" \
+    "biz_listeners=${OC_PROG_BIZ_LISTENERS:-unknown}" \
+    "biz_services=${OC_PROG_BIZ_SERVICES:-}" \
+    "biz_entries=${OC_PROG_BIZ_ENTRIES:-}"; do
+    content="${content}${line}
+"
+  done
+  for n in 1 2 3 4 5 6 7 8 9; do
+    [ -n "${OC_PROG_STEP_STATE[n]:-}" ] || continue
+    _oc_prog_state_valid "${OC_PROG_STEP_STATE[n]}" || return 1
+    content="${content}step.${n}.state=${OC_PROG_STEP_STATE[n]}
+step.${n}.detail=$(_state_clean "${OC_PROG_STEP_DETAIL[n]:-}")
+"
+  done
+  content="${content}end=1
+"
+  # 回读自检：拼出的内容必须以 end=1 收尾且含 version/mode
+  case "$content" in *"version=2"*"
+mode="*"end=1
+") ;; *) return 1 ;; esac
+  printf '%s' "$content" | state_atomic_write "oneclick-progress.txt" >/dev/null
+  local -a _prc=("${PIPESTATUS[@]}")
+  [ "${_prc[0]}" -eq 0 ] && [ "${_prc[1]}" -eq 0 ]
 }
 oneclick_progress_clear() {
   local f

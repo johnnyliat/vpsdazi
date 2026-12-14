@@ -64,6 +64,42 @@ __MANIFEST_END__
 __VPSDAZI_MANIFEST_EOF__
 )
 
+# 5.1.1 已知清单（发布填 5.2.0 MANIFEST 时不要删这一份）：
+# 5.1.1 安装时没有登记 manifests/5.1.1.manifest，首次升 5.2.0 后
+# previous=5.1.1 无登记清单就无法自动回滚。升级/回滚时若旧目录
+# 与这份已知 5.1.1 清单逐文件完全一致，才补登记；对不上绝不按
+# 现状哈希冒充登记，明说这次首升不可自动回滚。
+LEGACY_5_1_1_MANIFEST_TEXT=$(cat <<'__VPSDAZI_LEGACY_511_EOF__'
+__LEGACY_511_MANIFEST_BEGIN__
+LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
+README.md e601c55379884d4ec2e2452cb7e317cfc1912462e91d1be141112c184408dc01
+bin/vpsdazi 9b62b91921c3575735c26e1dfd22b1c23cd90817f96a1d8272e213e84d5662cb
+catalog/locks.tsv cf40420c67d4e51fc2222f66eb2c96dd72d6f7e1553b65300deccac600bd223d
+catalog/tools.tsv 978ebab7b9f99661367cfc605681f6a5ccdf9fc8610ecc457ce3a974b35306c0
+core/commands.sh cf77142434e51d22151de7ae4e9b1f0bd5af3cd61509e1d91453399074efd9d2
+core/detect.sh e443513c1d0c5fa0e8b62aa16d0cddcf21ab59eeb9313a999fe43d69ef48c65e
+core/diagnostics.sh 9640590102e4558bf5f2009a5aaad0d6ed51565ee6fff53ed6b73f71e726d1da
+core/exec.sh c235984e7046a682894514c4440eb19eb6afe04c6aab2ea408bc18ccbab7892a
+core/rules.sh ec2c726ffaf21ca94fa23799fd7e9703643e6a55d23beed34783d9966857e65b
+core/state.sh bee68271b3cc0139a4d20fa9c044b9205a3f2cda8f4308bef9e4edf5f9064769
+core/toolbox.sh c7d01a2c6d8aeeba4e83b540be808ce9792c63d94c4e69514500b5751e2f6342
+core/ui.sh 5b3a134020ce3667d02761a1bb8286fc8d483c459a8649a96fa5d7f09610b419
+docs/TEST_MATRIX.md d361254082ab997ded62dae172e6635e23e1d5c28d39b233c47c5e6c03331149
+docs/beginner-guide.md d9d990ee15f941f94d5a8b2a992283145e98ad90a5cccfeb9f999b84d643ff60
+docs/history/audit-v201.md e245237a8ebeb8de9bf7b578789a37fcc101436834c4e85ef420cd8bafb21a86
+docs/history/handoff.md 5907fd3c971ed54b218b67bd0f46b25c38854d682d8a098b416279e0e69d4ef3
+docs/history/roadmap.md 487b9570c122c683504dc189c2ad4e8a399b33c07ed9e8d7f8deb8b3ccd9d99f
+docs/history/security-model.md 94ce544c338a0e1cd36264e25de0f38c86b1d5824884c6b10a7d0c458427090f
+docs/history/tool-selection.md ba389e07fa4e9d371567fbfee31946a22fa8fe45e74e89283d2bf7711de62c97
+docs/history/tool-source-audit.md 588612548bf27079a19a6920c7c3895da66ef716edb89ea330fe4ffaf17687fb
+docs/recovery-guide.md 50a3a6df936516fd3fd55f74766e957178081780aaf59f8dc6bc31d7f2d12656
+scripts/check-release.sh a3ef8d9061dd6c2376b15a272a6920dbf28faf38386fa4b5d222abf7f3535367
+scripts/check-upstreams.sh 7da3ec95a06c89852dadf5cbbeb80afde4b837ff0a7bc60584f67e5d411d90be
+scripts/gen-manifest.sh 40dd56d58e66e3f01f7ce795251880fb7bc24a609c280eadea05cf5dbad129ae
+__LEGACY_511_MANIFEST_END__
+__VPSDAZI_LEGACY_511_EOF__
+)
+
 # 下载地址写死，不接受任何环境变量覆盖。仅测试模式
 # （VPSDAZI_TEST_MODE=1）才允许用本地目录或测试 tarball 地址代替，
 # 且会打印醒目横幅；正式安装请勿设置测试模式。
@@ -87,8 +123,9 @@ for arg in "$@"; do
       echo "  --no-run    只安装不打开菜单。"
       echo "  --local     使用已核验的本地发行包，不联网。"
       echo "  --rollback  回滚到上一版本（previous）：先按登记的校验清单核对旧版完整性，"
-      echo "              校验或自检不过拒绝切换；切换后自检失败自动切回。旧版没有登记"
-      echo "              清单（本功能之前的安装）时拒绝自动回滚，请重跑一行安装修复。"
+      echo "              校验或自检不过拒绝切换；切换后自检失败自动切回。5.1.1 旧版与"
+      echo "              已知清单完全一致时会自动补登记可回滚；对不上则这次首升不可"
+      echo "              自动回滚，拒绝切换，请重跑一行安装修复。"
       echo "安装位置：/usr/local。默认安装必须以 root 运行，请先执行 sudo -i。"
       echo "首次安装：解包并核验来源后 bash install.sh --local。日常启动：vpsdazi。"
       echo "更新方式：重跑一行安装命令，就是你主动更新到固定版本；vpsdazi update --check 只查看发行入口，不会更新。"
@@ -218,6 +255,41 @@ store_manifest_for_rel() {
   mv -T "$tmp_m" "$dest" || { rm -f "$tmp_m"; return 1; }
 }
 
+# 补登记已知旧版清单：仅 5.1.1 且目录与内嵌已知清单完全一致时
+# 登记 manifest + state-format(1)；已登记返回 0；不匹配/非 5.1.1
+# 返回 1 不登记。调用方据此决定回滚文案是否能承诺可回滚。
+register_legacy_manifest_if_exact() { # rel
+  local rel="$1" dest tmp_leg
+  dest=$(manifest_path_for_rel "$rel")
+  [ -f "$dest" ] && return 0
+  [ "$(version_of_rel "$rel")" = "5.1.1" ] || return 1
+  [ -d "$LIB_DIR/$rel" ] || return 1
+  if [ -z "${TMP:-}" ] || [ ! -d "$TMP" ]; then
+    TMP=$(mktemp -d) || return 1
+    chmod 755 "$TMP"
+  fi
+  tmp_leg="$TMP/legacy-5.1.1-manifest.txt"
+  printf '%s\n' "$LEGACY_5_1_1_MANIFEST_TEXT" > "$tmp_leg" || return 1
+  tree_matches_manifest "$LIB_DIR/$rel" "$tmp_leg" || return 1
+  store_manifest_for_rel "$rel" "$tmp_leg" || return 1
+  # 5.1.1 只认进度格式 v1，登记如实写 1，不借新版的 2
+  ensure_manifest_dir
+  local fmt_dest fmt_tmp
+  fmt_dest="$MANIFEST_DIR/$(basename "$rel").state-format"
+  if [ ! -f "$fmt_dest" ]; then
+    fmt_tmp=$(mktemp "$MANIFEST_DIR/.state-format.XXXXXX") || return 1
+    printf 'state_format_max=1\n' > "$fmt_tmp" || { rm -f "$fmt_tmp"; return 1; }
+    chmod 644 "$fmt_tmp" 2>/dev/null || { rm -f "$fmt_tmp"; return 1; }
+    mv -T "$fmt_tmp" "$fmt_dest" || { rm -f "$fmt_tmp"; return 1; }
+  fi
+  echo "已补登记上一版本（$rel）的校验清单：目录与已知 5.1.1 清单逐文件一致，可自动回滚。"
+  return 0
+}
+# 某 rel 是否真可自动回滚（有登记清单且目录在）；文案以此为准。
+rollback_registered_for_rel() { # rel
+  [ -n "${1:-}" ] && [ -d "$LIB_DIR/$1" ] && [ -f "$(manifest_path_for_rel "$1")" ]
+}
+
 write_install_state() {
   # $1 current 相对路径 $2 previous 相对路径（可空）；写失败只警告，
   # 软链接才是切换的真实状态，不因记录文件失败回滚已成功的切换。
@@ -268,7 +340,7 @@ progress_format_version() {
   # 打印进度格式版本：无文件/无 version 行按 1（v1），读不到打印空
   local f v
   f="$(installer_state_dir)/oneclick-progress.txt"
-  [ -f "$f" ] && [ ! -L "$f" ] || { printf '1\n'; return 0; }
+  if [ ! -f "$f" ] || [ -L "$f" ]; then printf '1\n'; return 0; fi
   v=$(sed -n 's/^version=//p' "$f" | head -n 1)
   case "$v" in
     '') printf '1\n' ;;
@@ -353,7 +425,7 @@ verify_tree() {
   : > "$expected" || return 1
   while IFS=' ' read -r rel hash extra; do
     case "$rel" in
-      ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
+      ''|__MANIFEST_BEGIN__|__MANIFEST_END__|__LEGACY_511_MANIFEST_BEGIN__|__LEGACY_511_MANIFEST_END__) continue ;;
     esac
     vfile="$vdir/$rel"
     if [ -L "$vfile" ] || [ ! -f "$vfile" ]; then
@@ -414,7 +486,7 @@ tree_matches_manifest() {
   : > "$texpected" || return 1
   while IFS=' ' read -r rel hash extra; do
     case "$rel" in
-      ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
+      ''|__MANIFEST_BEGIN__|__MANIFEST_END__|__LEGACY_511_MANIFEST_BEGIN__|__LEGACY_511_MANIFEST_END__) continue ;;
     esac
     [ -f "$tdir/$rel" ] || return 1
     [ "$(sha256sum -- "$tdir/$rel" | cut -d' ' -f1)" = "$hash" ] || return 1
@@ -522,7 +594,11 @@ do_rollback() {
   fi
   prev_manifest=$(manifest_path_for_rel "$prev_rel")
   if [ ! -f "$prev_manifest" ]; then
-    die "上一版本（$prev_rel）没有登记的校验清单（可能是本功能之前的旧安装），无法核对完整性，拒绝自动回滚，没有改动任何文件。请重跑一行安装命令重新安装修复，或用可信的旧发行包安装。"
+    # 5.1.1 首升遗留：与已知清单完全一致才补登记，否则明说不可回滚
+    register_legacy_manifest_if_exact "$prev_rel" || true
+  fi
+  if [ ! -f "$prev_manifest" ]; then
+    die "上一版本（$prev_rel）没有登记的校验清单，且与已知旧版清单对不上（可能是首次升级前的旧安装被改过），无法核对完整性，这次升级不可自动回滚，拒绝回滚，没有改动任何文件。请重跑一行安装命令重新安装修复，或用可信的旧发行包安装。"
   fi
   prev_ver=$(version_of_rel "$prev_rel")
   if ! verify_tree "$LIB_DIR/$prev_rel" "$prev_manifest" "$prev_ver"; then
@@ -569,7 +645,7 @@ command -v sha256sum >/dev/null 2>&1 || die "缺少 sha256sum，无法校验下�
 manifest_count=0
 while IFS=' ' read -r rel hash extra; do
   case "$rel" in
-    ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
+    ''|__MANIFEST_BEGIN__|__MANIFEST_END__|__LEGACY_511_MANIFEST_BEGIN__|__LEGACY_511_MANIFEST_END__) continue ;;
     __MANIFEST__)
       die "校验清单（MANIFEST）仍是占位符，尚未填入，停止安装，没有改动现有安装。发布前须用 scripts/gen-manifest.sh 生成并填入。" ;;
   esac
@@ -828,6 +904,17 @@ fi
 # 切换前登记本版本清单：之后它成为 previous 时靠这份清单回滚校验。
 store_manifest_for_rel "$TARGET_REL" "$MANIFEST_FILE" || die "登记校验清单失败，停止安装，现有安装未改动（新版本目录已落位但未启用：$TARGET_REL）。"
 store_state_format_for_rel "$TARGET_REL" || die "登记状态格式支持失败，停止安装，现有安装未改动（新版本目录已落位但未启用：$TARGET_REL）。"
+# 旧版回滚登记：5.1.1 与已知清单一致才补登记；结果决定结尾文案，
+# 不能无登记还承诺可回滚。修复目录场景旧目录同理。
+OLD_ROLLBACK_OK=0
+if [ -n "$OLD_CURRENT_REL" ] && [ "$OLD_CURRENT_REL" != "$TARGET_REL" ]; then
+  register_legacy_manifest_if_exact "$OLD_CURRENT_REL" || true
+  if rollback_registered_for_rel "$OLD_CURRENT_REL"; then
+    OLD_ROLLBACK_OK=1
+  else
+    echo "提醒：旧版（$OLD_LABEL）没有可核对的登记清单且与已知旧版清单对不上，这次首次升级不可自动回滚；新版装好后下一次升级起才有可回滚的上一版本。旧目录仍保留不删。" >&2
+  fi
+fi
 if ! check_state_format_compatible "$STATE_FORMAT_MAX" "新版本 vpsdazi $VPSDAZI_RELEASE_VERSION"; then
   die "安装已取消，留在当前版本（$OLD_LABEL），新版本目录保留未启用：$TARGET_REL。"
 fi
@@ -839,7 +926,11 @@ if [ "$OLD_CURRENT_REL" = "$TARGET_REL" ]; then
     die "已是当前版本，但命令链接 $BIN_LINK 更新失败。请手动执行：ln -sf ../lib/vpsdazi/current/bin/vpsdazi $BIN_LINK"
   fi
   if ! self_check_dir "$TARGET_DIR" "$VPSDAZI_RELEASE_VERSION"; then
-    die "已是当前版本（vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致）但自检失败，没有切换。previous 仍可回滚：bash install.sh --rollback。"
+    if [ -n "$OLD_PREVIOUS_REL" ]; then register_legacy_manifest_if_exact "$OLD_PREVIOUS_REL" || true; fi
+    if rollback_registered_for_rel "$OLD_PREVIOUS_REL"; then
+      die "已是当前版本（vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致）但自检失败，没有切换。previous 已登记清单，可回滚：bash install.sh --rollback。"
+    fi
+    die "已是当前版本（vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致）但自检失败，没有切换。previous 无登记清单，不可自动回滚，请重跑一行安装修复。"
   fi
   write_install_state "$TARGET_REL" "$OLD_PREVIOUS_REL"
 else
@@ -881,13 +972,19 @@ if [ "$ALREADY_CURRENT" -eq 0 ]; then
 fi
 
 if [ "$REPAIRED" -eq 1 ] && [ "$ALREADY_CURRENT" -eq 0 ]; then
-  echo "同版本内容不一致，已装入独立目录并切换修复：vpsdazi $VPSDAZI_RELEASE_VERSION（$TARGET_REL）。旧目录保留为上一版本，可用 bash install.sh --rollback 回滚。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
+  if [ "${OLD_ROLLBACK_OK:-0}" -eq 1 ]; then
+    echo "同版本内容不一致，已装入独立目录并切换修复：vpsdazi $VPSDAZI_RELEASE_VERSION（$TARGET_REL）。旧目录保留为上一版本且已登记清单，可用 bash install.sh --rollback 回滚。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
+  else
+    echo "同版本内容不一致，已装入独立目录并切换修复：vpsdazi $VPSDAZI_RELEASE_VERSION（$TARGET_REL）。旧目录保留为上一版本，但无登记清单、不可自动回滚（下一次升级起才有可回滚点）。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
+  fi
 elif [ "$ALREADY_CURRENT" -eq 1 ]; then
   echo "已是当前版本：vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致且自检通过，未重装、没有生成旧副本。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
 else
   echo "安装完成：vpsdazi $VPSDAZI_RELEASE_VERSION（命令 $BIN_LINK，自检通过）"
-  if [ -n "$OLD_CURRENT_REL" ]; then
-    echo "旧版（$OLD_LABEL）保留为上一版本；新版有问题可用 bash install.sh --rollback 回滚。"
+  if [ -n "$OLD_CURRENT_REL" ] && [ "${OLD_ROLLBACK_OK:-0}" -eq 1 ]; then
+    echo "旧版（$OLD_LABEL）保留为上一版本且已登记清单；新版有问题可用 bash install.sh --rollback 回滚。"
+  elif [ -n "$OLD_CURRENT_REL" ]; then
+    echo "旧版（$OLD_LABEL）目录保留，但这次首次升级不可自动回滚（旧版无登记清单且与已知清单对不上）；下一次升级起才有可回滚的上一版本。"
   fi
 fi
 

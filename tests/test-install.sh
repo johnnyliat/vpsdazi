@@ -410,7 +410,7 @@ RC=$?
 if [ "$RC" -ne 0 ]; then ok "未来状态格式回滚拒绝"; else bad "未来状态格式回滚拒绝"; fi
 assert_eq "未来状态格式回滚拒绝 current 不变" "$CUR_BEFORE" "$(readlink "$PREFIX/lib/vpsdazi/current")"
 # v2 兼容：切换成功且进度原样保留，切换前快照留存
-printf 'version=2\nstarted_at=2026-01-01T00:00:00Z\nmode=new\nsnapshot=none\nbiz_listeners=unknown\nbiz_services=\nstep.1.state=success_verified\n' > "$STATE_TMP/oneclick-progress.txt"
+printf 'version=2\nstarted_at=2026-01-01T00:00:00Z\nmode=new\nsnapshot=none\nbiz_listeners=unknown\nbiz_services=\nstep.1.state=success_verified\nend=1\n' > "$STATE_TMP/oneclick-progress.txt"
 cp "$STATE_TMP/oneclick-progress.txt" "$TMP/progress-v2.txt"
 OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC_UP" VPSDAZI_STATE_DIR="$STATE_TMP" \
   VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --no-run 2>&1)
@@ -534,6 +534,34 @@ assert_contains "--help 说明 --local" "$OUT" "--local"
 assert_contains "--help 说明 --no-run" "$OUT" "--no-run"
 assert_contains "--help 说明 --rollback" "$OUT" "--rollback"
 
+
+# 对抗审阅：5.1.1 首升无登记清单——与已知清单完全一致补登记可回滚，
+# 对不上明说不可自动回滚。旧树从 pin commit 取（仓库内可达才测 exact）。
+LEGACY_PREFIX="$TMP/prefix-legacy"
+mkdir -p "$LEGACY_PREFIX/lib/vpsdazi/versions/5.2.0/bin" "$LEGACY_PREFIX/lib/vpsdazi/versions/5.1.1/bin" "$LEGACY_PREFIX/bin"
+printf '#!/bin/sh\necho vpsdazi 5.2.0\n' > "$LEGACY_PREFIX/lib/vpsdazi/versions/5.2.0/bin/vpsdazi"
+printf '#!/bin/sh\necho vpsdazi 5.1.1\n' > "$LEGACY_PREFIX/lib/vpsdazi/versions/5.1.1/bin/vpsdazi"
+chmod +x "$LEGACY_PREFIX/lib/vpsdazi/versions/5.2.0/bin/vpsdazi" "$LEGACY_PREFIX/lib/vpsdazi/versions/5.1.1/bin/vpsdazi"
+ln -s versions/5.2.0 "$LEGACY_PREFIX/lib/vpsdazi/current"
+ln -s versions/5.1.1 "$LEGACY_PREFIX/lib/vpsdazi/previous"
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_STATE_DIR="$TMP/legacy-state" VPSDAZI_INSTALL_PREFIX="$LEGACY_PREFIX" bash "$REPO_DIR/install.sh" --rollback 2>&1); RC=$?
+if [ "$RC" -ne 0 ]; then ok "审阅 5.1.1对不上清单拒绝回滚"; else bad "审阅 5.1.1对不上清单拒绝回滚"; fi
+assert_contains "审阅 5.1.1首升不可回滚明说" "$OUT" "不可自动回滚"
+if git -C "$REPO_DIR" cat-file -e "aeb0068fb38e8b5f14a13155f7732f2e83aae1ac^{commit}" 2>/dev/null; then
+  rm -rf "$LEGACY_PREFIX/lib/vpsdazi/versions/5.1.1"
+  mkdir -p "$LEGACY_PREFIX/lib/vpsdazi/versions/5.1.1"
+  sed -n '/^__LEGACY_511_MANIFEST_BEGIN__$/,/^__LEGACY_511_MANIFEST_END__$/p' "$REPO_DIR/install.sh" | sed '1d;$d' | while IFS=' ' read -r _rel _hash; do
+    mkdir -p "$LEGACY_PREFIX/lib/vpsdazi/versions/5.1.1/$(dirname "$_rel")"
+    git -C "$REPO_DIR" show "aeb0068fb38e8b5f14a13155f7732f2e83aae1ac:$_rel" > "$LEGACY_PREFIX/lib/vpsdazi/versions/5.1.1/$_rel"
+  done
+  chmod +x "$LEGACY_PREFIX/lib/vpsdazi/versions/5.1.1/bin/vpsdazi"
+  chmod -R go-w "$LEGACY_PREFIX"
+  OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_STATE_DIR="$TMP/legacy-state" VPSDAZI_INSTALL_PREFIX="$LEGACY_PREFIX" bash "$REPO_DIR/install.sh" --rollback 2>&1); RC=$?
+  assert_eq "审阅 5.1.1 exact补登记回滚成功" "0" "$RC"
+  assert_contains "审阅 5.1.1补登记明说" "$OUT" "已补登记"
+  if [ -f "$LEGACY_PREFIX/lib/vpsdazi/manifests/5.1.1.manifest" ]; then ok "审阅 5.1.1清单已登记"; else bad "审阅 5.1.1清单已登记"; fi
+  assert_eq "审阅 回滚后current为5.1.1" "versions/5.1.1" "$(readlink "$LEGACY_PREFIX/lib/vpsdazi/current")"
+fi
 
 # 安装锁并发：持锁时第二安装器应被拒（flock 全程）
 LOCK_TMP=$(mktemp -d)

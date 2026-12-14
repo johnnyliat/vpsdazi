@@ -130,6 +130,9 @@ case "$cmd" in
   enable)
     for u in "$@"; do case "$u" in --*) ;; *) mkdir -p "$S/enabled"; echo enabled > "$S/enabled/$u" ;; esac; done
     exit 0 ;;
+  disable)
+    for u in "$@"; do case "$u" in --*) ;; *) rm -f "$S/enabled/$u" ;; esac; done
+    exit 0 ;;
   is-enabled)
     if [ -f "$S/enabled/$1" ]; then cat "$S/enabled/$1"; exit 0; fi
     echo disabled; exit 1 ;;
@@ -744,6 +747,7 @@ run_case() { # <stdin(\n转义)> <函数> [参数...]
 }
 run_case_path() { # <PATH> <stdin> <函数> [参数...]
   local path="$1" input="$2"; shift 2
+  # shellcheck disable=SC2030 # 子shell内改PATH正是目的
   OUT=$(printf '%b' "$input" | ( PATH="$path"; export PATH; hash -r; "$@" ) 2>&1)
   : "$?"  # 退出码不作断言依据，只看输出
 }
@@ -1785,6 +1789,21 @@ assert_contains "SSH状态页密码登录最终生效行" "$OUT" '密码登录�
 assert_contains "SSH状态页 Fail2ban 术语首次解释" "$OUT" 'Fail2ban 是防爆破的'
 run_case '' vpscmd_ssh_status
 assert_not_contains "SSH状态页术语不重复刷屏" "$OUT" 'Fail2ban 是防爆破的'
+
+# 对抗审阅：show added 成功为空=确证无规则(rc1)，读不到=rc2；遗留 state 任意 timer 状态阻断启用
+reset_state
+put "$FAKE_STATE/ufw_state" 'inactive\n'
+put "$FAKE_STATE/ufw_rules" ''
+OUT=$(vpscmd_ufw_rule_exists 27182 tcp; echo "rc=$?")
+assert_contains "审阅 show added空确证无规则" "$OUT" "rc=1"
+reset_state
+mkdir -p "$VPSDAZI_STATE_DIR"
+printf 'unit=vpsdazi-ufw-restore-old\ndeadline_epoch=%s\n' "$(( $(date +%s) - 60 ))" > "$VPSDAZI_STATE_DIR/ufw-disable.state"
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "审阅 遗留UFW state过期仍阻断启用" "$OUT" "仍待恢复"
+assert_log_not_contains "审阅 遗留state未调用enable" '--force enable'
+if [ -f "$VPSDAZI_STATE_DIR/ufw-disable.state" ]; then ok "审阅 遗留state不删"; else bad "审阅 遗留state不删"; fi
+assert_not_contains "审阅 遗留提示不给裸停timer" "$OUT" "systemctl stop"
 
 echo ""
 echo "test-commands 通过 $PASS，失败 $FAIL"

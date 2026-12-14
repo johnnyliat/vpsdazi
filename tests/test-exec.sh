@@ -46,7 +46,7 @@ export VPSDAZI_STATE_DIR="$WORK/state"
 # 假命令提供，删掉假命令即真不存在；白名单只放无状态核心小工具。
 REALBIN="$WORK/realbin"
 mkdir -p "$REALBIN"
-for _cmd in awk basename cat chmod cmp cp cut date df dirname find flock grep \
+for _cmd in awk basename cat chmod chown cmp cp cut date df dirname find flock grep \
             head id ln ls mkdir mktemp mv nproc paste readlink rm script sed \
             sha256sum od sleep sort stat tail touch tr truncate uname wc; do
   _src=$(command -v "$_cmd" 2>/dev/null) && ln -s "$_src" "$REALBIN/$_cmd"
@@ -141,6 +141,9 @@ case "$1" in
       ssh.socket|sshd.socket)
         v=$(cat "$FAKE_STATE/ssh-socket-enabled" 2>/dev/null || echo disabled); echo "$v"
         [ "$v" = enabled ] && exit 0; exit 1 ;;
+      vpsdazi-safety-check.service)
+        if [ -f "$FAKE_STATE/boot-check-enabled" ]; then echo enabled; exit 0; fi
+        echo disabled; exit 1 ;;
     esac
     echo enabled; exit 0 ;;
   is-active)
@@ -239,6 +242,9 @@ case "$*" in
     ;;
   *"fail2ban"*)
     case "$1" in enable|start|restart|reload) case "$*" in *--now*|restart*|start*|reload*) touch "$FAKE_STATE/fail2ban-active" ;; esac ;; stop) rm -f "$FAKE_STATE/fail2ban-active" ;; esac
+    ;;
+  *"vpsdazi-safety-check.service"*)
+    case "$1" in enable) touch "$FAKE_STATE/boot-check-enabled" ;; disable) rm -f "$FAKE_STATE/boot-check-enabled" ;; esac
     ;;
   *zram*)
     mkdir -p "$VPSDAZI_SYSROOT/proc"
@@ -755,8 +761,8 @@ out=$(backup_file "$VPSDAZI_SYSROOT/etc/not-exist.conf" "testmod"); rc=$?
 assert_eq "none" "$out" "backup_file 文件不存在 echo none"
 assert_eq "0" "$rc" "backup_file 文件不存在返回 0"
 baseline_save >/dev/null
-out=$(baseline_show)
-assert_contains "$out" "D_OS_ID=debian" "baseline_save/show 保存关键字段"
+out=$(cat "$VPSDAZI_STATE_DIR/baseline.txt")
+assert_contains "$out" "D_OS_ID=debian" "baseline_save 保存关键字段"
 
 # ---------- sysroot / 确认 ----------
 assert_eq "$VPSDAZI_SYSROOT/etc/passwd" "$(sysroot_path /etc/passwd)" "测试模式 sysroot_path 加前缀"
@@ -1406,10 +1412,11 @@ _exec_is_tty() { return 0; }
 # APT 升级：预览数量清单、确认后升级、不 dist-upgrade、待重启提示
 reset_case
 printf 'openssl\ncurl\n' > "$FAKE_STATE/upgrade-list"
-out=$(printf 'y\n' | step_apt_upgrade 2>&1); rc=$?
+_EXEC_STEP_CONFIRMED="yes"
+out=$(step_apt_all </dev/null 2>&1); rc=$?
 assert_eq "0" "$rc" "APT 升级确认后成功"
-assert_contains "$out" "2 个已有软件包可以升级" "APT 升级预览数量"
-assert_contains "$out" "openssl" "APT 升级预览清单摘要"
+assert_contains "$out" "原预览 2 个" "APT 升级预览数量"
+assert_contains "$out" "升级命令完成" "APT 升级预览清单摘要"
 assert_file_contains "$FAKE_LOG" "apt-get -s upgrade" "APT 升级先模拟预览"
 assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 upgrade --no-remove -y" "APT 升级用 apt-get upgrade"
 if grep -q "dist-upgrade\|full-upgrade" "$FAKE_LOG"; then not_ok "APT 升级不用 dist-upgrade"; else ok "APT 升级不用 dist-upgrade"; fi
@@ -1418,28 +1425,31 @@ reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 mkdir -p "$VPSDAZI_SYSROOT/var/run"
 touch "$VPSDAZI_SYSROOT/var/run/reboot-required"
-out=$(printf 'y\n' | step_apt_upgrade 2>&1); rc=$?
+_EXEC_STEP_CONFIRMED="yes"
+out=$(step_apt_all </dev/null 2>&1); rc=$?
 assert_contains "$out" "待重启" "APT 升级后提示待重启（有标记）"
 assert_contains "$out" "不会自动重启" "APT 升级不自动重启"
 reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
-out=$(printf '\n' | step_apt_upgrade 2>&1); rc=$?
-assert_eq "2" "$rc" "APT 升级回车取消"
+D_PROTECT_MODE=yes
+out=$(printf '\n' | step_apt_all 2>&1); rc=$?
+assert_eq "0" "$rc" "APT 已有业务合并确认回车只补包不升级"
 if grep -q "apt-get -o DPkg::Lock::Timeout=60 upgrade --no-remove -y" "$FAKE_LOG"; then not_ok "APT 升级取消不执行"; else ok "APT 升级取消不执行"; fi
 reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 D_PROTECT_MODE=yes
-out=$(printf '\n' | step_apt_upgrade 2>&1); rc=$?
-assert_eq "2" "$rc" "APT 保护模式升级单独确认回车取消"
-assert_contains "$out" "谨慎修改" "APT 已有业务升级说明影响服务"
+out=$(printf '\n' | step_apt_all 2>&1); rc=$?
+assert_eq "0" "$rc" "APT 保护模式合并确认回车跳过升级"
+assert_contains "$out" "已有业务" "APT 已有业务升级说明影响服务"
 assert_contains "$out" "影响业务" "APT 保护模式升级说明业务影响"
 reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 touch "$FAKE_STATE/fail-apt-upgrade"
-out=$(step_apt_upgrade <<<"y" 2>&1); rc=$?
+_EXEC_STEP_CONFIRMED="yes"
+out=$(step_apt_all </dev/null 2>&1); rc=$?
 # 上面在子 shell 里跑，分类变量拿不回来；同条件直跑一次验分类
-_EXEC_APT_UPDATED="yes"
-step_apt_upgrade <<<"y" >/dev/null 2>&1
+_EXEC_APT_UPDATED="yes"; _EXEC_STEP_CONFIRMED="yes"
+step_apt_all </dev/null >/dev/null 2>&1
 assert_eq "1" "$rc" "APT 升级失败该步失败"
 assert_contains "$out" "部分修改保留" "APT 升级失败文案为部分保留"
 assert_contains "$_EXEC_STEP_FAIL_CLASS" "partial" "APT 升级失败分类 partial"
@@ -1763,18 +1773,18 @@ assert_contains "$plan_out" "blocked|bbr" "BBR 容器 blocked 不适用"
 # APT 升级拍板：新机整体确认直接全升级，已有业务单独确认
 reset_case
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
-_EXEC_BATCH_CONFIRMED="yes"; _EXEC_APT_UPDATED="yes"
-out=$(step_apt_upgrade </dev/null 2>&1); rc=$?
+_EXEC_STEP_CONFIRMED="yes"; _EXEC_APT_UPDATED="yes"
+out=$(step_apt_all </dev/null 2>&1); rc=$?
 assert_eq "0" "$rc" "APT 新机整体确认后直接全升级不单独问"
-assert_contains "$out" "直接全部升级" "APT 新机全升级说明"
+assert_contains "$out" "升级命令完成" "APT 新机全升级说明"
 reset_case
 D_PROTECT_MODE=yes
 plan_out=$(plan_actions)
 assert_contains "$plan_out" "optional|apt-upgrade" "APT 已有业务升级单独确认 optional"
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
-_EXEC_BATCH_CONFIRMED="yes"; _EXEC_APT_UPDATED="yes"
-out=$(printf '\n' | step_apt_upgrade 2>&1); rc=$?
-assert_eq "2" "$rc" "APT 已有业务整体确认后仍单独确认可取消"
+_EXEC_APT_UPDATED="yes"
+out=$(printf '\n' | step_apt_all 2>&1); rc=$?
+assert_eq "0" "$rc" "APT 已有业务合并确认回车跳过升级只补包"
 
 # 4) Swap 文件系统/磁盘/fstab
 reset_case
@@ -2094,13 +2104,13 @@ reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
 printf 'Port 22\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
 cat > "$FAKEBIN/ufw" <<'EOS'
-#!/usr/bin/env bash
+#!/bin/sh
 echo "ufw $*" >> "$FAKE_LOG"
 case "$1" in status) echo "Status: active"; echo "22/tcp ALLOW Anywhere";; allow) exit 1;; esac
 exit 0
 EOS
 chmod +x "$FAKEBIN/ufw"; hash -r
-_EXEC_STEP_CONFIRMED=yes; D_FW=ufw-active; D_LISTENERS=22; D_SSH_PORTS=22
+_EXEC_STEP_CONFIRMED=yes; D_FW=ufw-active; D_LISTENERS=22; D_SSH_PORTS=22; D_SSH_SOCKET=no; D_IPV6_GLOBAL=no; D_SSH_MATCH=no
 out=$(step_ssh_port 27182 <<< "y" 2>&1); rc=$?
 assert_eq "1" "$rc" "ufw allow失败步失败"
 if grep -q 'systemctl stop .*\.timer' "$FAKE_LOG"; then ok "ufw allow失败取消安全网定时器"; else not_ok "ufw allow失败取消安全网定时器"; fi
@@ -2190,8 +2200,7 @@ if [ -L "$out" ] && grep -q 'nonexistent-target-xyz' "$VPSDAZI_STATE_DIR/backups
 
 
 # --- 4.0.0 深挖回归 ---
-if _exec_has_cap NET_ADMIN; then ok "has_cap纯bash可判" ; else ok "has_cap纯bash可判（无cap返回1）"; fi
-if grep -q 'python3 -c' core/exec.sh; then bad "has_cap不依赖python3"; else ok "has_cap不依赖python3"; fi
+if grep -q '_exec_has_cap' core/exec.sh; then bad "has_cap死代码已删"; else ok "has_cap死代码已删"; fi
 out=$(printf "['22', '2222']\n" | _exec_f2b_list_parse | paste -sd, -); assert_eq "22,2222" "$out" "fail2ban列表格式解析"
 out=$(printf "['ufw']\n" | _exec_f2b_list_parse); assert_eq "ufw" "$out" "fail2ban actions列表格式"
 out=$(printf 'table inet f {\n chain input {\n  type filter hook input priority 0; policy drop;\n }\n}\ntable ip f {\n chain input {\n  type filter hook input priority 0; policy reject;\n }\n}\n' | _exec_nft_drop_chains_parse | wc -l | tr -d ' ')
@@ -2439,6 +2448,12 @@ assert_contains "$_EXEC_STEP_DETAIL" "timer" "R5 说明timer问题"
 # ---------- 5.0 新交互回归 ----------
 # 九步全进入不静默跳过 + 已符合可重配入口 + 业务机分步推荐 + 八分映射
 reset_case
+echo 1 > "$FAKE_STATE/ufw-active"; printf '22/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+touch "$FAKE_STATE/fail2ban-active"
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d" "$VPSDAZI_SYSROOT/root/.ssh"
+printf '# vpsdazi\n[sshd]\nport = 22\nmaxretry = 5\nfindtime = 600\nbantime = 3600\nignoreip = 127.0.0.1/8 ::1\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf"
+printf '%s\n' "$VALID_KEY" > "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"
 out=$(
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() { set_d_defaults; D_PROTECT_MODE=yes; D_TIMEZONE=Asia/Shanghai; D_TIMESYNC=yes; D_JOURNAL_LIMIT=100M; D_SWAP_MB=2048; D_BBR=bbr; D_SSH_PASSWORD=no; D_FW=ufw-active; D_FAIL2BAN=active; }
@@ -2855,6 +2870,9 @@ rm -f "$KEYBIN/rm"
 reset_case
 echo 1 > "$FAKE_STATE/ufw-active"
 printf '30069/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+mkdir -p "$VPSDAZI_SYSROOT/root/.ssh"
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf"
+printf '%s\n' "$VALID_KEY" > "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"
 out=$(
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SSH_PASSWORD=no; D_SSH_PORTS=30069; D_FAIL2BAN=absent; D_FW=ufw-active; }
@@ -2929,7 +2947,7 @@ assert_contains "$(cat "$WORK/choose-out")" "[2] 跳过这步，不设置" "5.2.
 
 # 模式判定：unknown 默认已有业务，切换覆盖只改推荐不改事实
 reset_case
-D_PROTECT_MODE=unknown; D_PROTECT_REASONS=unknown-evidence
+D_PROTECT_MODE=unknown; D_PROTECT_REASONS="unknown-evidence"
 if _exec_is_business; then ok "5.2.0 证据 unknown 默认按已有业务"; else not_ok "5.2.0 证据 unknown 默认按已有业务"; fi
 _EXEC_MODE_OVERRIDE=new
 if _exec_is_business; then not_ok "5.2.0 切换覆盖后按新机推荐"; else ok "5.2.0 切换覆盖后按新机推荐"; fi
@@ -3149,6 +3167,7 @@ reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ufw" "$VPSDAZI_SYSROOT/usr/share/zoneinfo/Asia"
 ln -s /usr/share/zoneinfo/Asia/Shanghai "$VPSDAZI_SYSROOT/etc/localtime"
 printf 'ENABLED=no\n' > "$VPSDAZI_SYSROOT/etc/ufw/ufw.conf"
+set_d_defaults
 _exec_snapshot_capture "oneclick"; rc=$?
 assert_eq "0" "$rc" "5.2.0 快照拍摄成功"
 snap_dir="$_EXEC_SNAPSHOT_DIR"
@@ -3240,6 +3259,7 @@ assert_eq "600" "$(stat -c %a "$VPSDAZI_STATE_DIR/handover.txt")" "5.2.0 交接�
 
 # 续跑全流程：上次完成 1-3 步，续跑跳过并标注，从第 4 步继续到完成清进度
 reset_case
+for _p in "${_EXEC_BASE_PACKAGES[@]}"; do touch "$FAKE_STATE/installed-$_p"; done
 mkdir -p "$VPSDAZI_STATE_DIR"
 cat > "$VPSDAZI_STATE_DIR/oneclick-progress.txt" <<'EOF'
 version=2
@@ -3249,12 +3269,13 @@ mode=new
 snapshot=none
 biz_listeners=unknown
 biz_services=
-step.1.state=skipped
-step.1.detail=你选择跳过这步，软件源和组件不改
+step.1.state=keep
+step.1.detail=基础包齐全，保持现状
 step.2.state=keep
 step.2.detail=上海时区且时间已同步，保持现状
 step.3.state=already_ok
 step.3.detail=日志上限已合理
+end=1
 EOF
 out=$(
   # shellcheck disable=SC2329
@@ -3275,7 +3296,7 @@ _EXEC_RESULTS=(); _EXEC_RESULT_STATES=(); _EXEC_RESULT_KEYS=(); _EXEC_RESULT_PLA
 _oc_prog_reset
 OC_PROG_STARTED_AT="2026-12-14 20:00:00"; OC_PROG_MODE="new"
 OC_PROG_STEP_STATE[1]="partial"; OC_PROG_STEP_DETAIL[1]="装包部分完成"
-for _n in 2 3 4 5 6 7 8 9; do OC_PROG_STEP_STATE[$_n]="skipped"; OC_PROG_STEP_DETAIL[$_n]="跳过"; done
+for _n in 2 3 4 5 6 7 8 9; do OC_PROG_STEP_STATE[_n]="skipped"; OC_PROG_STEP_DETAIL[_n]="跳过"; done
 oneclick_progress_save
 _EXEC_PROGRESS_ACTIVE="yes"
 _exec_record_result "更新软件源与组件" "partial" "apt-all" "apply" "装包部分完成"
@@ -3317,10 +3338,15 @@ _oc_prog_reset
 OC_PROG_STEP_STATE[6]="success_verified"
 D_SSH_PASSWORD=yes
 if _exec_progress_step_still_valid 6; then not_ok "5.2.0 续跑过期记录不跳过（密码已恢复开着）"; else ok "5.2.0 续跑过期记录不跳过（密码已恢复开着）"; fi
-D_SSH_PASSWORD=no
+mkdir -p "$VPSDAZI_SYSROOT/root/.ssh"
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf"
+printf '%s\n' "$VALID_KEY" > "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"
+D_SSH_PASSWORD=no; D_SSH_PUBKEY=yes; D_SSH_MATCH=no
 if _exec_progress_step_still_valid 6; then ok "5.2.0 续跑记录与实际一致才跳过"; else not_ok "5.2.0 续跑记录与实际一致才跳过"; fi
 OC_PROG_STEP_STATE[6]="skipped"; D_SSH_PASSWORD=yes
-if _exec_progress_step_still_valid 6; then ok "5.2.0 用户跳过决定续跑仍跳过"; else not_ok "5.2.0 用户跳过决定续跑仍跳过"; fi
+if _exec_progress_step_still_valid 6; then not_ok "审阅 skipped 目标未达续跑不无条件跳过"; else ok "审阅 skipped 目标未达续跑不无条件跳过"; fi
+D_SSH_PASSWORD=no
+if _exec_progress_step_still_valid 6; then ok "审阅 skipped 目标已达续跑可跳过"; else not_ok "审阅 skipped 目标已达续跑可跳过"; fi
 # 安全网门禁：timer 还在倒计时暂停叠加改动
 reset_case
 mkdir -p "$VPSDAZI_STATE_DIR"
@@ -3328,13 +3354,14 @@ printf 'unit=vpsdazi-ssh-restore-test\ndeadline_epoch=%s\n' "$(( $(date +%s) + 6
 touch "$FAKE_STATE/timer-vpsdazi-ssh-restore-test.timer"
 out=$(printf '\n' | _exec_safety_net_gate 2>&1); rc=$?
 assert_eq "1" "$rc" "5.2.0 安全网倒计时门禁暂停"
-assert_contains "$out" "安全网还在倒计时" "5.2.0 安全网门禁说明"
+assert_contains "$out" "安全网待恢复" "5.2.0 安全网门禁说明"
 assert_contains "$out" "vpsdazi history" "5.2.0 安全网门禁给程序内取消入口"
 rm -f "$FAKE_STATE/timer-vpsdazi-ssh-restore-test.timer"
 printf 'unit=vpsdazi-ssh-restore-test\ndeadline_epoch=%s\n' "$(( $(date +%s) - 60 ))" > "$VPSDAZI_STATE_DIR/ssh-restore-port.state"
-out=$(_exec_safety_net_gate 2>&1); rc=$?
-assert_eq "0" "$rc" "5.2.0 安全网已到期不阻断"
-assert_contains "$out" "可能已被自动恢复" "5.2.0 安全网已恢复场景提示重检"
+out=$(printf '\n' | _exec_safety_net_gate 2>&1); rc=$?
+assert_eq "1" "$rc" "5.2.0 安全网已到期仍阻断不叠加"
+assert_contains "$out" "已过恢复时刻" "5.2.0 安全网过期明示待恢复"
+assert_exists "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "5.2.0 安全网过期不删state"
 # 回滚冲突：外部改过的文件预览明示冲突
 reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d"
@@ -3573,6 +3600,90 @@ case "$out" in *面板*) not_ok "C1 B 下一步不泛提醒面板端口" ;; *) o
 reset_case
 _EXEC_RESULTS=(); _EXEC_RESULT_STATES=(); _EXEC_RESULT_KEYS=(); _EXEC_RESULT_PLANNED=(); _EXEC_RESULT_DETAILS=()
 assert_eq "" "$(_exec_next_steps_print 2>&1)" "C1 B 无事项不写下一步段"
+
+# ---------- 对抗审阅修复回归 ----------
+# P0-02 全仓 grep：生产代码/文案不给裸停安全网 timer 指令，
+# 裸 stop 只许在统一取消/arm-abort 实现内（exec/commands 各一处机制）。
+# shellcheck disable=SC2016 # 字面匹配源码
+if grep -RInE '手动.*systemctl stop [^ ]*\.timer|systemctl stop \$\{?[_A-Za-z]*\}?\.timer' bin core install.sh | grep -v 'core/exec.sh.*systemctl stop "\${unit}.timer"\|core/exec.sh.*systemctl stop "$1.timer"\|core/exec.sh.*systemctl stop "\${_EXEC_UFW_TIMER_UNIT}.timer"\|core/commands.sh.*systemctl stop "\${unit}.timer"' | grep -q .; then
+  not_ok "审阅 P0-02 全仓无裸停安全网指令"
+else ok "审阅 P0-02 全仓无裸停安全网指令"; fi
+if grep -RIn '手动 systemctl stop\|手动取消：systemctl stop\|确认保留再手动取消' bin core install.sh | grep -q .; then
+  not_ok "审阅 P0-02 无手动停 timer 文案"
+else ok "审阅 P0-02 无手动停 timer 文案"; fi
+# state 在即待恢复：timer inactive/过期非交互阻断且保留 state+fired
+reset_case; mkdir -p "$VPSDAZI_STATE_DIR"
+printf 'unit=vpsdazi-ssh-restore-x\ndeadline_epoch=%s\n' "$(( $(date +%s) - 60 ))" > "$VPSDAZI_STATE_DIR/ssh-restore-port.state"
+touch "$VPSDAZI_STATE_DIR/ssh-restore-port.state.vpsdazi-ssh-restore-x.fired"
+out=$(printf '\n' | _exec_safety_net_gate 2>&1); rc=$?
+assert_eq "1" "$rc" "审阅 安全网过期 gate 阻断"
+assert_exists "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "审阅 安全网过期不删 state"
+assert_exists "$VPSDAZI_STATE_DIR/ssh-restore-port.state.vpsdazi-ssh-restore-x.fired" "审阅 安全网过期不删 fired"
+# 恢复 service 执行中：统一取消返回 2 且保留 state
+reset_case; mkdir -p "$VPSDAZI_STATE_DIR"
+printf 'unit=vpsdazi-ssh-restore-y\ndeadline_epoch=%s\n' "$(( $(date +%s) + 600 ))" > "$VPSDAZI_STATE_DIR/ssh-restore-port.state"
+touch "$FAKE_STATE/timer-vpsdazi-ssh-restore-y.timer"
+# fake systemctl 对 vpsdazi-*.service 恒 inactive，临时覆盖成 active
+out=$(
+  systemctl() { case "$*" in *"is-active vpsdazi-ssh-restore-y.service") echo active;; *"is-active"*) echo inactive;; *) echo "systemctl $*" >> "$FAKE_LOG";; esac; }
+  _exec_safety_cancel_state "$VPSDAZI_STATE_DIR/ssh-restore-port.state"; echo "rc=$?"
+)
+assert_contains "$out" "rc=2" "审阅 恢复 service 执行中取消返回2"
+assert_exists "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "审阅 恢复执行中保留 state"
+# UFW 读不到 vs 无规则 vs DENY 遮蔽三态
+reset_case; echo 1 > "$FAKE_STATE/ufw-active"; : > "$FAKE_STATE/ufw-rules"
+_exec_ufw_allow_in_anywhere 27182 tcp; rc=$?
+assert_eq "1" "$rc" "审阅 UFW 确证无规则 rc=1"
+printf '27182/tcp DENY IN Anywhere\n27182/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+_exec_ufw_allow_in_anywhere 27182 tcp; rc=$?
+assert_eq "3" "$rc" "审阅 UFW DENY 遮蔽 rc=3"
+cat > "$FAKEBIN/ufw" <<'EOS'
+#!/bin/sh
+echo "ufw $*" >> "$FAKE_LOG"
+exit 1
+EOS
+chmod +x "$FAKEBIN/ufw"; hash -r
+_exec_ufw_allow_in_anywhere 27182 tcp; rc=$?
+assert_eq "2" "$rc" "审阅 UFW 读不到 rc=2 不当无规则"
+# 已符合目标核对：第6步须公钥文件+kbd，第9步 jail 盯当前端口
+reset_case
+mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d" "$VPSDAZI_SYSROOT/root/.ssh"
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf"
+D_SSH_PASSWORD=no; D_SSH_PUBKEY=yes; D_SSH_MATCH=no
+if _exec_step6_target_ok; then not_ok "审阅 第6步无公钥文件不当已符合"; else ok "审阅 第6步无公钥文件不当已符合"; fi
+printf '%s\n' "$VALID_KEY" > "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"
+if _exec_step6_target_ok; then ok "审阅 第6步公钥+kbd齐才已符合"; else not_ok "审阅 第6步公钥+kbd齐才已符合（$_EXEC_TARGET_REASON）"; fi
+reset_case
+D_SSH_PORTS=27182; D_FAIL2BAN=active; touch "$FAKE_STATE/fail2ban-active"
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+printf '# vpsdazi\n[sshd]\nport = 22\nmaxretry = 5\nfindtime = 600\nbantime = 3600\nignoreip = 127.0.0.1/8 ::1\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+if _exec_step9_target_ok; then not_ok "审阅 第9步 jail 没盯当前端口不当已符合"; else ok "审阅 第9步 jail 没盯当前端口不当已符合"; fi
+sed -i 's/^port = .*/port = 27182/' "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+if _exec_step9_target_ok; then ok "审阅 第9步 jail 盯当前端口才已符合"; else not_ok "审阅 第9步 jail 盯当前端口才已符合（$_EXEC_TARGET_REASON）"; fi
+# effective ignoreip 缺 token 不验证通过
+if _exec_f2b_ignoreip_verified 127.0.0.1/8 ::1 203.0.113.5; then not_ok "审阅 effective ignoreip 缺项不通过"; else ok "审阅 effective ignoreip 缺项不通过"; fi
+if _exec_f2b_ignoreip_verified 127.0.0.1/8 ::1; then ok "审阅 effective ignoreip 齐全通过"; else not_ok "审阅 effective ignoreip 齐全通过"; fi
+# 快照冲突：无 managed 记录但与快照不同也报冲突；mode/owner 恢复验证
+reset_case
+printf 'original\n' > "$VPSDAZI_SYSROOT/etc/hosts"; chmod 640 "$VPSDAZI_SYSROOT/etc/hosts"
+set_d_defaults
+_exec_snapshot_capture "oneclick"; snap_dir="$_EXEC_SNAPSHOT_DIR"
+assert_file_contains "$snap_dir/manifest.tsv" "640" "审阅 快照记录 mode"
+printf 'external-change\n' > "$VPSDAZI_SYSROOT/etc/hosts"; chmod 644 "$VPSDAZI_SYSROOT/etc/hosts"
+assert_contains "$(_exec_snapshot_conflicts "$snap_dir")" "/etc/hosts" "审阅 无managed记录外部改动报冲突"
+sed -i 's/^fail2ban_active=.*/fail2ban_active=unknown/' "$snap_dir/meta.txt"
+out=$(printf 'y\n' | exec_snapshot_restore "$snap_dir" 2>&1); rc=$?
+# UFW/Fail2ban/timer 快照 unknown 时不报完成（rc=1），但文件应已恢复
+assert_file_contains "$VPSDAZI_SYSROOT/etc/hosts" "original" "审阅 快照恢复文件内容"
+assert_eq "640" "$(stat -c %a "$VPSDAZI_SYSROOT/etc/hosts")" "审阅 快照恢复 mode 验证"
+case "$out" in *"回滚完成并验证"*) not_ok "审阅 快照 unknown 不报回滚完成" ;; *) ok "审阅 快照 unknown 不报回滚完成" ;; esac
+# 交接单落盘失败置失败：state 目录只读模拟（软链接目标拒绝）
+reset_case
+mkdir -p "$VPSDAZI_STATE_DIR"; ln -s /etc/hostname "$VPSDAZI_STATE_DIR/handover.txt"
+_EXEC_RESULTS=(); _EXEC_RESULT_STATES=(); _EXEC_RESULT_KEYS=(); _EXEC_RESULT_PLANNED=(); _EXEC_RESULT_DETAILS=()
+out=$(_exec_handover_emit 2>&1); rc=$?
+assert_eq "1" "$rc" "审阅 交接单落盘失败返回失败"
+assert_contains "$out" "交接单没存成" "审阅 交接单落盘失败明说"
 
 # ---------- 汇总 ----------
 echo ""

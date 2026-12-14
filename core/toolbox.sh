@@ -1419,12 +1419,75 @@ tool_xui_ensure_sqlite3() {
 
 # 备份内部实现：$1=ask 时先确认。成功后 TOOL_XUI_LAST_BACKUP 为备份目录。
 TOOL_XUI_LAST_BACKUP=""
+# 恢复文件原子安装：源/目标软链接拒绝，临时文件+chmod+mv+cmp 验证。
+tool_xui_install_file() { # src dst mode
+  local src="$1" dst="$2" mode="${3:-600}" tmp
+  if [ -L "$src" ] || [ ! -f "$src" ]; then echo "拒绝：源文件是软链接或不存在：$src" >&2; return 1; fi
+  if [ -L "$dst" ] || [ -L "$(dirname "$dst")" ]; then echo "拒绝：目标或其目录是软链接，不写穿：$dst" >&2; return 1; fi
+  mkdir -p "$(dirname "$dst")" || return 1
+  [ -L "$(dirname "$dst")" ] && { echo "拒绝：目标目录是软链接：$(dirname "$dst")" >&2; return 1; }
+  tmp=$(mktemp "$(dirname "$dst")/.vpsdazi-xui.XXXXXX") || return 1
+  if ! cp "$src" "$tmp" || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$dst"; then
+    rm -f "$tmp"; return 1
+  fi
+  cmp -s "$src" "$dst" || return 1
+  [ "$(stat -c '%a' "$dst" 2>/dev/null)" = "$mode" ] || return 1
+  return 0
+}
+# 数据库整组恢复（db+wal+shm）：有 WAL 且 sqlite3 在场先在临时目录
+# 合并成单库再装（WAL 内容不丢）；无 sqlite3 则三件套逐个原子装并
+# cmp 验证。目标 wal/shm 只在合并库装好后删，删失败算恢复失败。
+tool_xui_install_db() { # src_db dst_db
+  local src="$1" dst="$2" tmpdir merged
+  if [ -L "$src" ] || [ -L "$src-wal" ] || [ -L "$src-shm" ]; then
+    echo "拒绝：备份数据库/WAL/SHM 是软链接：$src" >&2; return 1
+  fi
+  if [ -L "$dst" ] || [ -L "$dst-wal" ] || [ -L "$dst-shm" ] || [ -L "$(dirname "$dst")" ]; then
+    echo "拒绝：目标数据库/WAL/SHM 或目录是软链接，不写穿：$dst" >&2; return 1
+  fi
+  if [ -f "$src-wal" ] && command -v sqlite3 >/dev/null 2>&1; then
+    tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-xui-restore.XXXXXX") || return 1
+    chmod 700 "$tmpdir" || { rm -rf "$tmpdir"; return 1; }
+    if ! cp "$src" "$tmpdir/x-ui.db" || ! cp "$src-wal" "$tmpdir/x-ui.db-wal" \
+       || ! { [ ! -f "$src-shm" ] || cp "$src-shm" "$tmpdir/x-ui.db-shm"; }; then
+      rm -rf "$tmpdir"; return 1
+    fi
+    merged="$tmpdir/merged.db"
+    if ! sqlite3 "$tmpdir/x-ui.db" ".backup '$merged'" 2>/dev/null \
+       || [ ! -s "$merged" ] \
+       || [ "$(sqlite3 "$merged" 'PRAGMA integrity_check;' 2>/dev/null | head -n1)" != "ok" ]; then
+      rm -rf "$tmpdir"; echo "WAL 合并或完整性检查失败，未覆盖现有数据库。" >&2; return 1
+    fi
+    if ! tool_xui_install_file "$merged" "$dst" 600; then rm -rf "$tmpdir"; return 1; fi
+    rm -rf "$tmpdir"
+    rm -f "$dst-wal" "$dst-shm" || return 1
+    [ ! -e "$dst-wal" ] && [ ! -e "$dst-shm" ] || return 1
+    return 0
+  fi
+  # 无 WAL 或无 sqlite3：三件套整组装，缺哪件删目标对应件并验证
+  tool_xui_install_file "$src" "$dst" 600 || return 1
+  if [ -f "$src-wal" ]; then
+    tool_xui_install_file "$src-wal" "$dst-wal" 600 || return 1
+  else
+    rm -f "$dst-wal" || return 1; [ ! -e "$dst-wal" ] || return 1
+  fi
+  if [ -f "$src-shm" ]; then
+    tool_xui_install_file "$src-shm" "$dst-shm" 600 || return 1
+  else
+    rm -f "$dst-shm" || return 1; [ ! -e "$dst-shm" ] || return 1
+  fi
+  return 0
+}
 tool_xui_backup_internal() {
   local ask="${1:-}"
   local db cfg etc_dir dest_dir stamp
   db=$(tool_sysroot_path /etc/x-ui/x-ui.db)
   cfg=$(tool_sysroot_path /usr/local/x-ui/bin/config.json)
   etc_dir=$(tool_sysroot_path /etc/x-ui)
+  if [ -L "$db" ] || [ -L "$db-wal" ] || [ -L "$db-shm" ] || [ -L "$etc_dir" ] || [ -L "$cfg" ]; then
+    echo "拒绝备份：数据库/WAL/SHM、etc 目录或 config.json 是软链接，不跟随备份以免备错文件。先人工核对链接目标。" >&2
+    return 1
+  fi
   if [ ! -f "$db" ]; then
     echo "没找到数据库 $db，无法备份（可能没装或装在别的位置）。没有生成备份。" >&2
     return 1
@@ -1462,6 +1525,11 @@ tool_xui_backup_internal() {
   # 无 sqlite3 时仅当服务已停止才复制；测试模式用复制（隔离假数据）。
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -z "${VPSDAZI_TEST_XUI_STATE:-}" ]; then
     cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { echo "数据库复制失败。" >&2; return 1; }
+    for _w in "$db-wal" "$db-shm"; do
+      if [ -f "$_w" ]; then
+        cp "$_w" "$dest_dir/etc-x-ui/$(basename "$_w")" || { echo "WAL/SHM 复制失败：$_w（备份不完整，已中止）" >&2; rm -rf "$dest_dir"; return 1; }
+      fi
+    done
   elif command -v sqlite3 >/dev/null 2>&1 && [ "${VPSDAZI_TEST_NO_SQLITE3:-}" != "1" ]; then
     if sqlite3 "$db" ".backup '$dest_dir/etc-x-ui/x-ui.db'" 2>/dev/null \
        && [ -s "$dest_dir/etc-x-ui/x-ui.db" ] \
@@ -1499,6 +1567,7 @@ tool_xui_backup_internal() {
   fi
   if [ -d "$etc_dir" ]; then
     for f in "$etc_dir"/*.pem "$etc_dir"/*.crt "$etc_dir"/*.key "$etc_dir"/*.cer; do
+      if [ -L "$f" ]; then echo "拒绝备份：证书/密钥是软链接：$f（不跟随，备份中止）" >&2; rm -rf "$dest_dir"; return 1; fi
       [ -f "$f" ] || continue
       base=$(basename "$f")
       if cp "$f" "$dest_dir/etc-x-ui/$base"; then
@@ -1577,10 +1646,19 @@ tool_xui_verify_backup() {
     echo "  数据库缺失或为空，备份不完整。" >&2
     ok=0
   fi
-  if [ -f "$dir/manifest.sha256" ]; then
+  if [ -L "$dir" ] || [ -L "$db" ] || [ -L "$db-wal" ] || [ -L "$db-shm" ]; then
+    echo "  备份目录或数据库/WAL/SHM 是软链接，拒绝验证/恢复。" >&2; ok=0
+  fi
+  if [ -f "$dir/manifest.sha256" ] && [ ! -L "$dir/manifest.sha256" ]; then
     local hash path actual
     while IFS=' ' read -r hash path; do
       [ -n "${hash:-}" ] || continue
+      case "$path" in
+        etc-x-ui/*|usr-local-x-ui-bin/*) ;;
+        *) echo "  清单路径不在允许布局内：$path" >&2; ok=0; continue ;;
+      esac
+      case "$path" in *..*|/*) echo "  清单路径不安全：$path" >&2; ok=0; continue ;; esac
+      if [ -L "$dir/$path" ]; then echo "  清单文件是软链接，拒绝：$path" >&2; ok=0; continue; fi
       if [ ! -s "$dir/$path" ]; then
         echo "  清单文件缺失或为空：$path" >&2
         ok=0
@@ -1597,7 +1675,7 @@ tool_xui_verify_backup() {
     done < "$dir/manifest.sha256"
     [ "$ok" -eq 1 ] && echo "  清单校验和全部对上。"
   else
-    echo "  没有 manifest.sha256，文件完整性无法逐项确认（旧版备份）。" >&2
+    echo "  没有 manifest.sha256 或它是软链接，文件完整性无法逐项确认（旧版备份）。" >&2
     ok=0
   fi
   if [ -s "$db" ] && command -v sqlite3 >/dev/null 2>&1; then
@@ -1685,6 +1763,27 @@ tool_xui_restore() {
 # 先验证完整性，危险确认后先备份现状，恢复后验证，失败退回现状备份。
 tool_xui_restore_dir() {
   local dir="$1"
+  # 软链接先拒绝（确认/备份现状/停服之前）：源 cfg/cert/db 与目标
+  # etc/cfg/cert 任一是链接都不恢复，不写穿到别处。
+  local _src_db="$dir/etc-x-ui/x-ui.db" _f
+  [ -f "$_src_db" ] || _src_db="$dir/x-ui.db"
+  local _dst_etc _dst_cfg
+  _dst_etc=$(tool_sysroot_path /etc/x-ui); _dst_cfg=$(tool_sysroot_path /usr/local/x-ui/bin/config.json)
+  if [ -L "$dir" ] || [ -L "$_src_db" ] || [ -L "$_src_db-wal" ] || [ -L "$_src_db-shm" ] \
+     || [ -L "$dir/usr-local-x-ui-bin/config.json" ] \
+     || [ -L "$_dst_etc" ] || [ -L "$_dst_cfg" ] || [ -L "$(dirname "$_dst_cfg")" ]; then
+    echo "拒绝恢复：备份或目标的数据库/config/目录是软链接，不写穿。先人工核对链接目标，没有动现有 3x-ui。" >&2
+    tool_history run "xui restore symlink-refused"
+    return 1
+  fi
+  for _f in "$dir"/etc-x-ui/*.pem "$dir"/etc-x-ui/*.crt "$dir"/etc-x-ui/*.key "$dir"/etc-x-ui/*.cer \
+            "$_dst_etc"/*.pem "$_dst_etc"/*.crt "$_dst_etc"/*.key "$_dst_etc"/*.cer; do
+    if [ -L "$_f" ]; then
+      echo "拒绝恢复：证书/密钥是软链接：$_f。先人工核对链接目标，没有动现有 3x-ui。" >&2
+      tool_history run "xui restore symlink-refused"
+      return 1
+    fi
+  done
   # 验证要 sqlite3 查完整性：缺失先补装，不让用户选了恢复被挡回
   tool_xui_ensure_sqlite3 || true
   if ! tool_xui_verify_backup "$dir"; then
@@ -1731,26 +1830,21 @@ tool_xui_restore_dir() {
     fi
     echo "已确认停服（状态：${stopped_state:-inactive}），开始覆盖恢复。"
   fi
-  mkdir -p "$etc_dst" "$(dirname "$db_dst")" || { echo "建目标目录失败，恢复中止。" >&2; return 1; }
-  local restore_ok=1 db_tmp=""
-  # 随机临时文件（mktemp 原子创建、600）：不用可预测 .tmp.$$，
-  # 防预置软链接让 root 覆盖别的文件；同目录 mv 保证原子替换。
-  db_tmp=$(mktemp "$etc_dst/.x-ui.db.XXXXXX") || restore_ok=0
-  if [ "$restore_ok" -eq 1 ]; then
-    cp "$db_src" "$db_tmp" && chmod 600 "$db_tmp" && mv -f "$db_tmp" "$db_dst" || restore_ok=0
-    [ "$restore_ok" -eq 1 ] || rm -f "$db_tmp"
+  if [ -L "$etc_dst" ] || [ -L "$(dirname "$cfg_dst")" ]; then
+    echo "拒绝恢复：目标目录是软链接，没有覆盖。" >&2; return 1
   fi
-  rm -f "$db_dst-wal" "$db_dst-shm" 2>/dev/null || true
-  if [ "$restore_ok" -eq 1 ]; then chmod 600 "$db_dst" 2>/dev/null || true; fi
+  mkdir -p "$etc_dst" "$(dirname "$db_dst")" || { echo "建目标目录失败，恢复中止。" >&2; return 1; }
+  local restore_ok=1
+  # 数据库整组带 WAL 恢复（合并或三件套），cfg/cert 原子装+cmp
+  tool_xui_install_db "$db_src" "$db_dst" || restore_ok=0
   if [ "$restore_ok" -eq 1 ] && [ -f "$cfg_src" ]; then
-    mkdir -p "$(dirname "$cfg_dst")"
-    cp "$cfg_src" "$cfg_dst" || restore_ok=0
+    tool_xui_install_file "$cfg_src" "$cfg_dst" 600 || restore_ok=0
   fi
   if [ "$restore_ok" -eq 1 ]; then
     for f in "$dir"/etc-x-ui/*.pem "$dir"/etc-x-ui/*.crt "$dir"/etc-x-ui/*.key "$dir"/etc-x-ui/*.cer; do
       [ -f "$f" ] || continue
       base_name=$(basename "$f")
-      cp "$f" "$etc_dst/$base_name" || restore_ok=0
+      tool_xui_install_file "$f" "$etc_dst/$base_name" 600 || restore_ok=0
     done
   fi
   if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
@@ -1842,21 +1936,14 @@ tool_xui_restore_dir() {
       fi
       # 完整回退并逐文件校验：三态 verified/unverified/incomplete，不冒充已恢复
       local rb_state="failed-rolled-back-verified"
-      if cp "$pre_restore/etc-x-ui/x-ui.db" "$db_dst" 2>/dev/null; then
-        cmp -s "$pre_restore/etc-x-ui/x-ui.db" "$db_dst" || rb_state="failed-rollback-unverified"
-      else rb_state="failed-rollback-incomplete"; fi
-      rm -f "$db_dst-wal" "$db_dst-shm" 2>/dev/null || true
+      # 回退同样整组带 WAL、cfg/cert 原子装，不丢现状 WAL
+      tool_xui_install_db "$pre_restore/etc-x-ui/x-ui.db" "$db_dst" 2>/dev/null || rb_state="failed-rollback-incomplete"
       if [ -f "$pre_restore/usr-local-x-ui-bin/config.json" ]; then
-        mkdir -p "$(dirname "$cfg_dst")"
-        if cp "$pre_restore/usr-local-x-ui-bin/config.json" "$cfg_dst" 2>/dev/null; then
-          cmp -s "$pre_restore/usr-local-x-ui-bin/config.json" "$cfg_dst" || { [ "$rb_state" = "failed-rolled-back-verified" ] && rb_state="failed-rollback-unverified"; }
-        else rb_state="failed-rollback-incomplete"; fi
+        tool_xui_install_file "$pre_restore/usr-local-x-ui-bin/config.json" "$cfg_dst" 600 2>/dev/null || rb_state="failed-rollback-incomplete"
       fi
       for f in "$pre_restore"/etc-x-ui/*.pem "$pre_restore"/etc-x-ui/*.crt "$pre_restore"/etc-x-ui/*.key "$pre_restore"/etc-x-ui/*.cer; do
         [ -f "$f" ] || continue
-        if cp "$f" "$etc_dst/$(basename "$f")" 2>/dev/null; then
-          cmp -s "$f" "$etc_dst/$(basename "$f")" || { [ "$rb_state" = "failed-rolled-back-verified" ] && rb_state="failed-rollback-unverified"; }
-        else rb_state="failed-rollback-incomplete"; fi
+        tool_xui_install_file "$f" "$etc_dst/$(basename "$f")" 600 2>/dev/null || rb_state="failed-rollback-incomplete"
       done
       if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
         systemctl start x-ui || rb_state="failed-rollback-incomplete"
@@ -2246,34 +2333,6 @@ tool_run_binary() {
   rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; return "$rc"
 }
 
-# 跑完人话判读模板（3 行）：看什么/好坏信号/下一步，不替用户下结论
-tool_interpret() {
-  case "$1" in
-    ipquality) echo "判读：先看 IP 类型与风险分，机房 IP 被标记不等于不能用。"
-               echo "信号：流媒体/AI 服务解锁以实际登录为准，数据库结果会过期。"
-               echo "下一步：重要用途换 IP 前，先用目标服务实测一次。" ;;
-    tcpquality) echo "判读：先看三网回程是否直连/绕路，晚高峰再复测一次。"
-               echo "信号：单次延迟低不代表全天稳，丢包持续出现才值得处理。"
-               echo "下一步：绕路明显先问服务商线路，别急着调参数。" ;;
-    nodequality|netquality|hardwarequality)
-      echo "判读：综合分只作横向参考，先看与你用途相关的单项。"
-      echo "信号：跑分高不等于线路好，硬件强不等于晚上不卡。"
-      echo "下一步：结合三网回程与晚高峰实测再决定去留。" ;;
-    nexttrace) echo "判读：看路径在哪一跳开始绕远或延迟跳升。"
-               echo "信号：中间跳不回包常见，不等于断线。"
-               echo "下一步：绕路在服务商段内就拿结果问服务商。" ;;
-    speedtest) echo "判读：这是到测速节点的带宽，不是到你家的速度。"
-               echo "信号：单次结果受节点与时段影响，换时段复测。"
-               echo "下一步：与套餐标称差很多时，换节点再测再投诉。" ;;
-    warp) echo "判读：先看出口 IP 是否已变成 Cloudflare WARP、原业务是否还通。"
-          echo "信号：解锁/信誉随 WARP 出口地区变，不保证每次都解锁。"
-          echo "下一步：不对劲用 WARP 菜单的开关/卸载选项（以菜单实际字母为准）退回原出口。" ;;
-    unlock-media) echo "判读：看各服务判定的地区与是否解锁，Yes/No 以脚本当时探测为准。"
-               echo "信号：结果随 IP 与服务策略变化，脚本判断不等于账号一定能播。"
-               echo "下一步：重要服务实际登录验证一次再决定换不换出口。" ;;
-    *) return 0 ;;
-  esac
-}
 
 # 大文件工具的临时目录必须落在磁盘：/tmp 常是 tmpfs（约半内存），
 # NodeQuality 的 BenchOs.tar.gz 有 298MB，442MB 机器 /tmp 仅 222M，

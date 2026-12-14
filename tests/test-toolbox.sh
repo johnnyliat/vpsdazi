@@ -618,8 +618,9 @@ else
   bad "常用固定顺序（实际 $fav_order）"
 fi
 # 首选置顶 + 更多选择（分类3 tcpquality 首选，netquality 次之）
-out=$(CATALOG_FILE="$CATALOG" VPSDAZI_HOME="$ROOT" bash -c '. "$1/core/ui.sh"; ui_toolbox_group 3' _ "$ROOT")
-case "$out" in *"首选推荐"*"1 TcpQuality"*"更多选择"*"2 NetQuality"*) ok "分类首选置顶其余更多选择" ;; *) bad "分类首选置顶其余更多选择" ;; esac
+out=$(CATALOG_FILE="$CATALOG" VPSDAZI_HOME="$ROOT" bash -c '. "$1/core/ui.sh"; ui_category_tool_ids 03' _ "$ROOT" | paste -sd, -)
+case "$out" in "tcpquality,netquality,"*) ok "分类首选置顶其余更多选择（生产 menu_render_group 同源排序）" ;; *) bad "分类首选置顶其余更多选择（实际 $out）" ;; esac
+if grep -q 'menu_render_group()' bin/vpsdazi && ! grep -q 'ui_toolbox_group' core/ui.sh; then ok "分类页唯一生产渲染入口"; else bad "分类页唯一生产渲染入口"; fi
 # 稳定排序不依赖 TSV 行序：打乱 catalog 行，类内顺序不变
 grep '^#' "$CATALOG" > "$TMP/shuffled.tsv"
 grep -v '^#' "$CATALOG" | sort -r >> "$TMP/shuffled.tsv"
@@ -662,7 +663,7 @@ unset VPSDAZI_FIXTURE_DIR VPSDAZI_STATE_DIR
 out=$("${BIN[@]}" doctor)
 case "$out" in *"自检（只读）"*"没有改动"*) ok "CLI doctor 只读自检" ;; *) bad "CLI doctor 只读自检" ;; esac
 out=$("${BIN[@]}" rollback 2>&1)
-case "$out" in *"不提供自动回退"*"重跑一行安装"*) ok "CLI rollback 重装说明" ;; *) bad "CLI rollback 重装说明" ;; esac
+case "$out" in *"不是安装版"*"没有上一版本可回滚"*) ok "CLI rollback 源码运行说明" ;; *) bad "CLI rollback 源码运行说明（$out）" ;; esac
 out=$(printf '' | "${BIN[@]}" uninstall 2>&1)
 case "$out" in *"不是安装版"*|*"交互终端"*) ok "CLI uninstall 非交互拒绝" ;; *) bad "CLI uninstall 非交互拒绝" ;; esac
 out=$("${BIN[@]}" toolbox search 晚上慢)
@@ -1158,6 +1159,7 @@ _lsize=$(stat -c %s "$B_TMP/state/logs/apt-test.log")
 # logs 文件数封顶：25 个留最新 20 个
 for i in $(seq 1 25); do printf 'x\n' > "$B_TMP/state/logs/f$i.log"; touch -d "@$((1700000000 + i))" "$B_TMP/state/logs/f$i.log"; done
 tool_state_logs_trim
+  # shellcheck disable=SC2012 # 测试临时目录文件名可控
 _n=$(ls "$B_TMP/state/logs"/f*.log 2>/dev/null | wc -l)
 [ "$_n" -le 20 ] && ok "logs 文件数封顶 20（实际 $_n）" || bad "logs 文件数封顶 20（实际 $_n）"
 [ -f "$B_TMP/state/logs/f25.log" ] && ok "logs 保留最新文件" || bad "logs 保留最新文件"
@@ -1347,6 +1349,36 @@ if printf '%s' "$_c2_home" | grep -q '_ui_option_styles' \
 else
   bad "分类双列配色走_ui_option_styles无硬编码"
 fi
+# 对抗审阅 P1-04：恢复带 WAL 内容、cfg/cert 软链接拒绝
+if command -v sqlite3 >/dev/null 2>&1; then
+  mkdir -p "$C2_TMP/wal-restore-src" "$C2_TMP/wal-restore-dst"
+  mkfifo "$C2_TMP/wal2.fifo"
+  sqlite3 "$C2_TMP/wal-restore-src/x-ui.db" < "$C2_TMP/wal2.fifo" &
+  _wal2_pid=$!
+  exec 3>"$C2_TMP/wal2.fifo"
+  printf 'PRAGMA journal_mode=WAL;\nCREATE TABLE t(x);\nINSERT INTO t VALUES(42);\n' >&3
+  for _i in $(seq 1 50); do [ -s "$C2_TMP/wal-restore-src/x-ui.db-wal" ] && break; sleep 0.1; done
+  cp "$C2_TMP/wal-restore-src/x-ui.db" "$C2_TMP/wal-backup.db"
+  cp "$C2_TMP/wal-restore-src/x-ui.db-wal" "$C2_TMP/wal-backup.db-wal"
+  [ -f "$C2_TMP/wal-restore-src/x-ui.db-shm" ] && cp "$C2_TMP/wal-restore-src/x-ui.db-shm" "$C2_TMP/wal-backup.db-shm"
+  exec 3>&-
+  kill "$_wal2_pid" 2>/dev/null; wait "$_wal2_pid" 2>/dev/null
+  if tool_xui_install_db "$C2_TMP/wal-backup.db" "$C2_TMP/wal-restore-dst/x-ui.db" \
+     && [ "$(sqlite3 "$C2_TMP/wal-restore-dst/x-ui.db" 'SELECT x FROM t;' 2>/dev/null)" = "42" ]; then
+    ok "审阅 P1-04 恢复带WAL内容不丢"
+  else bad "审阅 P1-04 恢复带WAL内容不丢"; fi
+  printf 'cfg\n' > "$C2_TMP/real-config.json"; ln -s "$C2_TMP/real-config.json" "$C2_TMP/link-config.json"
+  if tool_xui_install_file "$C2_TMP/link-config.json" "$C2_TMP/wal-restore-dst/config.json" 600 2>/dev/null; then
+    bad "审阅 P1-04 cfg软链接拒绝"
+  else ok "审阅 P1-04 cfg软链接拒绝"; fi
+  printf 'old\n' > "$C2_TMP/dst-cert.pem"; ln -s "$C2_TMP/dst-cert.pem" "$C2_TMP/link-cert.pem"
+  printf 'new\n' > "$C2_TMP/src-cert.pem"
+  if tool_xui_install_file "$C2_TMP/src-cert.pem" "$C2_TMP/link-cert.pem" 600 2>/dev/null; then
+    bad "审阅 P1-04 cert目标软链接拒绝"
+  else ok "审阅 P1-04 cert目标软链接拒绝"; fi
+  [ "$(cat "$C2_TMP/dst-cert.pem")" = "old" ] && ok "审阅 P1-04 cert不写穿" || bad "审阅 P1-04 cert不写穿"
+fi
+
 rm -rf "$C2_TMP"
 
 echo ""

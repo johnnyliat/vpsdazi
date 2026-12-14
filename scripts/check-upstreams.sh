@@ -38,7 +38,7 @@ case "$TIMEOUT" in ''|*[!0-9]*) TIMEOUT=30 ;; esac
 entries_file=$(mktemp)
 trap 'rm -f "$entries_file"' EXIT
 skipped=0
-while IFS=$'\t' read -r id kind repo _version path_or_url _rest; do
+while IFS=$'\t' read -r id _kind repo _version path_or_url _rest; do
   case "$id" in ''|'#'*) continue ;; esac
   case "$path_or_url" in
     https://*)

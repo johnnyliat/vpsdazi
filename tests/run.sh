@@ -444,7 +444,7 @@ assert_contains "ui_option 普通绿色" "$out" "$(printf '\033[38;2;84;212;148m
 assert_contains "ui_option 危险红色" "$out" "$(printf '\033[38;2;238;99;108m停止服务')"
 # 续行颜色延续：普通项续行以绿色码开头且带悬挂缩进
 if printf '%s\n' "$out" | sed -n '3p' | grep -q "$(printf '^\033\\[38;2;84;212;148m      ')"; then ok "ui_option 续行同色悬挂"; else bad "ui_option 续行同色悬挂"; fi
-out=$(COLUMNS=80 COLORTERM= TERM=xterm bash -c '
+out=$(COLUMNS=80 COLORTERM='' TERM=xterm bash -c '
   source core/ui.sh; ui_color_ok() { return 0; }
   ui_option 1 "推荐项" recommended; ui_option 2 "普通项"; ui_option 3 "危险项" danger')
 assert_contains "ui_option 16色编号黄" "$out" "$(printf '\033[1;33m[1]\033[0m')"
@@ -463,6 +463,7 @@ if grep -Eq '(echo|printf) +"  (\[[0-9A-Za-z]+\]|[0-9]+ )' core/commands.sh core
 else
   ok "commands/toolbox 无自绘编号选项"
 fi
+# shellcheck disable=SC2016 # 字面匹配源码
 if grep -q 'ui_option "\$1" "\$2"' core/exec.sh && grep -q 'ui_option "\$@"' core/toolbox.sh \
    && grep -q 'ui_option "\$n" "\$label"' core/ui.sh; then
   ok "exec/toolbox/commands 选项委托 ui_option"
@@ -556,7 +557,7 @@ if grep -q 'DPkg::Lock::Timeout=60' core/exec.sh; then ok "apt锁等待60秒"; e
 if grep -q 'Fail2ban jail 端口已同步' core/exec.sh; then ok "改端口同步fail2ban"; else bad "fail2ban同步"; fi
 if grep -q 'gai.conf' core/diagnostics.sh && grep -q 'D_GAI_IPV4_PREF' core/detect.sh; then ok "双栈IPv6线索"; else bad "gai线索"; fi
 if grep -q '选编号直接运行' core/ui.sh; then ok "首页工具箱直达文案"; else bad "场景直达"; fi
-if grep -q 'tool_interpret' core/toolbox.sh; then ok "工具判读模板"; else bad "判读模板"; fi
+if grep -q 'tool_interpret' core/toolbox.sh; then bad "工具判读死代码已删"; else ok "工具判读死代码已删"; fi
 if grep -q 'scripts/check-upstreams.sh' .github/workflows/upstream-check.yml && grep -q 'schedule:' .github/workflows/upstream-check.yml; then ok "upstream定期巡检走check-upstreams脚本"; else bad "upstream URL"; fi
 if grep -q 'ssh-keygen -t ed25519' core/exec.sh; then ok "公钥电脑端命令"; else bad "公钥命令"; fi
 if grep -q '防火墙分两层，先分清再选' core/exec.sh && grep -q '开启防火墙，放行 SSH + 80/443' core/exec.sh && grep -q '开启防火墙，保留现有全部端口' core/exec.sh && grep -q '_exec_ufw_layers_text' core/exec.sh && grep -q '跳过这步，不设置' core/exec.sh; then ok "UFW两层+四选一（推荐[1]、跳过最后）"; else bad "UFW两层四选一"; fi
@@ -574,8 +575,8 @@ iperf_out2=$(VPSDAZI_TEST_MODE=1 bash -c '. core/toolbox.sh; tool_iperf3_guard_b
 # 5.1.0 收尾静默清理：不刷屏，但状态必须真清掉且不报警告
 case "$iperf_out2" in *"after=no"*) case "$iperf_out2" in *警告*) bad "iperf3新启清理无警告 $iperf_out2" ;; *) ok "iperf3新启已清理验证（静默）" ;; esac ;; *) bad "iperf3新启 $iperf_out2" ;; esac
 if grep -q '内核不支持 BBR（可用算法无 bbr）' core/exec.sh; then ok "BBR内核不支持如实"; else bad "BBR如实"; fi
-if grep -q '_exec_already_record' core/exec.sh && ! grep -q '_exec_print_nine_plan' core/exec.sh; then ok "编排统一死代码清理"; else bad "编排统一"; fi
-if grep -q '恭喜：已经是密钥登录、密码已关闭' core/exec.sh; then ok "公钥步识别密码已关"; else bad "公钥已关"; fi
+if ! grep -q '_exec_already_record' core/exec.sh && ! grep -q '_exec_print_nine_plan' core/exec.sh; then ok "编排统一死代码清理"; else bad "编排统一"; fi
+if grep -q '恭喜：已经是密钥登录、密码与键盘交互已关闭' core/exec.sh; then ok "公钥步识别密码已关"; else bad "公钥已关"; fi
 
 # 2.2.2 追加断言：隔离/xui/deps/acme/archive/upstreams/danger_stop/sshd-session
 iso_tmp=$(mktemp -d); mkdir -p "$iso_tmp/root/etc" "$iso_tmp/outside"; ln -s "$iso_tmp/outside" "$iso_tmp/root/etc/link"

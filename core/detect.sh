@@ -100,7 +100,6 @@ detect_timezone_fallback() { # timedatectl 无输出时读 localtime 链接/etc/
 # / 可用（boot 且 systemctl 能答）。各处不要再各写一套。
 detect_has_systemd_cmd() { command -v systemctl >/dev/null 2>&1; }
 detect_systemd_booted() { [ -d /run/systemd/system ] || [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; }
-detect_systemd_usable() { detect_has_systemd_cmd && detect_systemd_booted; }
 # Provides 精确 token 比较：stdin=dpkg-query 输出行，$1=包名。
 # Provides 字段逗号分隔、可能带版本 ( = x)，拆 token 去版本后精确比，
 # 不用 \b 子串（dnsutils-extra 不算 dnsutils）。

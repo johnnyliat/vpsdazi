@@ -309,6 +309,15 @@ biz_listeners=unknown
 biz_services=
 step.1.state=success_verified
 step.1.detail=完成
+end=1
+"
+  run_case truncated "version=2
+started_at=2026-01-01T00:00:00Z
+mode=new
+snapshot=none
+biz_listeners=unknown
+biz_services=
+step.1.state=success_verified
 "
   # 空文件与软链接同样隔离
   export VPSDAZI_STATE_DIR="'"$WORK"'/state-prog-empty"; mkdir -p "$VPSDAZI_STATE_DIR"
@@ -318,7 +327,7 @@ step.1.detail=完成
   ln -s /etc/hostname "$VPSDAZI_STATE_DIR/oneclick-progress.txt"
   oneclick_progress_load; echo "link rc=$?"
 ')
-for case_name in future garbage dupkey orphan badstate empty link; do
+for case_name in future garbage dupkey orphan badstate truncated empty link; do
   assert_contains "续跑损坏 $case_name 隔离 rc=3" "$PROG_OUT" "$case_name rc=3"
 done
 assert_contains "续跑损坏备份留证" "$PROG_OUT" "future rc=3 backup=kept orig=gone"
@@ -392,7 +401,7 @@ SAFE_OUT=$(FAKE_SYSTEMD_STATE="$WORK/systemd-state" PATH="$SAFE_BIN:$PATH" bash 
   printf "active\n" > "$FAKE_SYSTEMD_STATE/vpsdazi-test.timer-x.timer"
   _exec_leftover_safety_check ssh-port "$state_file" 改端口 </dev/null >/dev/null 2>&1
   echo "leftover_active_rc=$? state=$([ -f "$state_file" ] && echo kept || echo gone) step=${_EXEC_STEP_STATE:-}"
-  # timer 已不在（已自动还原或已取消）：残留状态清理并说明
+  # timer inactive：state 存在即待恢复，非交互仍阻断且不删 state
   printf "inactive\n" > "$FAKE_SYSTEMD_STATE/vpsdazi-test.timer-x.timer"
   _exec_leftover_safety_check ssh-port "$state_file" 改端口 </dev/null >/dev/null 2>&1
   echo "leftover_stale_rc=$? state=$([ -f "$state_file" ] && echo kept || echo gone)"
@@ -409,7 +418,7 @@ SAFE_OUT=$(FAKE_SYSTEMD_STATE="$WORK/systemd-state" PATH="$SAFE_BIN:$PATH" bash 
   echo "state_write_symlink_rc=$?"
 ')
 assert_contains "遗留安全网倒计时阻断" "$SAFE_OUT" "leftover_active_rc=2 state=kept step=blocked"
-assert_contains "遗留安全网残留清理" "$SAFE_OUT" "leftover_stale_rc=0 state=gone"
+assert_contains "遗留安全网timer inactive仍阻断保留state" "$SAFE_OUT" "leftover_stale_rc=2 state=kept"
 case "$SAFE_OUT" in *"cancel_fired_rc=0"*) bad "安全网已触发取消不假成功" ;; *) ok "安全网已触发取消不假成功" ;; esac
 assert_contains "安全网已触发状态保留" "$SAFE_OUT" "state=kept unverified=yes"
 case "$SAFE_OUT" in *"state_write_symlink_rc=0"*) bad "安全网状态软链接拒绝写入" ;; *) ok "安全网状态软链接拒绝写入" ;; esac

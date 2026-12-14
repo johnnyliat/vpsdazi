@@ -246,7 +246,41 @@ menu_toolbox() {
 }
 
 cmd_rollback() {
-  echo '不提供自动回退到旧版本：更新或修复请重跑一行安装命令重新安装（安装器会校验完整性）。'; return 2
+  local lib_dir="" prev_rel="" prev_name="" manifest=""
+  case "$VPSDAZI_HOME" in
+    */lib/vpsdazi/current) lib_dir="${VPSDAZI_HOME%/current}" ;;
+    */lib/vpsdazi/versions/*) lib_dir="${VPSDAZI_HOME%/versions/*}" ;;
+    */lib/vpsdazi) lib_dir="$VPSDAZI_HOME" ;;
+  esac
+  if [ -z "$lib_dir" ]; then
+    echo "当前是从源码目录运行（$VPSDAZI_HOME），不是安装版，没有上一版本可回滚。安装版更新后，上一版本保留在安装目录的 previous，敲 vpsdazi rollback 查看是否可回滚。"
+    return 2
+  fi
+  if [ ! -L "$lib_dir/previous" ]; then
+    echo "没有可回滚的上一版本（$lib_dir/previous 不存在）。首次安装或首次从无版本目录的旧版升级后没有回滚点；正常更新一次后，旧版会保留为上一版本。"
+    echo "程序本身有问题时，重跑一行安装命令重新安装修复（安装器会校验完整性）。"
+    return 2
+  fi
+  prev_rel=$(readlink "$lib_dir/previous" 2>/dev/null || echo "")
+  case "$prev_rel" in
+    versions/*) prev_name=$(basename "$prev_rel") ;;
+    "$lib_dir"/versions/*) prev_name=$(basename "$prev_rel"); prev_rel="versions/$prev_name" ;;
+    *) echo "上一版本链接指向不认识的位置（${prev_rel:-无法读取}），拒绝自动回滚，没有改动任何文件。请重跑一行安装命令修复，或请管理员核对 $lib_dir/previous。"; return 2 ;;
+  esac
+  manifest="$lib_dir/manifests/$prev_name.manifest"
+  if [ ! -f "$lib_dir/$prev_rel/bin/vpsdazi" ]; then
+    echo "上一版本目录不完整（缺 $prev_rel/bin/vpsdazi），拒绝自动回滚，没有改动任何文件。请重跑一行安装命令修复。"
+    return 2
+  fi
+  if [ ! -f "$manifest" ]; then
+    echo "上一版本是 $prev_name，但没有登记的校验清单，无法核对完整性，拒绝自动回滚，没有改动任何文件。"
+    echo "这通常是首次从旧版升级、且旧版内容对不上安装器内置清单的那一次升级：那一次不可自动回滚。重跑一行安装命令可修复当前版本；之后正常更新会登记清单，后续回滚可用。"
+    return 2
+  fi
+  echo "上一版本 $prev_name 已保留且有登记校验清单，可以回滚。回滚前安装器会按清单校验旧版完整性并自检，校验不过拒绝切换；切换后自检失败自动切回当前版本。"
+  echo "执行回滚：bash install.sh --rollback（install.sh 用你当初安装的那份，或重新下载一行安装入口后加 --rollback）"
+  echo "注意：回滚只换程序版本，不回滚已改的系统配置；续跑进度格式不兼容时安装器会拒绝切换并保留进度。"
+  return 0
 }
 
 cmd_doctor() {
@@ -260,7 +294,7 @@ cmd_doctor() {
   echo "状态目录：$(state_dir)"
   _log_bytes=0
   for _lf in "$(state_dir)/history.log" "$(state_dir)/managed.tsv" "$(state_dir)"/logs/*; do
-    [ -f "$_lf" ] && [ ! -L "$_lf" ] || continue
+    if [ ! -f "$_lf" ] || [ -L "$_lf" ]; then continue; fi
     _ls=$(stat -c %s "$_lf" 2>/dev/null) || continue
     case "$_ls" in ''|*[!0-9]*) continue ;; esac
     _log_bytes=$((_log_bytes + _ls))
@@ -282,12 +316,12 @@ cmd_doctor() {
     [ -f "$_sf" ] || continue
     _ssh_any=1
     _unit=$(sed -n 's/^unit=//p' "$_sf" | head -n1)
-    echo "SSH 自动恢复待触发（定时器 ${_unit:-未知}，请管理员核实，不随意取消）"
+    echo "SSH 自动恢复待恢复（定时器 ${_unit:-未知}；状态文件在即按待恢复处理，不要只停 timer。确认能登录后运行 vpsdazi history 选 7 由程序取消，或等自动恢复后核对配置）"
   done
   [ "$_ssh_any" -eq 1 ] || echo "SSH 自动恢复：无待触发"
   if [ -f "$(state_dir)/ufw-disable.state" ]; then
     _unit=$(sed -n 's/^unit=//p' "$(state_dir)/ufw-disable.state" | head -n1)
-    echo "UFW 自动关闭待触发（10 分钟安全网；验证新登录后取消：systemctl stop ${_unit:-<定时器名>}.timer）"
+    echo "UFW 自动关闭待恢复（10 分钟安全网，定时器 ${_unit:-未知}；状态文件在即按待恢复处理，不要只停 timer。确认能登录后运行 vpsdazi history 选 7 由程序取消，或重新运行一条龙由程序取消）"
   else
     echo "UFW 自动关闭：无待触发"
   fi
@@ -330,17 +364,19 @@ cmd_doctor() {
 }
 
 # 安全网倒计时检查：输出正在倒计时的 unit 名，无则输出空。
-_uninstall_safety_unit() { # $1=状态目录
+_uninstall_safety_unit() { # $1=状态目录；有任一安全网状态即输出标识
   local _sf _unit
   for _sf in "$1"/ssh-restore-*.state "$1/ufw-disable.state"; do
-    [ -f "$_sf" ] || continue
-    _unit=$(sed -n 's/^unit=//p' "$_sf" | head -n1)
-    if [ -n "$_unit" ] && [ "$(systemctl is-active "${_unit}.timer" 2>/dev/null | head -n1)" = "active" ]; then
-      printf '%s\n' "$_unit"; return 0
-    fi
+    [ -f "$_sf" ] || [ -L "$_sf" ] || continue
+    _unit=$(sed -n 's/^unit=//p' "$_sf" 2>/dev/null | head -n1)
+    # state 存在即待恢复：timer inactive/查不到/deadline 过期都
+    # 不放行卸载，删状态与开机检查会让待恢复彻底失联。
+    printf '%s\n' "${_unit:-$(basename "$_sf")}"
+    return 0
   done
   return 0
 }
+
 # 释放卸载时抢的全局修改锁（靠动态作用域读 cmd_uninstall 的 local）。
 # 锁文件在状态目录里：取消卸载且状态目录是抢锁时新建的，顺手清掉
 # 锁文件和空目录，取消不留残留；本来就有的状态目录不动。
@@ -353,9 +389,9 @@ _uninstall_release_lock() {
     rmdir "$state" 2>/dev/null || true
   fi
 }
-_uninstall_refuse_safety() { # $1=倒计时中的安全网定时器名
-  echo "拒绝卸载：还有安全网在倒计时（$1，10 分钟内会自动恢复 SSH/防火墙配置）。"
-  echo "先确认能正常登录并取消安全网，或等它自动恢复完，再卸载。"
+_uninstall_refuse_safety() { # $1=待恢复安全网标识
+  echo "拒绝卸载：还有安全网待恢复（$1）。状态文件在即按待恢复处理，timer 没在倒计时或已过恢复时刻也不例外；删掉状态和开机检查会让自动恢复失联。"
+  echo "先确认能正常登录，运行 vpsdazi history 选 7 由程序取消安全网，或等它自动恢复完并核对配置，再卸载。不要只停 timer。"
 }
 cmd_uninstall() {
   # 卸载：只删搭子自己的安装目录、命令入口、状态/日志/备份，删干净。
@@ -411,7 +447,7 @@ cmd_uninstall() {
     echo "拒绝卸载：状态目录是软链接（$state），没有删除任何文件，请管理员手动核对。"
     return 2
   fi
-  # 安全网还在倒计时时不卸载：删了状态和开机检查，自动恢复就没了
+  # 安全网待恢复时不卸载：删了状态和开机检查，自动恢复就没了
   _safety_unit=$(_uninstall_safety_unit "$state")
   if [ -n "$_safety_unit" ]; then
     _uninstall_refuse_safety "$_safety_unit"

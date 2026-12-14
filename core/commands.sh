@@ -685,19 +685,23 @@ vpscmd_ufw_rule_exists() {
   state=$(vpscmd_ufw_state)
   if [ "$state" = "active" ]; then
     out=$(LC_ALL=C ufw status verbose 2>/dev/null) || return 2
-    [ -n "$out" ] || return 2
+    # active 却读不到 Status 行 = 读不到，不是无规则
+    printf '%s\n' "$out" | grep -q '^Status: active' || return 2
     kind=$(printf '%s\n' "$out" | vpscmd_ufw_parse_rules "$port" "$proto" active "${3:-}"); rc=$?
   elif [ "$state" = "inactive" ]; then
     out=$(LC_ALL=C ufw show added 2>/dev/null) || return 2
-    [ -n "$out" ] || return 2
+    # show added 成功且为空 = 确证无已保存规则（rc=1），与命令
+    # 失败/状态读不到（rc=2）严格区分，不把空当 unknown 也不把
+    # 读不到当无规则。
     kind=$(printf '%s\n' "$out" | vpscmd_ufw_parse_rules "$port" "$proto" inactive "${3:-}"); rc=$?
   else
     return 2
   fi
   case "$rc" in
     0) VPSCMD_RULE_KIND="$kind"; return 0 ;;
+    1) return 1 ;;
     3) return 3 ;;
-    *) return 1 ;;
+    *) return 2 ;;
   esac
 }
 
@@ -906,6 +910,46 @@ vpscmd_docker_bypass() {
 # 不在场时走等价实现（同 unit 命名/state 文件/回读核验/开机检查），
 # 任一环节失败返回非 0，调用方拒绝启用，不裸奔启用。
 VPSCMD_UFW_TIMER_UNIT=""
+# exec 不在场时的等价 unit 状态：只认明确输出，读不到 unknown。
+vpscmd_safety_unit_state() {
+  local v
+  vpscmd_have systemctl || { echo unknown; return 0; }
+  v=$(systemctl is-active "$1" 2>/dev/null | head -n1 | tr -d ' \r')
+  case "$v" in active|inactive|failed|activating|deactivating|reloading) echo "$v" ;; *) echo unknown ;; esac
+}
+# arm 中途失败取消刚挂 timer：停+验证 timer/service 都确证未执行。
+# 状态文件尚未成功落盘时也删掉可能半写的 state/fired 并清开机检查；
+# 任一未验证返回 1，调用方明说安全网可能还在，不给裸 stop 指令。
+vpscmd_ufw_safety_arm_abort() { # unit
+  local unit="$1" ok=1 st f found=0
+  systemctl stop "${unit}.timer" >/dev/null 2>&1 || ok=0
+  case "$(vpscmd_safety_unit_state "${unit}.timer")" in inactive|failed) ;; *) ok=0 ;; esac
+  case "$(vpscmd_safety_unit_state "${unit}.service")" in inactive|failed) ;; *) ok=0 ;; esac
+  if declare -F state_dir >/dev/null 2>&1; then
+    st="$(state_dir)/ufw-disable.state"
+    # 只删本 unit 的半写状态，别误删其他待恢复网
+    if [ -f "$st" ] && grep -Fxq "unit=$unit" "$st" 2>/dev/null; then
+      rm -f "$st" "${st}.fired" "${st}".*.fired 2>/dev/null || ok=0
+      [ ! -e "$st" ] || ok=0
+    fi
+    for f in "$(state_dir)"/ssh-restore-*.state "$(state_dir)/ufw-disable.state"; do
+      [ -f "$f" ] && found=1
+    done
+    if [ "$found" -eq 0 ]; then
+      local unit_file script en
+      unit_file=$(vpscmd_sys_path /etc/systemd/system/vpsdazi-safety-check.service)
+      script="$(state_dir)/safety-boot-check.sh"
+      if [ -e "$unit_file" ] || [ -e "$script" ]; then
+        systemctl disable vpsdazi-safety-check.service >/dev/null 2>&1 || ok=0
+        rm -f "$unit_file" "$script" 2>/dev/null || ok=0
+        systemctl daemon-reload >/dev/null 2>&1 || ok=0
+        en=$(systemctl is-enabled vpsdazi-safety-check.service 2>/dev/null | head -n1 | tr -d ' \r')
+        [ ! -e "$unit_file" ] && [ ! -e "$script" ] && [ "$en" != "enabled" ] || ok=0
+      fi
+    fi
+  fi
+  [ "$ok" -eq 1 ]
+}
 vpscmd_ufw_safety_arm() {
   VPSCMD_UFW_TIMER_UNIT=""
   if declare -F _exec_ufw_timed_disable >/dev/null 2>&1; then
@@ -931,8 +975,8 @@ vpscmd_ufw_safety_arm() {
   fi
   # 状态落盘+回读核验，失败取消 timer 停手（同 exec 口径）
   deadline=$(( $(date +%s) + 600 ))
-  state_ensure_dir >/dev/null 2>&1 || { systemctl stop "${unit}.timer" >/dev/null 2>&1 || true; echo "安全网状态目录不可用，已取消 timer，没有启用。"; return 1; }
-  tmp=$(mktemp "$dir/.safety-state.XXXXXX" 2>/dev/null) || { systemctl stop "${unit}.timer" >/dev/null 2>&1 || true; echo "安全网状态写入失败，已取消 timer，没有启用。"; return 1; }
+  state_ensure_dir >/dev/null 2>&1 || { if vpscmd_ufw_safety_arm_abort "$unit"; then echo "安全网状态目录不可用，已取消 timer 并验证未执行，没有启用。"; else echo "安全网状态目录不可用，没有启用；取消 timer 未验证，10 分钟后它可能自动关闭一次，不要关窗口，等它触发或确认无误后再重跑（状态可敲 vpsdazi doctor 查看）。"; fi; return 1; }
+  tmp=$(mktemp "$dir/.safety-state.XXXXXX" 2>/dev/null) || { if vpscmd_ufw_safety_arm_abort "$unit"; then echo "安全网状态写入失败，已取消 timer 并验证未执行，没有启用。"; else echo "安全网状态写入失败，没有启用；取消 timer 未验证，10 分钟后它可能自动关闭一次，不要关窗口，等它触发或确认无误后再重跑（状态可敲 vpsdazi doctor 查看）。"; fi; return 1; }
   printf 'unit=%s\naction=ufw disable\ndeadline_epoch=%s\nrestore_cmd=%s\n' "$unit" "$deadline" "$restore_cmd" > "$tmp" 2>/dev/null \
     && chmod 600 "$tmp" 2>/dev/null && mv "$tmp" "$dir/ufw-disable.state" 2>/dev/null \
     && grep -Fxq "unit=$unit" "$dir/ufw-disable.state" 2>/dev/null \
@@ -940,10 +984,10 @@ vpscmd_ufw_safety_arm() {
     && grep -Fxq "restore_cmd=$restore_cmd" "$dir/ufw-disable.state" 2>/dev/null \
     && [ "$(stat -c %a "$dir/ufw-disable.state" 2>/dev/null)" = "600" ] || {
       rm -f "$tmp"
-      if systemctl stop "${unit}.timer" >/dev/null 2>&1 && [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" != "active" ]; then
-        echo "安全网状态写入/回读核验失败，已取消 timer 并验证已停，没有启用。"
+      if vpscmd_ufw_safety_arm_abort "$unit"; then
+        echo "安全网状态写入/回读核验失败，已取消 timer 并验证 timer 与恢复 service 都未执行、状态与开机检查已清理，没有启用。"
       else
-        echo "安全网状态写入/回读核验失败，没有启用；取消 timer 未验证，手动 systemctl stop ${unit}.timer。"
+        echo "安全网状态写入/回读核验失败，没有启用；取消 timer 未验证，10 分钟后它可能自动关闭一次，不要关窗口，等它触发或确认无误后再重跑（状态可敲 vpsdazi doctor 查看，不要只停 timer）。"
       fi
       return 1
     }
@@ -1001,40 +1045,82 @@ EOF
 }
 vpscmd_ufw_safety_cancel() {
   [ -n "${VPSCMD_UFW_TIMER_UNIT:-}" ] || return 0
+  # 生产优先统一入口：按 state 取消，删 state+fired+boot check，
+  # 核对恢复 service 未执行。exec 在场绝不走裸停 fallback。
+  if declare -F _exec_safety_cancel_state >/dev/null 2>&1 && declare -F state_dir >/dev/null 2>&1 \
+     && [ -f "$(state_dir)/ufw-disable.state" ]; then
+    if _exec_safety_cancel_state "$(state_dir)/ufw-disable.state"; then
+      VPSCMD_UFW_TIMER_UNIT=""
+      return 0
+    fi
+    echo "警告：取消 UFW 自动回退失败或验证未通过（可能已触发、正在恢复或状态读不到），状态文件保留。确认能登录后运行 vpsdazi history 选 7 由程序取消，或等自动关闭后核对；不要只停 timer。" >&2
+    return 1
+  fi
   if declare -F _exec_ufw_timer_cancel >/dev/null 2>&1; then
     _EXEC_UFW_TIMER_UNIT="$VPSCMD_UFW_TIMER_UNIT"
     _exec_ufw_timer_cancel || return 1
     VPSCMD_UFW_TIMER_UNIT=""
     return 0
   fi
-  local unit="$VPSCMD_UFW_TIMER_UNIT" state
-  if [ "$(systemctl is-active "${unit}.service" 2>/dev/null | head -n1)" = "active" ]; then
-    echo "警告：自动关闭 UFW 已经触发，取消来不及；状态保留，看 vpsdazi doctor / history。"
+  # exec 不在场等价实现：同统一入口语义，不裸停了事。
+  local unit="$VPSCMD_UFW_TIMER_UNIT" st="" svc timer
+  declare -F state_dir >/dev/null 2>&1 && st="$(state_dir)/ufw-disable.state"
+  svc=$(vpscmd_safety_unit_state "${unit}.service")
+  timer=$(vpscmd_safety_unit_state "${unit}.timer")
+  if [ "$svc" = "active" ] || [ "$svc" = "activating" ] \
+     || { [ -n "$st" ] && [ -e "${st}.${unit}.fired" ] && [ "$timer" != "active" ]; }; then
+    echo "警告：自动关闭 UFW 已经触发或正在执行，取消来不及；状态保留，看 vpsdazi doctor / history。" >&2
     return 1
   fi
-  if systemctl stop "${unit}.timer" >/dev/null 2>&1; then
-    state=$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)
-    if [ "$state" != "active" ]; then
-      declare -F state_dir >/dev/null 2>&1 && rm -f "$(state_dir)/ufw-disable.state" 2>/dev/null
-      VPSCMD_UFW_TIMER_UNIT=""
-      # 无其他安全网时清 boot 检查（exec 在场走其统一清理）
-      if declare -F _exec_safety_boot_maybe_remove >/dev/null 2>&1; then
-        _exec_safety_boot_maybe_remove || echo "提醒：开机检查服务清理未验证，请手动 systemctl disable vpsdazi-safety-check.service 并删 unit。" >&2
-      elif declare -F state_dir >/dev/null 2>&1; then
-        local _st _found=0
-        for _st in "$(state_dir)"/ssh-restore-*.state "$(state_dir)/ufw-disable.state"; do [ -f "$_st" ] && _found=1; done
-        if [ "$_found" -eq 0 ]; then
-          systemctl disable vpsdazi-safety-check.service >/dev/null 2>&1 || true
-          rm -f "$(vpscmd_sys_path /etc/systemd/system/vpsdazi-safety-check.service)" "$(state_dir)/safety-boot-check.sh" 2>/dev/null || true
-          systemctl daemon-reload >/dev/null 2>&1 || true
+  if ! systemctl stop "${unit}.timer" >/dev/null 2>&1; then
+    echo "警告：取消 UFW 自动回退失败，timer 可能还在，状态文件保留。确认能登录后运行 vpsdazi history 选 7 由程序取消，或等自动关闭后核对；不要只停 timer。" >&2
+    return 1
+  fi
+  timer=$(vpscmd_safety_unit_state "${unit}.timer")
+  svc=$(vpscmd_safety_unit_state "${unit}.service")
+  case "$timer" in inactive|failed) ;; *)
+    echo "警告：取消 UFW 自动回退未验证（timer 状态：$timer），状态文件保留。确认能登录后运行 vpsdazi history 选 7 重试，或等自动关闭后核对。" >&2; return 1 ;; esac
+  case "$svc" in inactive|failed) ;; *)
+    echo "警告：恢复 service 状态未确认未执行（$svc），状态文件保留，不要叠加新改动；看 vpsdazi doctor。" >&2; return 1 ;; esac
+  if [ -n "$st" ]; then
+    rm -f "$st" "${st}.fired" "${st}".*.fired 2>/dev/null || {
+      echo "警告：UFW 安全网状态文件删除失败，状态保留，看 vpsdazi doctor。" >&2; return 1; }
+    [ ! -e "$st" ] || { echo "警告：UFW 安全网状态文件仍在，取消未完成。" >&2; return 1; }
+    local _f
+    for _f in "${st}.fired" "${st}".*.fired; do
+      if [ -e "$_f" ] || [ -L "$_f" ]; then
+        echo "警告：UFW 安全网触发标记仍在，取消未完成。" >&2; return 1
+      fi
+    done
+  fi
+  VPSCMD_UFW_TIMER_UNIT=""
+  # 无其他安全网时清 boot check 并验证；清不掉算取消未完成
+  if declare -F state_dir >/dev/null 2>&1; then
+    local _st2 _found=0 unit_file script en
+    for _st2 in "$(state_dir)"/ssh-restore-*.state "$(state_dir)/ufw-disable.state"; do
+      [ -f "$_st2" ] && _found=1
+    done
+    if [ "$_found" -eq 0 ]; then
+      unit_file=$(vpscmd_sys_path /etc/systemd/system/vpsdazi-safety-check.service)
+      script="$(state_dir)/safety-boot-check.sh"
+      if [ -e "$unit_file" ] || [ -e "$script" ]; then
+        if ! systemctl disable vpsdazi-safety-check.service >/dev/null 2>&1 \
+           || ! rm -f "$unit_file" "$script" 2>/dev/null \
+           || ! systemctl daemon-reload >/dev/null 2>&1; then
+          echo "警告：开机检查服务清理未验证，状态可敲 vpsdazi doctor 查看；不要手动删 unit 后当已取消。" >&2
+          return 1
+        fi
+        en=$(systemctl is-enabled vpsdazi-safety-check.service 2>/dev/null | head -n1 | tr -d ' \r')
+        if [ -e "$unit_file" ] || [ -e "$script" ] || [ "$en" = "enabled" ]; then
+          echo "警告：开机检查服务清理未验证，状态可敲 vpsdazi doctor 查看。" >&2
+          return 1
         fi
       fi
-      return 0
     fi
   fi
-  echo "警告：取消 UFW 自动回退失败或验证未通过，timer 可能还在；手动取消：systemctl stop ${unit}.timer"
-  return 1
+  return 0
 }
+
 # 新终端登录证据：快照时刻后 journal 里有 Accepted（socket 会话标识
 # 一并覆盖，同 exec 口径）；exec 证据函数在场时优先用它（含同源核对）。
 VPSCMD_UFW_SNAPSHOT_EPOCH=""
@@ -1110,15 +1196,20 @@ vpscmd_fw_ufw_enable() {
     vpscmd_result skipped "UFW 当前状态无法确认（读不到 Status），为防把自己关在门外，不启用。"
     return 0
   fi
-  # 遗留安全网还在倒计时就重启用：旧 timer 到点会把这次启用也关掉，
-  # 且新状态会覆盖旧 unit 记录。先确认登录、取消旧网再启用。
-  if declare -F state_dir >/dev/null 2>&1 && [ -f "$(state_dir)/ufw-disable.state" ]; then
-    local _leftover_unit
-    _leftover_unit=$(sed -n 's/^unit=//p' "$(state_dir)/ufw-disable.state" | head -n1)
-    if [ -n "$_leftover_unit" ] && [ "$(systemctl is-active "${_leftover_unit}.timer" 2>/dev/null | head -n1)" = "active" ]; then
-      vpscmd_result skipped "上次启用的 10 分钟安全网还在倒计时（${_leftover_unit}.timer），现在叠加启用会被它自动关闭。确认能登录后先取消：systemctl stop ${_leftover_unit}.timer，再回来启用。"
-      return 0
-    fi
+  # 遗留安全网待恢复就重启用：state 在即待恢复，timer inactive/
+  # 查不到/deadline 过期都不叠加、不删 state。旧网可能到点关掉
+  # 这次启用，新状态也会覆盖旧 unit 记录。
+  if declare -F state_dir >/dev/null 2>&1 && { [ -f "$(state_dir)/ufw-disable.state" ] || [ -L "$(state_dir)/ufw-disable.state" ]; }; then
+    local _leftover_unit _leftover_deadline _leftover_now
+    _leftover_unit=$(sed -n 's/^unit=//p' "$(state_dir)/ufw-disable.state" 2>/dev/null | head -n1)
+    _leftover_deadline=$(sed -n 's/^deadline_epoch=//p' "$(state_dir)/ufw-disable.state" 2>/dev/null | head -n1)
+    _leftover_now=$(date +%s)
+    case "$_leftover_deadline" in
+      ''|*[!0-9]*) _leftover_deadline="恢复时刻无法确认" ;;
+      *) if [ "$_leftover_now" -ge "$_leftover_deadline" ]; then _leftover_deadline="已过恢复时刻，可能已自动关闭或正在关闭"; else _leftover_deadline="约 $(( (_leftover_deadline - _leftover_now + 59) / 60 )) 分钟后自动关闭"; fi ;;
+    esac
+    vpscmd_result skipped "上次启用的 10 分钟安全网仍待恢复（${_leftover_unit:-未知定时器}，$_leftover_deadline），现在叠加启用可能被它自动关闭。确认能登录后运行 vpsdazi history 选 7 由程序取消旧网，或等它自动关闭并核对后再回来启用；不要只停 timer。"
+    return 0
   fi
   # 1) SSH 实际端口：必须多类证据一致
   vpscmd_ssh_evidence
@@ -1148,6 +1239,10 @@ vpscmd_fw_ufw_enable() {
     vpscmd_ufw_rule_exists "$p" tcp; exists=$?
     if [ "$exists" -eq 3 ]; then
       vpscmd_result skipped "SSH 端口 ${p}/tcp 被更靠前的 DENY/REJECT 规则遮蔽（首匹配为准），启用会失联，禁止启用。先处理那条拒绝规则。"
+      return 0
+    fi
+    if [ "$exists" -eq 2 ]; then
+      vpscmd_result skipped "SSH 端口 ${p}/tcp 的放行规则读不到（UFW 状态/已保存规则无法确认），读不到不等于无规则，禁止启用。先手动 ufw show added / ufw status 核对。"
       return 0
     fi
     if [ "$exists" -ne 0 ]; then missing="$missing ${p}/tcp"; fi
@@ -1252,7 +1347,7 @@ vpscmd_fw_ufw_enable() {
     fi
     if [ -n "$v6_missing" ]; then
       state_mutation_unlock
-      vpscmd_result partial "UFW 已启用，但 SSH 的 IPv6 放行行缺失：${v6_missing}。经 IPv6 登录可能失联，不要关当前窗口；10 分钟安全网保留（会自动关闭 UFW），先在本窗口补放行并验证，确认保留再手动取消：systemctl stop ${VPSCMD_UFW_TIMER_UNIT}.timer。"
+      vpscmd_result partial "UFW 已启用，但 SSH 的 IPv6 放行行缺失：${v6_missing}。经 IPv6 登录可能失联，不要关当前窗口；10 分钟安全网保留（会自动关闭 UFW），先在本窗口补放行并验证，确认保留后运行 vpsdazi history 选 7 由程序取消安全网（不要只停 timer）。"
       ufw status verbose 2>/dev/null | head -n 20
       return 0
     fi
@@ -1272,7 +1367,7 @@ vpscmd_fw_ufw_enable() {
             vpscmd_result ok "UFW 已启用且新终端登录验证通过（程序已核对到新会话），自动关闭安全网已取消并验证 timer 已停，UFW 正式保留。"
           else
             state_mutation_unlock
-            vpscmd_result unknown "UFW 已启用且新终端验证通过，但取消自动关闭安全网未确认，10 分钟后可能自动关闭；手动取消：systemctl stop ${VPSCMD_UFW_TIMER_UNIT}.timer。"
+            vpscmd_result unknown "UFW 已启用且新终端验证通过，但取消自动关闭安全网未确认，10 分钟后可能自动关闭；确认能登录后运行 vpsdazi history 选 7 由程序取消安全网（不要只停 timer）。"
           fi
           ufw status verbose 2>/dev/null | head -n 20
           return 0
@@ -1284,7 +1379,7 @@ vpscmd_fw_ufw_enable() {
       break
     done
     state_mutation_unlock
-    vpscmd_result unknown "UFW 已启用但新终端验证未齐（证据：${_ev:-未声明}），10 分钟安全网保留、到时自动关闭 UFW。确认新连接能登录后手动取消：systemctl stop ${VPSCMD_UFW_TIMER_UNIT}.timer。"
+    vpscmd_result unknown "UFW 已启用但新终端验证未齐（证据：${_ev:-未声明}），10 分钟安全网保留、到时自动关闭 UFW。确认新连接能登录后运行 vpsdazi history 选 7 由程序取消安全网（不要只停 timer）。"
     ufw status verbose 2>/dev/null | head -n 20
   elif [ "$state" = "unknown" ]; then
     state_mutation_unlock

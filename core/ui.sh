@@ -316,7 +316,6 @@ ui_paint() {
     if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
   done < <(ui_wrap_text "$value" "$indent")
 }
-ui_header() { ui_title "$1"; }
 # 选项配色单一来源（5.2.0）：编号黄色、推荐白色加粗、普通绿色、
 # 危险红色。truecolor/256 色用近似色，16 色退回 1;33/1;37/32/31；
 # 是否上色仍由 ui_color_ok 把关（NO_COLOR/非 TTY/哑终端无 ANSI）。
@@ -401,18 +400,10 @@ ui_tool_item() { # 编号 名称 说明 [recommended|danger]
     ui_option "$n" "$name" "$kind"
   fi
 }
-# 单行语义折行后逐行上色：ANSI 不计宽度，长句不溢出、不孤字。
-_ui_paint_wrapped() { # 颜色码 文本 [缩进]
-  local style="$1" text="$2" indent="${3:-0}" line
-  while IFS= read -r line; do
-    if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
-  done < <(ui_wrap_text "$text" "$indent")
-}
 ui_notice() { ui_paint '1;33' "提醒：$1" "${2:-2}"; }
 ui_error() { ui_paint '1;31' "错误：$1" "${2:-2}" >&2; }
 ui_success() { ui_paint '1;32' "$1" "${2:-2}"; }
 ui_dim() { ui_paint '2' "$1" "${2:-2}"; }
-ui_subhead() { ui_paint '1;36' "$1" "${2:-2}"; }
 # 重要命令上下分隔线框出、无侧边框：整行可直接复制，ANSI 不计宽。
 ui_command_box() { # 命令 [缩进]
   local indent="${2:-2}" w
@@ -426,9 +417,6 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
   [ -t 0 ] && [ -t 1 ] || return 0
   printf '按回车返回…'
   IFS= read -r _ui_pause_dummy || true
-}
-ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
-  ui_section "进度 [$1/$2] $3"
 }
 
 ui_version() {
@@ -510,25 +498,6 @@ ui_ssh_session_note() { # 实际端口 会话端口
 UI_AWK_STATUS='function status_zh(s,t){ if(s=="enabled") return "内置能力可执行"; if(s=="reviewed") return "官方最新版可执行（官方命令原样、原生交互）"; if(s=="restricted") return "官方最新版，运行前单独确认"; if(s=="reviewed-closed") return "已收录但不开放执行"; if(s=="disabled") return "高风险隔离，不提供执行"; return "未开放候选（计划接入，尚未开放执行）" }
 function status_short(s,t){ if(s=="enabled") return "内置可执行"; if(s=="reviewed") return "官方最新版可执行"; if(s=="restricted") return "单独确认后运行"; if(s=="reviewed-closed") return "已收录未开放"; if(s=="disabled") return "高风险隔离"; return "未开放候选" }'
 
-# 首页状态分类计数：把 plan_generate 的 suggest/ok/later 再分清性质，
-# 不把建议和偏好装成故障。输出：可完善 需确认 已符合 问题 建议 偏好 无法确认
-# - 问题：已有证据的实际异常（磁盘/inode 高、服务失败、OOM、时间未同步）
-# - 偏好：时区、BBR 这类方便/性能项，不做不算没配好、更不是故障
-# - 建议：其余 suggest（补工具、日志限额、内存兜底、认证/防火墙加固等）
-# - 无法确认：later 里明说证据不足的项；later 其余是暂不处理/可选，
-#   一并计入「需确认」，不等于故障。
-ui_home_plan_counts() {
-  printf '%s\n' "$1" | awk -F'|' '
-    $1=="suggest" {
-      suggest++
-      if ($2=="时区" || $2=="网络拥塞控制") pref++
-      else if ($2=="磁盘空间" || $2=="inode" || $2=="失败服务" || $3 ~ /OOM 记录|时间未同步/) problem++
-      else advice++
-    }
-    $1=="ok" { ok++ }
-    $1=="later" { later++; if ($3 ~ /无法确认/) unknown++ }
-    END { printf "%d %d %d %d %d %d %d", suggest, later, ok, problem, advice, pref, unknown }'
-}
 
 # 智能一行推荐：依据状态目录记录（history/managed）、基线（baseline.txt）、
 # 最近一次一条龙结束记录和保护模式判断；判断不了明说无法确认，不猜。
@@ -584,19 +553,6 @@ ui_home_recommendation() {
   echo "推荐下一步：无法确认初始化完成到哪一步（记录不完整），先选 1 看体检和方案预览，确认后再决定。"
 }
 
-# 首页短推荐：一行短提示（详细理由在 h 说明）；依据同 ui_home_recommendation
-ui_home_recommend_short() {
-  local long
-  long=$(ui_home_recommendation "$1")
-  case "$long" in
-    *上次初始化还没全部完成*谨慎修改*) echo "推荐：选 1 先看方案预览，核对后继续。" ;;
-    *上次初始化还没全部完成*) echo "推荐：选 1 继续初始化（已合适的项不重复做）。" ;;
-    *初始化已完成*) echo "推荐：选 1 查变化，或选 2 用精选常用VPS脚本合集。" ;;
-    *检测到已有业务*) echo "推荐：选 1 先体检看方案，核对业务再决定。" ;;
-    *第一次用选\ 1*) echo "推荐：第一次用选 1，先体检看方案再确认。" ;;
-    *) echo "推荐：先选 1 体检看方案，确认后再决定。" ;;
-  esac
-}
 
 # 首页信息行：标签左对齐青色、值默认色；窄终端值折行续排不溢出。
 ui_pad_display() { # $1=文本 $2=目标显示宽，超宽原样顺延不截断
@@ -874,61 +830,7 @@ ui_status() {
   echo "说明：拿不准的项一律写「无法确认」，不猜。状态只代表已执行的检查，不等于绝对安全。"
 }
 
-# 方案预览：只展示 plan_generate 的结果，不执行。bin 负责在预览后问是否执行。
-# 调用前若还没体检过，这里先体检一次；已体检则复用当前结果。
-ui_plan_preview_legacy() {
-  if [ -z "${D_OS_ID:-}" ]; then
-    detect_collect
-  fi
-  local plan counts n_suggest n_ok n_later managed
-  plan=$(plan_generate)
-  counts=$(printf '%s\n' "$plan" | awk -F'|' '{c[$1]++} END{printf "%d %d %d", c["suggest"], c["ok"], c["later"]}')
-  IFS=' ' read -r n_suggest n_ok n_later <<<"$counts"
-  if [ "${D_CONFIG_SOURCE:-unknown}" = "vpsdazi" ]; then
-    managed="是（有搭子记录）"
-  else
-    managed="否（第一次运行不等于没配置过）"
-  fi
-  echo "初始化完成度：建议进一步处理 ${n_suggest} 项｜已符合要求 ${n_ok} 项｜需要检查 ${n_later} 项｜已由搭子管理 ${managed}"
-  echo "结论：先处理「建议进一步处理」里有证据的项；已符合的别折腾；需要检查的先确认再动。"
-  echo ""
-  local cat title items
-  for cat in suggest ok later; do
-    case "$cat" in
-      suggest) title="-- 建议进一步处理（有证据才建议，不是说你没配置过）--" ;;
-      ok) title="-- 已符合要求（已经合适，不折腾）--" ;;
-      later) title="-- 需要检查（暂不处理，证据不足或需你确认）--" ;;
-    esac
-    echo "$title"
-    items=$(printf '%s\n' "$plan" | awk -F'|' -v c="$cat" '$1==c{print "  · "$2"："$3}')
-    if [ -n "$items" ]; then
-      printf '%s\n' "$items"
-    else
-      echo "  （无）"
-    fi
-  done
-  echo "-- 已由搭子管理 --"
-  if [ "${D_CONFIG_SOURCE:-unknown}" = "vpsdazi" ]; then
-    echo "  · 检测到搭子记录：下次会对比差异，你手改过的地方先问你，不直接覆盖。"
-  else
-    echo "  · 暂无搭子管理记录：现有配置按实际状态判断，不当空机器。"
-  fi
-  echo ""
-  echo "执行顺序：检查机器 → 给出本机方案 → 基础配置 → 按需要调性能 → 验收交接单。"
-  echo "普通配置整体确认一次连续完成；改 SSH、防火墙等危险操作单独确认，默认不做。"
-  echo "执行入口：菜单选 1，或运行 vpsdazi check 后按提示确认；只想预览用 vpsdazi check --plan。"
-}
 
-# 体检 + 方案预览（保留函数名；本身不执行，bin 负责问是否执行）
-ui_check() {
-  detect_collect
-  echo "== 新机初始化（一条龙）· 体检和本机方案（预览，不执行）=="
-  echo "先看清这台机器和方案，再决定要不要执行；预览不会改系统、不会装软件。"
-  echo ""
-  ui_status
-  echo ""
-  ui_plan_preview
-}
 
 # ---------- 工具箱：九大用途分类（01-09）+ 高风险（10） ----------
 # catalog 第 2 列 category 只存分类编号 01-10，不再有两段式旧格式。
@@ -1020,10 +922,6 @@ ui_category_intro() {
 }
 
 
-# 查工具的执行状态 / 中文名；找不到输出空
-ui_tool_status() {
-  awk -F'\t' -v id="$1" '!/^#/ && $1==id{print $16; exit}' "$CATALOG_FILE"
-}
 ui_tool_name() {
   awk -F'\t' -v id="$1" '!/^#/ && $1==id{print $3; exit}' "$CATALOG_FILE"
 }
@@ -1212,41 +1110,6 @@ ui_tool_id_rows() {
   done
 }
 
-# 分类页：只列可执行工具（高风险类列隔离工具），数字选择由 bin 处理
-ui_toolbox_group() {
-  local cat ids n_ref
-  cat=$(ui_category_norm "$1")
-  if [ -z "$cat" ]; then echo "没这个分类：$1（用 1-9 或 10 高风险）"; return 2; fi
-  ui_title "$(ui_category_name "$cat")"
-  ui_category_intro "$cat"
-  echo ""
-  ids=$(ui_category_tool_ids "$cat")
-  if [ -n "$ids" ]; then
-    local first rest
-    first=$(printf '%s\n' "$ids" | head -n1)
-    rest=$(printf '%s\n' "$ids" | tail -n +2)
-    echo "首选推荐（同类只推一个，先适用安全再排名）："
-    # shellcheck disable=SC2086  # ID 无空格，按词拆分安全
-    ui_tool_id_rows $first
-    if [ -n "$rest" ]; then
-      echo "更多选择："
-      # shellcheck disable=SC2086
-      UI_ROWS_OFFSET=1 ui_tool_id_rows $rest
-    fi
-  else
-    echo "  （这一类暂时没有可直接执行的工具）"
-  fi
-  if [ "$cat" = "10" ]; then
-    echo ""
-    echo "以上都是高风险隔离工具：只能看说明卡，搭子不提供执行入口。"
-  else
-    n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && ($16=="reference" || $16=="reviewed-closed"){n++} END{print n+0}' "$CATALOG_FILE")
-    if [ "$n_ref" -gt 0 ]; then
-      echo ""
-      echo "这一类另有 ${n_ref} 个未开放工具（未开放候选/已收录未开放），命令行 vpsdazi toolbox 20 看候选库说明。"
-    fi
-  fi
-}
 
 # 候选库：计划接入（未开放）与高风险隔离（不执行）单独列，不与可执行工具混排。
 # $1 = reference / disabled / all（默认 all）
@@ -1391,11 +1254,14 @@ ui_history() {
   echo ""
   echo "怎么恢复（说明，恢复前还会再确认，不会直接覆盖在线配置）："
   echo "  · 一条龙某一步失败时会自动回滚该步，不用你手动处理。"
-  echo "  · 改 SSH 后有 10 分钟限时自动恢复：验证新登录成功后，按执行时打印的命令取消；"
-  echo "    不取消则到时自动恢复旧配置并重载，防把自己关在门外。"
+  echo "  · 改 SSH/UFW 后有 10 分钟限时自动恢复：验证新登录成功后，在本菜单选 7"
+  echo "    由程序取消（不要只停 timer，状态残留会让开机检查误判）；不取消则到时"
+  echo "    自动恢复旧配置，防把自己关在门外。状态文件在就按待恢复处理。"
   echo "  · 手动恢复某个配置文件：先看 backups/ 里对应目录的 manifest.tsv，确认原路径和"
   echo "    修改前校验和，对比有没有手改，再把备份文件放回原路径并验证服务。"
-  echo "  · 程序本身出问题：重跑一行安装命令重新安装修复（不提供自动回退到旧版本）"
+  echo "  · 程序本身出问题：先敲 vpsdazi rollback 看上一版本是否可回滚；有登记校验"
+  echo "    清单时按提示用安装器 --rollback 回滚，没有上一版本/清单时重跑一行安装修复。"
+  echo "    首次从旧版升级、旧版又对不上内置清单时，那一次升级不可自动回滚。"
   echo "    （见恢复指南 docs/recovery-guide.md）。卸载、恢复配置、删备份是三件分开的事。"
   echo ""
   echo "备份分三层：配置恢复、应用恢复（如 3x-ui 数据库）、异地备份。本机副本不是异地容灾，机器坏了本机备份也跟着没。"
@@ -1942,38 +1808,46 @@ ui_hist_export_report() {
 }
 
 ui_hist_ssh_restore() {
-  echo "== SSH 限时自动恢复状态 =="
-  local f unit module armed deadline now remain any=0 ans=""
-  for f in "$(state_dir)"/ssh-restore*.state; do
-    [ -f "$f" ] || continue
+  echo "== 限时自动恢复状态（SSH 与 UFW 安全网）=="
+  local f unit module armed deadline now remain any=0 ans="" rc label
+  for f in "$(state_dir)"/ssh-restore*.state "$(state_dir)/ufw-disable.state"; do
+    [ -f "$f" ] || [ -L "$f" ] || continue
     any=1
-    unit=$(sed -n 's/^unit=//p' "$f" | head -n1)
-    module=$(sed -n 's/^module=//p' "$f" | head -n1)
-    armed=$(sed -n 's/^armed_at=//p' "$f" | head -n1)
-    deadline=$(sed -n 's/^deadline_epoch=//p' "$f" | head -n1)
+    unit=$(sed -n 's/^unit=//p' "$f" 2>/dev/null | head -n1)
+    module=$(sed -n 's/^module=//p' "$f" 2>/dev/null | head -n1)
+    armed=$(sed -n 's/^armed_at=//p' "$f" 2>/dev/null | head -n1)
+    deadline=$(sed -n 's/^deadline_epoch=//p' "$f" 2>/dev/null | head -n1)
     now=$(date +%s); remain="无法确认"
-    case "$deadline" in ''|*[!0-9]*) ;; *) remain="$((deadline - now)) 秒" ;; esac
-    echo "模块：${module:-无法确认}｜启动：${armed:-无法确认}｜剩余：$remain｜定时器：${unit:-无法确认}.timer（状态文件 $f）"
+    case "$deadline" in ''|*[!0-9]*) ;; *)
+      if [ "$now" -ge "$deadline" ]; then remain="已过恢复时刻，可能已自动恢复或正在恢复"
+      else remain="$((deadline - now)) 秒"; fi ;;
+    esac
+    case "$f" in */ufw-disable.state) label="UFW 自动关闭" ;; *) label="SSH 自动恢复" ;; esac
+    echo "$label｜模块：${module:-无法确认}｜启动：${armed:-无法确认}｜剩余：$remain｜定时器：${unit:-无法确认}.timer（状态文件 $f）"
     if [ -n "$unit" ] && command -v systemctl >/dev/null 2>&1; then
-      echo "定时器实际状态：$(ui_zh_value "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)")"
+      echo "定时器实际状态：$(ui_zh_value "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)")；恢复 service 状态：$(ui_zh_value "$(systemctl is-active "${unit}.service" 2>/dev/null | head -n1)")"
     fi
-    echo "确认新登录方式可用后可取消这一网；不取消则到时自动恢复旧配置。"
-    printf '输入 1 取消这一网自动恢复（回车=保留）：'
+    echo "确认新登录方式可用、当前配置就是要保留的，才取消这一网；不取消则到时自动恢复旧配置。不要只停 timer，状态残留会让开机检查误判。"
+    printf '输入 1 由程序取消这一网自动恢复（回车=保留）：'
     IFS= read -r ans || ans=""
     if [ "$ans" = "1" ]; then
-      if [ -n "$unit" ] && systemctl stop "${unit}.timer" >/dev/null 2>&1 \
-         && [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" != "active" ]; then
-        rm -f "$f"
-        echo "这一网自动恢复已取消并验证定时器已停，新配置保留。"
+      if declare -F _exec_safety_cancel_state >/dev/null 2>&1; then
+        _exec_safety_cancel_state "$f"; rc=$?
+        case "$rc" in
+          0) echo "这一网自动恢复已取消并验证 timer 与恢复 service 都未执行，状态文件、触发标记与开机检查已清理，新配置保留。" ;;
+          2) echo "这一网已经触发或正在恢复，取消来不及，状态文件保留。不要关当前窗口，先确认还能登录，恢复结果看 vpsdazi doctor。" >&2 ;;
+          *) echo "取消失败或验证未通过（timer/service 状态读不到也算未验证），状态文件保留，不要叠加新改动。确认能登录后重进本页重试，或等自动恢复后核对配置。" >&2 ;;
+        esac
       else
-        echo "取消失败或验证未通过，定时器可能还在；手动 systemctl stop ${unit}.timer" >&2
+        echo "内部错误：统一取消入口不存在，没有取消，状态文件保留。" >&2
       fi
     else
       echo "保留这一网自动恢复。"
     fi
   done
-  [ "$any" -eq 1 ] || echo "当前没有待触发的 SSH 自动恢复（没有改 SSH，或已取消/已触发）。"
+  [ "$any" -eq 1 ] || echo "当前没有待触发的自动恢复（没有改 SSH/UFW，或已取消/已触发并清理）。"
 }
+
 ui_history_menu() {
   local choice rc
   while true; do
@@ -1984,7 +1858,7 @@ ui_history_menu() {
     ui_option 4 '配置变化（改过什么、和基线差在哪）' '' plain
     ui_option 5 '选备份恢复（先预览将覆盖什么，危险确认+先备份现状）' danger plain
     ui_option 6 '导出脱敏报告（求助用，不含密码私钥）' '' plain
-    ui_option 7 'SSH 自动恢复状态（查看/取消限时恢复）' '' plain
+    ui_option 7 '自动恢复状态（查看/取消 SSH 与 UFW 限时恢复）' '' plain
     ui_option 8 '恢复本次优化配置（退回优化前，先预览+危险确认）' danger plain
     ui_option 0 '返回' '' plain
     # 空回车静默重问（与首页/工具箱/命令合集一致），不返回不刷提醒
