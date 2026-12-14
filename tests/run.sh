@@ -116,7 +116,7 @@ assert_contains "check --plan 防火墙新机默认" "$out" "新机默认"
 assert_contains "check --plan 防火墙默认SSH+80/443" "$out" "SSH+80/443"
 assert_contains "check --plan 防火墙有业务默认保留全部" "$out" "有业务默认保留全部已开端口"
 assert_not_contains "check --plan 无只放行SSH旧口径" "$out" "只放行 SSH 实际端口"
-assert_contains "check --plan 极简基础包" "$out" "极简基础包缺"
+assert_contains "check --plan 极简基础包" "$out" "极简基础包缺：curl wget ufw"
 out=$(printf '' | "${BIN[@]}" check); assert_contains "check 管道只给方案不执行" "$out" "没有交互终端"
 
 # 5 场景：Ubuntu 旧机满盘 OOM

@@ -609,6 +609,18 @@ _exec_apt_run() {
 _exec_check_base_packages() {
   _EXEC_MISSING_PKGS=()
   _EXEC_PKG_CHECK="unknown"
+  # 测试 fixture 场景以检测字段为准，不查宿主机 dpkg（隔离，防 CI 环境污染）
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_FIXTURE_DIR:-}" ] && [ -n "${D_PKG_MISSING:-}" ]; then
+    case "$D_PKG_MISSING" in
+      none) _EXEC_PKG_CHECK="ok"; return 0 ;;
+      unknown) return 2 ;;
+      *)
+        local _p _old_ifs="${IFS:- }"; IFS=','
+        for _p in $D_PKG_MISSING; do _EXEC_MISSING_PKGS+=("$_p"); done
+        IFS="$_old_ifs"
+        _EXEC_PKG_CHECK="ok"; return 0 ;;
+    esac
+  fi
   command -v dpkg >/dev/null 2>&1 || return 2
   local pkg out rc
   while IFS= read -r pkg; do
