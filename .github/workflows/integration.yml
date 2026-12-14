@@ -54,7 +54,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             bash coreutils gawk git ca-certificates curl grep sed findutils procps \
-            tar gzip diffutils iproute2 util-linux bsdextrautils openssl
+            tar gzip diffutils iproute2 util-linux bsdextrautils openssl openssh-client
 
       - name: 检出代码（checkout 锁定完整 SHA）
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
