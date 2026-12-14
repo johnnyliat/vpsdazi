@@ -427,7 +427,25 @@ EOF
   fi
   if [ -n "$disk_pct" ] && [ "$root_req" != "no" ]; then
     if [ "$disk_pct" -ge 97 ]; then
-      blockers="${blockers}系统盘已用 ${disk_pct}%，先清理或扩容再动；"
+      # 磁盘几乎满时，已装好的只读查看工具正是找大文件的手段，
+      # 不拦（警告可进，只看不写）；需要装包或写盘的仍拦。
+      # vnstat 会写记账数据库：已装且数据库在、服务在记账才算只看。
+      local _disk_readonly_ok=0
+      case "$id" in
+        htop|ncdu|mtr)
+          command -v "$id" >/dev/null 2>&1 && _disk_readonly_ok=1 ;;
+        vnstat)
+          if command -v vnstat >/dev/null 2>&1 \
+             && [ -d "$(tool_sysroot_path /var/lib/vnstat)" ] \
+             && [ "$(systemctl is-active vnstat 2>/dev/null | head -n1)" = "active" ]; then
+            _disk_readonly_ok=1
+          fi ;;
+      esac
+      if [ "$_disk_readonly_ok" -eq 1 ]; then
+        warnings="${warnings}系统盘已用 ${disk_pct}% 几乎满了；$id 已装好、这次只读查看（只看不写），可以进，正好用它找大文件；"
+      else
+        blockers="${blockers}系统盘已用 ${disk_pct}%，先清理或扩容再动（$id 需要安装或写盘；已装好的只读工具如 ncdu/htop 不受此限）；"
+      fi
     elif [ "$disk_pct" -ge 90 ]; then
       warnings="${warnings}系统盘已用 ${disk_pct}%，空间偏紧；"
     fi
@@ -1338,10 +1356,17 @@ tool_xui_backup_internal() {
   [ -f "$cfg" ] && echo "        Xray 配置 $cfg"
   echo "        $etc_dir 下的证书/密钥文件（如有）"
   echo "备份含面板账号与节点配置等敏感信息，只存本机状态目录（权限 700/600），不要外发。"
-  echo "面板运行中直接复制数据库可能拿到不一致的副本；有 sqlite3 时用其在线备份，没有时建议先停服再备。"
+  echo "面板运行中直接复制数据库可能拿到不一致的副本；用 sqlite3 在线备份，缺了会自动补装。"
   if [ "$ask" = "ask" ]; then
     tool_require_fn confirm_yes "备份 3x-ui" || return 1
     confirm_yes "确认备份 3x-ui 吗？" || { echo "已取消，没有备份。"; return 2; }
+  fi
+  # 缺 sqlite3 且面板在运行：自动补装后在线备份，不让用户选了
+  # 备份却被"先装 sqlite3"挡回去（真机实证：已装面板机器常缺它）。
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && ! command -v sqlite3 >/dev/null 2>&1 \
+     && [ "$(tool_xui_service_state)" != "inactive" ]; then
+    echo "本机没有 sqlite3，正在自动补装后做在线备份……"
+    tool_apt_install_silent sqlite3 || true
   fi
   stamp=$(date +%Y%m%d%H%M%S)
   # 随机后缀目录（mktemp -d 原子创建）：不用可预测时间戳+PID 路径，
@@ -1376,7 +1401,7 @@ tool_xui_backup_internal() {
     done
     echo "无 sqlite3 且服务明确已停止（inactive），已复制数据库；内部完整性无法确认，恢复前需装 sqlite3 验证。"
   else
-    echo "没有 sqlite3 且服务状态不是明确停止（当前：$(tool_xui_service_state)），无法确认数据库一致性，已中止备份。先装 sqlite3，或确认停服（inactive）后再备份。" >&2
+    echo "自动补装后仍没有 sqlite3 且服务状态不是明确停止（当前：$(tool_xui_service_state)），无法确认数据库一致性，已中止备份。看上面补装报错，或确认停服（inactive）后再备份。" >&2
     rm -rf "$dest_dir"
     return 1
   fi
@@ -2355,31 +2380,72 @@ tool_run_external() {
 
 
 
-# 用户参数串安全分词：Tab 归一为空格、set -f 防通配展开、回显完整
-# 命令再确认；删除类子命令逐词判定（Tab/多空格绕不过）。
+# 用户参数串安全分词：引号感知解析（单双引号/转义，未闭合拒绝，
+# 不用 eval）、%q 回显完整命令再确认；删除词解析后逐词判定。
 # 用法：tool_args_confirm <程序名> <参数串> <删除词...>; 成功把词填入
 # 全局数组 TOOL_USER_ARGS，取消返回 2。
 TOOL_USER_ARGS=()
+# 引号感知分词（不用 eval）：单引号内全字面、双引号内 \" \\ \$ \` 转义、
+# 引号外反斜杠转义下一字符；未闭合引号返回 1。结果填 TOOL_USER_ARGS。
+tool_args_parse() { # $1=参数串
+  local raw="$1" i ch cur="" has=0 state=plain
+  TOOL_USER_ARGS=()
+  local LC_ALL=C.UTF-8
+  for ((i=0;i<${#raw};i++)); do
+    ch=${raw:i:1}
+    case "$state" in
+      single)
+        if [ "$ch" = "'" ]; then state=plain; else cur+="$ch"; fi ;;
+      double)
+        case "$ch" in
+          '"') state=plain ;;
+          "\\")
+            i=$((i+1))
+            [ "$i" -lt "${#raw}" ] || return 1
+            ch=${raw:i:1}
+            case "$ch" in '"'|"\\"|'$'|'`') cur+="$ch" ;; *) cur+="\\$ch" ;; esac ;;
+          *) cur+="$ch" ;;
+        esac ;;
+      *)
+        case "$ch" in
+          ' '|$'\t'|$'\n')
+            if [ "$has" -eq 1 ]; then TOOL_USER_ARGS+=("$cur"); cur=""; has=0; fi ;;
+          "'") state=single; has=1 ;;
+          '"') state=double; has=1 ;;
+          "\\")
+            i=$((i+1))
+            [ "$i" -lt "${#raw}" ] || return 1
+            cur+="${raw:i:1}"; has=1 ;;
+          *) cur+="$ch"; has=1 ;;
+        esac ;;
+    esac
+  done
+  [ "$state" = "plain" ] || return 1
+  [ "$has" -eq 1 ] && TOOL_USER_ARGS+=("$cur")
+  return 0
+}
 tool_args_confirm() {
-  local IFS=$' \t\n'
   local prog="$1" raw="$2"; shift 2
-  raw=$(printf '%s' "$raw" | tr '\t' ' ')
-  local _had_f=0
-  case "$-" in *f*) _had_f=1 ;; esac
-  set -f
-  # shellcheck disable=SC2206 # 已关通配，故意按空格分词
-  TOOL_USER_ARGS=($raw)
-  [ "$_had_f" -eq 1 ] || set +f
+  if ! tool_args_parse "$raw"; then
+    echo "参数里的引号没有闭合（单/双引号要成对），没有执行。带空格的路径这样写：'/tmp/my dir'。" >&2
+    return 2
+  fi
   local w d is_del=0
-  for w in "${TOOL_USER_ARGS[@]}"; do
+  for w in "${TOOL_USER_ARGS[@]+"${TOOL_USER_ARGS[@]}"}"; do
     for d in "$@"; do
       # 删除词可带 * 通配（如 --delete-*）；无通配时也认 --flag=value 形式，
       # 防 --prune=true / --max-delete=0 这类写法绕过逐词相等判定。
+      # 判定在引号解析后逐词做：引号藏不住删除词，也不会误伤路径。
       # shellcheck disable=SC2053,SC2254 # $d 故意作通配模式匹配
       case "$w" in $d|$d=*) is_del=1 ;; esac
     done
   done
-  echo "将运行：$prog ${TOOL_USER_ARGS[*]}"
+  # 回显用 %q：带空格/特殊字符的参数一眼看清边界，不靠猜
+  local _shown="$prog" _q
+  for w in "${TOOL_USER_ARGS[@]+"${TOOL_USER_ARGS[@]}"}"; do
+    printf -v _q '%q' "$w"; _shown="$_shown $_q"
+  done
+  echo "将运行：$_shown"
   if [ "$is_del" -eq 1 ]; then
     echo "警告：含删除/覆盖类操作，删掉的通常找不回；能预览的先预览（rclone 加 --dry-run，restic forget 加 --dry-run）再执行。"
     tool_require_fn confirm_danger "$prog 删除操作" || return 1
@@ -2409,7 +2475,7 @@ tool_archive_svc_name() {
   esac
 }
 tool_archive_ver_arg() {
-  case "$1" in ddns) echo "-v" ;; nezha|caddy) echo "version" ;; *) echo "--version" ;; esac
+  case "$1" in ddns|nezha) echo "-v" ;; caddy|restic) echo "version" ;; *) echo "--version" ;; esac
 }
 tool_archive_bin_version() { # $1=id $2=bin -> 首行版本，拿不到输出空
   local out=""
@@ -3208,6 +3274,21 @@ tool_run_archive() {
       [ "$_menu_rc" -eq 3 ] || return "$_menu_rc"
       ;;
   esac
+  # restic/rclone 已装：不重复下载锁定包、不问覆盖，直接用现有程序
+  # 进参数运行（与 caddy/nezha/ddns 已装不重复下载同一原则，真机实证
+  # 此前每次选都要重新下载+覆盖确认）。升级走改名后重选锁定安装。
+  local bin="" tmpdir="" skip_dl=0
+  case "$id" in
+    restic|rclone)
+      local _dest; _dest=$(tool_sysroot_path "/usr/local/bin/$id")
+      if [ -x "$_dest" ] && [ ! -L "$_dest" ]; then
+        echo "$id 已安装（$_dest，当前版本：$(tool_archive_bin_version "$id" "$_dest")；搭子锁定版：$(tool_lock_field "$id" version)），不重复下载覆盖。"
+        echo "要换锁定版：先把 $_dest 改名移走，再选本工具走锁定安装。"
+        bin="$_dest"; skip_dl=1
+      fi
+      ;;
+  esac
+  if [ "$skip_dl" -eq 0 ]; then
   local arch lock_line url sha
   arch=$(uname -m 2>/dev/null || echo unknown)
   lock_line=$(tool_lock_binary "$id" "$arch")
@@ -3218,7 +3299,7 @@ tool_run_archive() {
   # 缺 curl/tar/unzip/bzip2 自动补齐，不让用户选了却跑不起来
   tool_ensure_deps "$id" || return 1
   command -v curl >/dev/null 2>&1 || { echo "没有 curl，未执行。" >&2; return 1; }
-  local tmpdir file actual rc bin=""
+  local file actual rc
   tmpdir=$(mktemp -d "$(tool_tmp_base "$id")/vpsdazi-tool.XXXXXX") || return 1
   file="$tmpdir/pkg"
   curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 "$url" -o "$file" || { echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
@@ -3252,7 +3333,7 @@ tool_run_archive() {
     mkdir -p "$(dirname "$dest")" || { echo "无法创建安装目录，未执行。" >&2; rm -rf "$tmpdir"; return 1; }
     if [ -e "$dest" ]; then
       local old_ver new_ver ver_arg=--version
-      case "$id" in ddns) ver_arg=-v ;; nezha|caddy) ver_arg=version ;; esac
+      ver_arg=$(tool_archive_ver_arg "$id")
       old_ver=$(timeout 5 "$dest" "$ver_arg" 2>/dev/null | head -n 1)
       new_ver=$(timeout 5 "$bin" "$ver_arg" 2>/dev/null | head -n 1)
       echo "已存在 $dest（现有：${old_ver:-版本无法确认}；锁定新版：${new_ver:-$(tool_lock_field "$id" version)}）。"
@@ -3295,7 +3376,8 @@ tool_run_archive() {
   else
     echo "校验通过，运行 $id 原生程序。"
   fi
-  local args=""
+  fi
+  local args="" rc=0
   case "$id" in
     ddns) echo "ddns-go 已安装。Web 界面只绑本机 http://127.0.0.1:9876，远程 VPS 先在自己电脑开 SSH 隧道再打开："
            echo "  ssh -L 9876:127.0.0.1:9876 root@你的VPS地址"
@@ -3356,7 +3438,24 @@ tool_run_archive() {
        elif tool_args_confirm "$id" "$args" delete purge remove; then tool_run_tty "$bin" "${TOOL_USER_ARGS[@]}"; rc=$?
        else rc=2; fi ;;
   esac
-  rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; return "$rc"
+  [ -n "$tmpdir" ] && rm -rf "$tmpdir"; tool_history run "$id exit=$rc"; echo "$id 已结束，退出码 $rc。"; return "$rc"
+}
+# apt 模拟安装只查卸载：输出将被卸载的包名（每行一个）。
+# 返回 0=无卸载 1=有卸载（名单在 stdout）2=模拟失败（详情 stderr）。
+# --no-remove 下真冲突时 apt 多半直接报错退出，同样按不可装处理。
+tool_apt_sim_removals() { # <包名...>
+  local out rc=0 removals
+  out=$(LC_ALL=C apt-get -s install --no-remove -- "$@" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$out" | tail -n 5 >&2
+    return 2
+  fi
+  removals=$(printf '%s\n' "$out" | awk '/^Remv /{print $2}')
+  if [ -n "$removals" ]; then
+    printf '%s\n' "$removals"
+    return 1
+  fi
+  return 0
 }
 # Docker：官方 apt 源安装（不用 get.docker.com 管道）
 tool_docker() {
@@ -3390,7 +3489,15 @@ tool_docker() {
   mkdir -p "$log_dir" 2>/dev/null || log_dir="${TMPDIR:-/tmp}"
   docker_log=$(mktemp "$log_dir/apt-install-docker.XXXXXX.log") && chmod 600 "$docker_log"
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
-  if ! { apt-get -o DPkg::Lock::Timeout=60 update && apt-get -o DPkg::Lock::Timeout=60 install -y ca-certificates curl gnupg; } >"$docker_log" 2>&1; then echo "安装前置包失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 前置包，日志 $docker_log"; return 1; fi
+  if ! apt-get -o DPkg::Lock::Timeout=60 update >"$docker_log" 2>&1; then echo "刷新软件源失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 刷新软件源，日志 $docker_log"; return 1; fi
+  # 装前先模拟：发现要卸载已有包立即中止，搭子不自动卸载任何包
+  local _sim_out _sim_rc=0
+  _sim_out=$(tool_apt_sim_removals ca-certificates curl gnupg 2>>"$docker_log") || _sim_rc=$?
+  if [ "$_sim_rc" -ne 0 ]; then
+    echo "中止安装 Docker：装前置包会卸载已有包${_sim_out:+（$_sim_out）}或模拟失败，搭子不自动卸载已有包。先人工核对冲突（apt-get -s install ca-certificates curl gnupg 看预览），处理好再重试。详情看日志 $docker_log" >&2
+    tool_history docker "install-aborted 前置包模拟发现卸载/失败，日志 $docker_log"; return 1
+  fi
+  if ! apt-get -o DPkg::Lock::Timeout=60 install -y --no-remove ca-certificates curl gnupg >>"$docker_log" 2>&1; then echo "安装前置包失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 前置包，日志 $docker_log"; return 1; fi
   local keyring_dir list_file
   keyring_dir=$(tool_sysroot_path /etc/apt/keyrings); list_file=$(tool_sysroot_path /etc/apt/sources.list.d/docker.list)
   install -m 0755 -d "$keyring_dir" "$(dirname "$list_file")"
@@ -3399,7 +3506,16 @@ tool_docker() {
   curl -fsSL "https://download.docker.com/linux/$os_id/gpg" -o "$keyring_dir/docker.asc" || { tool_history docker "install-failed 下载官方 GPG"; return 1; }
   chmod a+r "$keyring_dir/docker.asc"
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$os_id $codename stable" > "$list_file"
-  if ! { apt-get -o DPkg::Lock::Timeout=60 update && apt-get -o DPkg::Lock::Timeout=60 install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; } >>"$docker_log" 2>&1; then echo "Docker 安装失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed，日志 $docker_log"; return 1; fi
+  if ! apt-get -o DPkg::Lock::Timeout=60 update >>"$docker_log" 2>&1; then echo "刷新 Docker 软件源失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 刷新Docker源，日志 $docker_log"; return 1; fi
+  # 正式安装前模拟：已有 containerd/runc 等冲突包会被卸载时立即中止，
+  # 不自动卸载已有 containerd/runc/docker.io 等，人工处理后再来。
+  _sim_rc=0
+  _sim_out=$(tool_apt_sim_removals docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin 2>>"$docker_log") || _sim_rc=$?
+  if [ "$_sim_rc" -ne 0 ]; then
+    echo "中止安装 Docker：模拟发现安装会卸载已有包${_sim_out:+（$(printf '%s' "$_sim_out" | tr '\n' ' ')）}或模拟失败，搭子不自动卸载已有 containerd/runc 等包（可能有容器在用）。先确认这些包不用了、人工卸载并核对预览，再回来装。详情看日志 $docker_log" >&2
+    tool_history docker "install-aborted 模拟发现卸载/失败，日志 $docker_log"; return 1
+  fi
+  if ! apt-get -o DPkg::Lock::Timeout=60 install -y --no-remove docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >>"$docker_log" 2>&1; then echo "Docker 安装失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed，日志 $docker_log"; return 1; fi
   # 日志轮转：合并 daemon.json 不覆盖已有键；现有容器不继承新默认
   local _dj; _dj=$(tool_sysroot_path /etc/docker/daemon.json)
   mkdir -p "$(dirname "$_dj")" 2>/dev/null || true
@@ -3604,6 +3720,15 @@ tool_acme_perm_cmd() {
     printf 'chmod 700 %s && chmod 600 %s && chmod 644 %s' "$qd" "$qk" "$qf"
   fi
 }
+# 证书部署目录名：普通域名用域名本身，泛域名用 wildcard.<根域>，
+# 两者分目录互不覆盖；含根域的泛域名证书同样进 wildcard 目录
+# （它签的是泛域名那张，根域只是附带名字）。
+tool_acme_certdir_name() { # $1=域名
+  case "$1" in
+    '*.'*) printf 'wildcard.%s\n' "${1#\*.}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
 tool_acme() {
   tool_is_tty || { echo "acme.sh 需要交互终端。" >&2; return 2; }
   tool_acme_ensure; local ensure_rc=$?; [ "$ensure_rc" -eq 0 ] || return "$ensure_rc"
@@ -3685,7 +3810,7 @@ tool_acme() {
           *) "$acme" --home "$home" --issue --server letsencrypt "${issue_domains[@]}" --standalone -k ec-384; rc=$? ;;
         esac
         if [ "$rc" -ne 0 ]; then echo "申请没有成功（退出码 $rc），看上面 acme.sh 的报错；常见原因：域名没解析到本机、80 被占或防火墙没放行。"; continue; fi
-        local certdir; certdir=$(tool_sysroot_path "/etc/ssl/${domain#\*.}")
+        local certdir; certdir=$(tool_sysroot_path "/etc/ssl/$(tool_acme_certdir_name "$domain")")
         if [ "$(id -u)" = 0 ]; then
           # 目录校验：软链接/普通文件/非 root 属主一律不部署（防 root
           # 把私钥写穿软链接或写进别人可控的目录）。
@@ -3738,9 +3863,35 @@ tool_acme() {
             # reloadcmd 始终带权限修复（续期重写文件后先修权限再重载）
             local reload_full; reload_full=$(tool_acme_perm_cmd "$certdir" "$cert_group")
             [ -n "$reload" ] && reload_full="$reload_full && $reload"
+            # 同目录已有证书：覆盖前确认（回车不覆盖，证书原件在 acme 目录）；
+            # 旧版泛域名曾部署到根域目录，迁移说明一并讲清。
+            local _deploy_ok=1
+            case "$domain" in
+              \*.*)
+                local _legacy_dir; _legacy_dir=$(tool_sysroot_path "/etc/ssl/${domain#\*.}")
+                if [ -s "$_legacy_dir/fullchain.pem" ]; then
+                  echo "注意：旧目录 $_legacy_dir 里已有证书（旧版泛域名与根域共用目录）。新证书部署到 $certdir，旧目录不动；服务配置若还指向 $_legacy_dir，要改成 $certdir 才会用上新证书，改完重载服务。"
+                fi ;;
+            esac
+            if [ -s "$certdir/fullchain.pem" ] || [ -s "$certdir/key.pem" ]; then
+              echo "目录 $certdir 里已有证书，继续会覆盖已有证书文件（续期部署也会更新这里）。"
+              printf '确认覆盖已有证书吗？[y 覆盖 / 回车不覆盖]：'
+              local _ow_ans=""; IFS=$' \t' read -r _ow_ans || _ow_ans=""
+              case "$_ow_ans" in
+                y|Y) echo "将覆盖 $certdir 里的已有证书。" ;;
+                *) _deploy_ok=0
+                   echo "不覆盖：新证书原件在 $home 里，$certdir 保持原样；确认要换再重跑部署。" ;;
+              esac
+            fi
             local install_rc=1
+            if [ "$_deploy_ok" -ne 1 ]; then
+              install_rc=2
+            else
             "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem" --reloadcmd "$reload_full"; install_rc=$?
-            if [ ! -s "$certdir/fullchain.pem" ] || [ ! -s "$certdir/key.pem" ]; then
+            fi
+            if [ "$_deploy_ok" -ne 1 ]; then
+              echo "证书已签发，未部署（你选择不覆盖 $certdir 的已有证书）；原件在 $home 里。"
+            elif [ ! -s "$certdir/fullchain.pem" ] || [ ! -s "$certdir/key.pem" ]; then
               echo "证书已签发，但部署到 $certdir 失败（退出码 $install_rc），不要当成已安装；证书原件在 $home 里，看上面 acme.sh 报错后重试部署。"
             elif ! tool_acme_apply_cert_perms "$certdir" "$cert_group"; then
               echo "证书文件已部署到 $certdir，但权限设置/验证失败，不要当成部署完成；手动核对 $certdir 与 key.pem 权限（私钥不得全局可读）。" >&2
@@ -3752,7 +3903,7 @@ tool_acme() {
             fi
           fi
         else
-          echo "证书已签发，保存在 $home/$domain，尚未部署；以 root 运行可部署到 /etc/ssl/${domain#\*.}。"
+          echo "证书已签发，保存在 $home/$domain，尚未部署；以 root 运行可部署到 /etc/ssl/$(tool_acme_certdir_name "$domain")。"
         fi
         "$acme" --home "$home" --list
         ;;
@@ -4057,7 +4208,13 @@ EOF
           step_ssh_pubkey; return $? ;;
         fail2ban)
           tool_require_fn step_fail2ban "Fail2ban 防护" || return 1
-          step_fail2ban; return $? ;;
+          # 工具箱里明确选了 Fail2ban = 明确要求安装/重新核对：
+          # 传 confirmed，密码已关时也真复核 jail 覆盖与参数，
+          # 不走一条龙自动步的"已关密码就跳过"分支（真机实证）。
+          _EXEC_STEP_CONFIRMED="yes"
+          step_fail2ban; local _f2b_rc=$?
+          _EXEC_STEP_CONFIRMED=""
+          return "$_f2b_rc" ;;
         overview) tool_readonly_overview; tool_readonly_offer_ss "$id"; return 0 ;;
         firewall-check) tool_readonly_firewall; tool_readonly_offer_ss "$id"; return 0 ;;
         listeners) tool_readonly_listeners; tool_readonly_offer_ss "$id"; return 0 ;;

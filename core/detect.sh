@@ -807,28 +807,59 @@ detect_ssh() {
 
   D_SSH_SOCKET="unknown"
   if command -v systemctl >/dev/null 2>&1; then
-    local socket_known="no"
+    local socket_known="no" svc_enabled="" sock_enabled=""
+    # socket 激活后 service 变 active、socket 可能 inactive（AWS 实测）：
+    # socket enabled 且 service 未 enabled 仍是 socket 模式，
+    # Listen 属性 inactive 时也可读，一并作主证据。
+    for unit in ssh.service sshd.service; do
+      [ "$(ro systemctl is-enabled "$unit" | head -n1 | tr -d ' \r')" = "enabled" ] && svc_enabled="yes"
+    done
     for unit in ssh.socket sshd.socket; do
       state=$(ro systemctl is-active "$unit" | head -n1 | tr -d ' \r')
+      sock_enabled=""
+      [ "$(ro systemctl is-enabled "$unit" | head -n1 | tr -d ' \r')" = "enabled" ] && sock_enabled="yes"
       case "$state" in
         active)
-          D_SSH_SOCKET="yes"; socket_known="yes"
-          listen_out=$(ro systemctl show -p Listen --value "$unit")
-          if [ -n "$listen_out" ]; then
-            local ports
-            # Listen 多端口可能同行空格分隔（[::]:22 (Stream) 0.0.0.0:2222 (Stream)），逐 token 取
-            ports=$(printf '%s\n' "$listen_out" | awk '{for(i=1;i<=NF;i++) if($i ~ /:[0-9]+$/) print $i}' \
-              | sed 's/.*://' | detect_ports_normalize)
-            [ -n "$ports" ] && ev_socket=$(printf '%s,%s' "$ev_socket" "$ports" | detect_ports_normalize)
+          D_SSH_SOCKET="yes"; socket_known="yes" ;;
+        inactive|failed|activating|deactivating|reloading)
+          socket_known="yes"
+          if [ "$sock_enabled" = "yes" ] && [ "$svc_enabled" != "yes" ]; then
+            D_SSH_SOCKET="yes"
           fi
           ;;
-        inactive|failed|activating|deactivating|reloading)
-          socket_known="yes" ;;
       esac
+      if [ "$D_SSH_SOCKET" = "yes" ] && { [ "$state" = "active" ] || [ "$sock_enabled" = "yes" ]; }; then
+        listen_out=$(ro systemctl show -p Listen --value "$unit")
+        if [ -n "$listen_out" ]; then
+          local ports
+          # Listen 多端口可能同行空格分隔（[::]:22 (Stream) 0.0.0.0:2222 (Stream)），逐 token 取
+          ports=$(printf '%s\n' "$listen_out" | awk '{for(i=1;i<=NF;i++) if($i ~ /:[0-9]+$/) print $i}' \
+            | sed 's/.*://' | detect_ports_normalize)
+          [ -n "$ports" ] && ev_socket=$(printf '%s,%s' "$ev_socket" "$ports" | detect_ports_normalize)
+        fi
+      fi
     done
     if [ "$D_SSH_SOCKET" != "yes" ] && [ "$socket_known" = "yes" ]; then
       D_SSH_SOCKET="no"
     fi
+  fi
+  # socket 模式实际监听证据：ss 里真有进程（systemd/sshd）在 socket
+  # 端口上听，与 Listen 互证（socket 监听进程是 systemd 不是 sshd）
+  local ev_actual=""
+  if [ "$D_SSH_SOCKET" = "yes" ] && [ -n "$ev_socket" ] && [ "$_detect_ss_ok" = "yes" ]; then
+    local _all_listen _lp
+    _all_listen=$(printf '%s\n' "$_detect_ss_tcp" \
+      | awk '{for(i=1;i<=NF;i++) if($i ~ /:[0-9]+$/){print $i; break}}' \
+      | sed 's/.*://' | detect_ports_normalize)
+    local _old_ifs="${IFS-$' \t\n'}"; IFS=','
+    # shellcheck disable=SC2206
+    local -a _sock_arr=($ev_socket)
+    IFS="$_old_ifs"
+    for _lp in "${_sock_arr[@]}"; do
+      case ",$_all_listen," in
+        *",$_lp,"*) ev_actual=$(printf '%s,%s' "$ev_actual" "$_lp" | detect_ports_normalize) ;;
+      esac
+    done
   fi
 
   # 当前会话证据：SSH_CONNECTION="客户端IP 客户端端口 服务端IP 服务端端口"
@@ -840,9 +871,15 @@ detect_ssh() {
   fi
 
   # 合并：任两类证据完全无交集 = 冲突，整体 unknown，绝不猜；
-  # 有交集则取并集（双端口过渡期配置与监听不完全一致也安全放行并集）
+  # 有交集则取并集（双端口过渡期配置与监听不完全一致也安全放行并集）。
+  # socket 模式例外：监听端口由 socket Listen 决定，sshd -T 的 Port
+  # 常是默认 22 与 Listen 不一致，不作冲突证据（以 Listen+实际监听为准）。
+  if [ "$D_SSH_SOCKET" = "yes" ] && [ -n "$ev_socket" ] && [ -n "$ev_config" ] \
+     && ! detect_ports_intersect "$ev_config" "$ev_socket"; then
+    ev_config=""
+  fi
   local ev
-  for ev in "$ev_config" "$ev_listen" "$ev_socket" "$ev_session"; do
+  for ev in "$ev_config" "$ev_listen" "$ev_socket" "$ev_actual" "$ev_session"; do
     [ -n "$ev" ] || continue
     classes=$((classes + 1))
     if [ -n "$union" ] && ! detect_ports_intersect "$ev" "$union"; then
@@ -1163,8 +1200,16 @@ detect_misc() {
   # BBR 编译为模块(=m)未加载时可用列表不含 bbr：有模块文件即算可用，
   # step_bbr 写配置前会 modprobe（真机 AWS Debian13 实证）
   if [ "$D_BBR_AVAILABLE" = "no" ]; then
-    if [ -d /sys/module/tcp_bbr ] || { command -v modinfo >/dev/null 2>&1 && modinfo tcp_bbr >/dev/null 2>&1; } || \
-       ls "$(detect_sys_path "/lib/modules/$(uname -r)/kernel/net/ipv4")"/tcp_bbr.ko* >/dev/null 2>&1; then
+    # modinfo 常在 /usr/sbin 不在普通 PATH，只靠 command -v 会误判不支持；
+    # 模块文件在 /lib/modules 或 /usr/lib/modules（usrmerge 差异）都查。
+    local _modinfo=""
+    if command -v modinfo >/dev/null 2>&1; then _modinfo="modinfo"
+    elif [ -x /usr/sbin/modinfo ]; then _modinfo="/usr/sbin/modinfo"
+    elif [ -x /sbin/modinfo ]; then _modinfo="/sbin/modinfo"; fi
+    if [ -d "$(detect_sys_path /sys/module/tcp_bbr)" ] || \
+       { [ -n "$_modinfo" ] && "$_modinfo" tcp_bbr >/dev/null 2>&1; } || \
+       ls "$(detect_sys_path "/lib/modules/$(uname -r)/kernel/net/ipv4")"/tcp_bbr.ko* >/dev/null 2>&1 || \
+       ls "$(detect_sys_path "/usr/lib/modules/$(uname -r)/kernel/net/ipv4")"/tcp_bbr.ko* >/dev/null 2>&1; then
       D_BBR_AVAILABLE="yes"
     fi
   fi

@@ -91,8 +91,19 @@ EOF
 [ "${FAKE_SYSTEMCTL_RC:-0}" != "0" ] && exit "$FAKE_SYSTEMCTL_RC"
 case "$1" in
   --failed) printf '%b' "${FAKE_FAILED:-}" ;;
+  is-enabled)
+    case "$2" in
+      ssh.socket|sshd.socket) state="${FAKE_SSH_SOCKET_ENABLED:-disabled}" ;;
+      ssh|sshd|ssh.service|sshd.service) state="${FAKE_SSH_SERVICE_ENABLED:-enabled}" ;;
+      *) state="enabled" ;;
+    esac
+    echo "$state"
+    [ "$state" = "enabled" ] && exit 0
+    exit 1
+    ;;
   is-active)
     case "$2" in
+      ssh|sshd|ssh.service|sshd.service) state="${FAKE_SSH_SERVICE_STATE:-active}" ;;
       ssh.socket) state="${FAKE_SSH_SOCKET_STATE:-inactive}" ;;
       sshd.socket) state="${FAKE_SSHD_SOCKET_STATE:-inactive}" ;;
       fail2ban) state="${FAKE_FAIL2BAN_STATE:-inactive}" ;;
@@ -220,6 +231,7 @@ new_scenario() {
   export FAKE_SS_TCP='State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n'
   export FAKE_SS_UDP='State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
   export FAKE_SYSTEMCTL_RC=0 FAKE_SSH_SOCKET_STATE=inactive FAKE_SSHD_SOCKET_STATE=inactive
+  export FAKE_SSH_SOCKET_ENABLED=disabled FAKE_SSH_SERVICE_ENABLED=enabled FAKE_SSH_SERVICE_STATE=active
   export FAKE_SOCKET_LISTEN='' FAKE_FAIL2BAN_STATE=inactive FAKE_FAIL2BAN_LOADSTATE=not-found
   export FAKE_TIMESYNCD_STATE=active FAKE_CHRONY_STATE=inactive
   export FAKE_RUNNING_SERVICES='' FAKE_FAILED=''
@@ -620,5 +632,26 @@ detect_collect
 assert_eq "journal空赋值重置" "unset" "$D_JOURNAL_LIMIT"
 
 echo ""
+
+# B1 socket 模式：Listen+实际监听为主证据，sshd -T Port 不一致不判 unknown
+new_scenario
+export FAKE_SSH_SOCKET_STATE=active FAKE_SSH_SOCKET_ENABLED=enabled FAKE_SSH_SERVICE_ENABLED=disabled
+export FAKE_SOCKET_LISTEN='[::]:2222 (Stream)\n'
+export FAKE_SSHD_T='port 22\npasswordauthentication yes\npubkeyauthentication yes\n'
+export FAKE_SS_TCP='State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 8192 *:2222 *:* users:(("systemd",pid=1,fd=77))\n'
+detect_collect
+assert_eq "B1 socket Listen为主证据端口" "2222" "$D_SSH_PORTS"
+assert_eq "B1 socket模式识别" "yes" "$D_SSH_SOCKET"
+# B1 socket 已激活 service 后 socket inactive：enabled 口径仍认 socket 模式
+new_scenario
+export FAKE_SSH_SOCKET_STATE=inactive FAKE_SSH_SOCKET_ENABLED=enabled
+export FAKE_SSH_SERVICE_ENABLED=disabled FAKE_SSH_SERVICE_STATE=active
+export FAKE_SOCKET_LISTEN='[::]:2222 (Stream)\n'
+export FAKE_SSHD_T='port 22\npasswordauthentication yes\npubkeyauthentication yes\n'
+export FAKE_SS_TCP='State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n'
+detect_collect
+assert_eq "B1 socket激活后仍认socket模式" "yes" "$D_SSH_SOCKET"
+assert_eq "B1 socket激活后端口以Listen/监听为准" "2222" "$D_SSH_PORTS"
+
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

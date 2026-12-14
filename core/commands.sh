@@ -204,7 +204,9 @@ vpscmd_valid_url() {
 }
 
 vpscmd_valid_package() { # Debian 包名：小写字母数字 + . + -，至少 2 字符
-  [[ "$1" =~ ^[a-z0-9][a-z0-9.+-]+$ ]]
+  # 尾随 + / - / . 一律拒绝：apt 会把 pkg- 当卸载、pkg+ 当安装标记，
+  # 安装菜单里绝不能靠尾随符号偷卸载（g++ 这类真包名也请手动装并核对预览）。
+  [[ "$1" =~ ^[a-z0-9][a-z0-9.+-]*[a-z0-9]$ ]]
 }
 
 # IANA 时区：格式粗筛 + zoneinfo 文件真实存在（tzdata 缺失则不可用，不自动装）
@@ -559,7 +561,10 @@ vpscmd_ufw_parse_rules() {
       for(i=1;i<=NF;i++) if($i==a){ if($(i+1)=="OUT") next; break }
       if (line !~ / Anywhere( \(v6\))?[[:space:]]*$/) next
       isv6 = ($2=="(v6)" || line ~ / Anywhere \(v6\)[[:space:]]*$/)
+      # 双栈分别验证：默认只看 IPv4 行，v6only 只看 IPv6 行，
+      # 一栈的 DENY 不遮蔽另一栈的 ALLOW（首匹配按栈独立）
       if (v6only=="v6only" && !isv6) next
+      if (v6only=="" && isv6) next
       tgt=$1
       if (tgt==port || tgt==port"/"proto) verdict(a)
       if ((tgt=="OpenSSH"||tgt=="ssh") && port==22 && proto=="tcp") verdict(a)
@@ -929,23 +934,60 @@ vpscmd_ufw_safety_cancel() {
 # 新终端登录证据：快照时刻后 journal 里有 Accepted（socket 会话标识
 # 一并覆盖，同 exec 口径）；exec 证据函数在场时优先用它（含同源核对）。
 VPSCMD_UFW_SNAPSHOT_EPOCH=""
+# 当前 SSH 已建立连接对端（本地端口在 $1 集合内），组合证据用
+vpscmd_ssh_peers() { # ports
+  vpscmd_have ss || return 1
+  local out
+  out=$(ss -tnH state established 2>/dev/null) || return 1
+  [ -n "$out" ] || { echo ""; return 0; }
+  printf '%s\n' "$out" | awk -v ports=",$1," '
+    { lp=""; pp=""; for(i=1;i<=NF;i++) if($i ~ /:[0-9]+$/){lp=pp; pp=$i}
+      n=split(lp,a,":"); port=a[n];
+      if (lp!="" && index(ports, "," port ",") > 0) print pp }' | sort -u | paste -sd, -
+}
 vpscmd_ufw_second_conn_evidence() { # ports
   if declare -F _exec_ssh_second_conn_evidence >/dev/null 2>&1; then
     _exec_ssh_second_conn_evidence "$1"
     return 0
   fi
+  # 组合证据：快照后出现落目标端口的新 TCP，且同来源 IP 有
+  # Accepted 记录（目标账户），缺一不算；读不到 unknown。
   [ -n "${VPSCMD_UFW_SNAPSHOT_EPOCH:-}" ] && vpscmd_have journalctl || { echo unknown; return 0; }
+  local now p ip new_ips="" target="${SUDO_USER:-root}"
+  now=$(vpscmd_ssh_peers "$1") || { echo unknown; return 0; }
+  [ "${VPSCMD_UFW_PEERS_BEFORE-unknown}" = "unknown" ] && { echo unknown; return 0; }
+  local old_ifs="${IFS-$' \t\n'}"; IFS=','
+  # shellcheck disable=SC2206
+  local -a arr=($now)
+  IFS="$old_ifs"
+  for p in "${arr[@]}"; do
+    [ -n "$p" ] || continue
+    case ",$VPSCMD_UFW_PEERS_BEFORE," in
+      *",$p,"*) ;;
+      *) ip=$(printf '%s' "$p" | sed 's/:[0-9]*$//;s/^\[//;s/\]$//')
+         [ -n "$ip" ] && new_ips="${new_ips:+$new_ips,}$ip" ;;
+    esac
+  done
+  [ -n "$new_ips" ] || { echo no; return 0; }
   if journalctl --since "@$VPSCMD_UFW_SNAPSHOT_EPOCH" --no-pager \
       _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service \
       + _SYSTEMD_UNIT=ssh.socket + _SYSTEMD_UNIT=sshd.socket \
       + SYSLOG_IDENTIFIER=sshd-session + SYSLOG_IDENTIFIER=sshd-auth \
-      + SYSLOG_IDENTIFIER=sshd 2>/dev/null | grep -Eq 'Accepted (publickey|password|keyboard-interactive)'; then
+      + SYSLOG_IDENTIFIER=sshd 2>/dev/null | awk -v ips=",$new_ips," -v user="$target" '
+      { for(i=1;i<=NF;i++) if($i=="Accepted" && $(i+2)=="for" && $(i+3)==user && $(i+4)=="from" && index(ips, "," $(i+5) ",")>0) found=1 }
+      END { exit !found }'; then
     echo yes
   else
     echo no
   fi
 }
 
+# IPV6 配置恢复：把备份原样拷回并回读验证 IPV6=no。$1=文件 $2=备份
+vpscmd_ufw_ipv6_restore() {
+  [ -n "${2:-}" ] && [ -f "$2" ] || return 1
+  cp -p "$2" "$1" 2>/dev/null || return 1
+  [ "$(detect_ufw_ipv6_cfg "$1")" = "no" ]
+}
 # 启用 UFW：最高风险。SSH 端口/放行规则/默认策略/双栈任一无法可靠
 # 确认就拒绝；不 reset、不改默认策略。云安全组不在本机控制内，明说。
 vpscmd_fw_ufw_enable() {
@@ -1023,16 +1065,12 @@ vpscmd_fw_ufw_enable() {
     vpscmd_result skipped "SSH 放行规则不完整，缺少：${missing}。先到「开放 TCP 端口」把 SSH 端口放行，再启用；现在启用可能把自己关在门外。"
     return 0
   fi
-  # IPV6=no + 有全局 IPv6：自动改开（备份后改），改失败拦截不启用
+  # IPV6=no + 有全局 IPv6：确认+加锁之后才改开（取消真不改）；
+  # 这里只记待办并在确认文案里明说，启用失败恢复原配置。
+  local _need_ipv6_fix=0 _ipv6_bak=""
   if [ "$ipv6_cfg" = "no" ] && detect_has_global_ipv6; then
-    local _bak; _bak="${ufw_default_file}.bak-vpsdazi-$(date +%Y%m%d%H%M%S)"
-    if cp -p "$ufw_default_file" "$_bak" 2>/dev/null && sed -i -E 's/^[[:space:]]*IPV6[[:space:]]*=.*/IPV6=yes/' "$ufw_default_file" 2>/dev/null && [ "$(detect_ufw_ipv6_cfg "$ufw_default_file")" = "yes" ]; then
-      ipv6_cfg="yes"
-      echo "已把 UFW 的 IPV6 开关改开（旧文件备份 $_bak），启用后核对双栈规则。"
-    else
-      vpscmd_result skipped "IPV6 开关改开失败，拦截不启用 UFW（防 IPv6 入站裸奔）。手动改 /etc/default/ufw 的 IPV6=yes 后再启用。"
-      return 0
-    fi
+    _need_ipv6_fix=1
+    echo "注意：UFW 的 IPv6 开关现在关着（IPV6=no）但本机有全局 IPv6；确认启用后会先备份再改开，启用失败会恢复原配置。取消则不改。"
   fi
   echo "SSH 放行已确认：端口 $VPSCMD_SSH_PORTS 的 TCP 规则存在（IPv6 开关：$ipv6_cfg）。"
   # 4) Docker 绕过评估
@@ -1045,7 +1083,8 @@ vpscmd_fw_ufw_enable() {
   esac
   ui_notice "云厂商安全组是另一道门，本机看不到也管不了；启用后请另开一个终端验证新 SSH 登录，不要关当前窗口。"
   vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
-  vpscmd_confirm "确认启用 UFW 吗？SSH 端口 $VPSCMD_SSH_PORTS 已放行，其他没放行的入站会被默认策略处理；启用前先挂 10 分钟安全网（自动关闭 UFW），新终端验证登录后才保留" \
+  local _ipv6_note=""; [ "$_need_ipv6_fix" -eq 1 ] && _ipv6_note="；并把 IPV6 开关改开（先备份，启用失败恢复原配置）"
+  vpscmd_confirm "确认启用 UFW 吗？SSH 端口 $VPSCMD_SSH_PORTS 已放行，其他没放行的入站会被默认策略处理$_ipv6_note；启用前先挂 10 分钟安全网（自动关闭 UFW），新终端验证登录后才保留" \
     || { vpscmd_result skipped "用户取消。"; return 0; }
   if ! state_mutation_lock; then
     vpscmd_result skipped "另一个 vpsdazi 正在改这台机器，等它结束再试。"
@@ -1065,16 +1104,35 @@ vpscmd_fw_ufw_enable() {
     vpscmd_result skipped "复查时 SSH 端口或放行规则已变化/无法确认，没有启用。"
     return 0
   fi
+  # 确认+加锁+复查都过了，才改 IPV6 配置（备份后改，失败不启用）
+  if [ "$_need_ipv6_fix" -eq 1 ]; then
+    _ipv6_bak="${ufw_default_file}.bak-vpsdazi-$(date +%Y%m%d%H%M%S)"
+    if cp -p "$ufw_default_file" "$_ipv6_bak" 2>/dev/null && sed -i -E 's/^[[:space:]]*IPV6[[:space:]]*=.*/IPV6=yes/' "$ufw_default_file" 2>/dev/null && [ "$(detect_ufw_ipv6_cfg "$ufw_default_file")" = "yes" ]; then
+      ipv6_cfg="yes"
+      echo "已把 UFW 的 IPV6 开关改开（旧文件备份 $_ipv6_bak），启用后核对双栈规则。"
+    else
+      # 改一半失败也要恢复原配置，不留半改状态
+      vpscmd_ufw_ipv6_restore "$ufw_default_file" "$_ipv6_bak" || true
+      state_mutation_unlock
+      vpscmd_result skipped "IPV6 开关改开失败，已恢复原配置，拦截不启用 UFW（防 IPv6 入站裸奔）。手动改 /etc/default/ufw 的 IPV6=yes 后再启用。"
+      return 0
+    fi
+  fi
   # 安全网先行（锁内）：挂不上/状态落盘失败就不启用，不裸奔。
   # 快照在启用前拍，第二连接证据只认快照后的新登录。
   VPSCMD_UFW_SNAPSHOT_EPOCH=$(date +%s)
   if declare -F _exec_ssh_snapshot_peers >/dev/null 2>&1; then
-    _EXEC_SSH_SNAPSHOT_EPOCH=""; _EXEC_SSH_PEERS_BEFORE=""
     _exec_ssh_snapshot_peers "$ports_before"
+  else
+    VPSCMD_UFW_PEERS_BEFORE=$(vpscmd_ssh_peers "$ports_before") || VPSCMD_UFW_PEERS_BEFORE="unknown"
   fi
   if ! vpscmd_ufw_safety_arm; then
+    local _restore_note=""
+    if [ "$_need_ipv6_fix" -eq 1 ]; then
+      if vpscmd_ufw_ipv6_restore "$ufw_default_file" "$_ipv6_bak"; then _restore_note="IPV6 配置已恢复原样。"; else _restore_note="警告：IPV6 配置恢复未验证，备份在 $_ipv6_bak，请手动核对 /etc/default/ufw。"; fi
+    fi
     state_mutation_unlock
-    vpscmd_result skipped "没有可信的 10 分钟自动关闭安全网，拒绝启用 UFW；先确认云控制台救援可用再人工启用。"
+    vpscmd_result skipped "没有可信的 10 分钟自动关闭安全网，拒绝启用 UFW；${_restore_note}先确认云控制台救援可用再人工启用。"
     return 0
   fi
   local rc=0
@@ -1126,14 +1184,18 @@ vpscmd_fw_ufw_enable() {
     ufw status verbose 2>/dev/null | head -n 20
   elif [ "$state" = "unknown" ]; then
     state_mutation_unlock
-    vpscmd_result unknown "已执行启用（退出码 $rc），但重新查询不到状态，10 分钟安全网保留（会自动关闭 UFW）；请手动 ufw status verbose 复核，不要关当前 SSH 窗口。"
+    vpscmd_result unknown "已执行启用（退出码 $rc），但重新查询不到状态，10 分钟安全网保留（会自动关闭 UFW）${_ipv6_note:+；IPV6 开关已改开且未恢复（状态不明不乱改，备份在 $_ipv6_bak）}；请手动 ufw status verbose 复核，不要关当前 SSH 窗口。"
   else
     # 启用没成功：先真关闭并验证，再取消安全网；关不掉留网兜底
     ufw disable >/dev/null 2>&1 </dev/null || true
     if [ "$(vpscmd_ufw_state)" = "inactive" ]; then
       vpscmd_ufw_safety_cancel || true
+      local _restore_note2=""
+      if [ "$_need_ipv6_fix" -eq 1 ]; then
+        if vpscmd_ufw_ipv6_restore "$ufw_default_file" "$_ipv6_bak"; then _restore_note2="IPV6 配置已恢复原样（IPV6=no）。"; else _restore_note2="警告：IPV6 配置恢复未验证，备份在 $_ipv6_bak，请手动核对 /etc/default/ufw。"; fi
+      fi
       state_mutation_unlock
-      vpscmd_result fail "启用后状态为 $state（退出码 $rc），UFW 没有成功启用，已关闭并验证 inactive，安全网已取消。"
+      vpscmd_result fail "启用后状态为 $state（退出码 $rc），UFW 没有成功启用，已关闭并验证 inactive，安全网已取消。$_restore_note2"
     else
       state_mutation_unlock
       vpscmd_result unknown "启用后状态为 $state（退出码 $rc）且关闭未验证，10 分钟安全网保留（会自动关闭 UFW），不要关当前 SSH 窗口，先手动 ufw status 复核。"
@@ -1722,7 +1784,7 @@ vpscmd_pkg_install() {
   local pkg
   vpscmd_read "要安装的软件包名（例如 htop）： " pkg || return 0
   if ! vpscmd_valid_package "$pkg"; then
-    ui_notice "包名不合法（Debian 包名是小写字母、数字和 . + -），没有执行。"
+    ui_notice "包名不合法（小写字母、数字和 . + -，且不能以 + - . 结尾——apt 会把尾随 - 当卸载），没有执行。"
     return 0
   fi
   local installed
@@ -1736,7 +1798,7 @@ vpscmd_pkg_install() {
   fi
   echo "先模拟预览安装影响（不真改）…"
   local preview preview_rc=0
-  preview=$(vpscmd_apt_simulate install -- "$pkg") || preview_rc=$?
+  preview=$(vpscmd_apt_simulate install --no-remove -- "$pkg") || preview_rc=$?
   if printf '%s' "$preview" | grep -qi 'unable to locate\|no installation candidate\|无法定位'; then
     vpscmd_result fail "找不到软件包 $pkg（名字写错或索引过期；先更新软件包列表再试）。"
     return 0
@@ -1745,11 +1807,17 @@ vpscmd_pkg_install() {
     vpscmd_result unknown "模拟安装失败（退出码 $preview_rc），无法确认影响，没有执行。首行错误：$(printf '%s' "$preview" | head -n1)"
     return 0
   fi
-  local crit_hit
+  local crit_hit remv_hit
   crit_hit=$(printf '%s\n' "$preview" | vpscmd_sim_critical_removals)
   if [ -n "$crit_hit" ]; then
     vpscmd_pkg_remove_refuse "$pkg" "$crit_hit"
     vpscmd_result skipped "安装 $pkg 会连带卸载关键包，拒绝执行，没有做任何修改。"
+    return 0
+  fi
+  # 安装菜单永不卸载：预览出现任何 Remv 都拒绝（不只关键包）
+  remv_hit=$(printf '%s\n' "$preview" | awk '/^Remv /{print $2}' | tr '\n' ' ')
+  if [ -n "${remv_hit// /}" ]; then
+    vpscmd_result skipped "安装 $pkg 的预览会卸载已有包（$remv_hit），安装菜单永不卸载，拒绝执行，没有做任何修改。先人工核对为什么冲突，处理好再装。"
     return 0
   fi
   local preview_lines
@@ -1772,7 +1840,7 @@ vpscmd_pkg_install() {
     vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有安装。"
     return 0
   fi
-  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y -- "$pkg" </dev/null || rc=$?
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-remove -- "$pkg" </dev/null || rc=$?
   vpscmd_pkg_installed "$pkg"; installed=$?
   state_mutation_unlock
   if [ "$installed" -eq 0 ] && [ "$rc" -eq 0 ]; then

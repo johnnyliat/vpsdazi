@@ -312,7 +312,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（4.0.6：新手表述、一行安装、三功能、一条龙1-9、常用十个、八大分类11-18、命令合集七分类）
+# 13 README 正式版一致（5.0.0：新手表述、一行安装、三功能、一条龙1-9、常用十个、八大分类11-18、命令合集七分类）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi commands" "vpsdazi run" "vpsdazi wizard" "vpsdazi diagnose" "vpsdazi history" "vpsdazi doctor" "vpsdazi uninstall" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -356,7 +356,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "4.0.6" ]; then ok "正式版版本 4.0.6"; else bad "正式版版本 4.0.6（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "5.0.0" ]; then ok "正式版版本 5.0.0"; else bad "正式版版本 5.0.0（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
@@ -378,7 +378,8 @@ assert_not_contains "Logo 版本不单独一行" "$out" "$(printf '\n  v%s\n' "$
 assert_not_contains "Logo 无公共预览" "$out" "公共预览"
 assert_not_contains "副标题无旧文案" "$out" "陪您从新机"
 case "$out" in *$'\n\n  VPS搭子'*) ok "Logo 与副标题间有空行" ;; *) bad "Logo 与副标题间有空行" ;; esac
-case "$out" in *"用得更省心  ·  v$bin_ver"$'\n\n  ─'*) ok "副标题与分隔线间有空行" ;; *) bad "副标题与分隔线间有空行" ;; esac
+case "$out" in *"用得更省心  ·  v$bin_ver"$'\n  ─'*) ok "副标题紧跟分隔线无空行" ;; *) bad "副标题紧跟分隔线无空行" ;; esac
+case "$out" in *$'\n\n  ─'*) bad "副标题与分隔线间无旧空行" ;; *) ok "副标题与分隔线间无旧空行" ;; esac
 if grep -q '48;2;0;70;45' core/ui.sh bin/vpsdazi; then bad "菜单编号无方框背景"; else ok "菜单编号无方框背景"; fi
 if grep -q '1;38;2;255;210;40' core/ui.sh; then ok "菜单编号黄色无背景"; else bad "菜单编号黄色无背景"; fi
 
@@ -390,6 +391,16 @@ unset VPSDAZI_STATE_DIR
 for w in 80 60 40; do
   out=$(printf '0\n' | COLUMNS=$w NO_COLOR=1 VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" VPSDAZI_STATE_DIR="$(mktemp -d)" "${BIN[@]}")
   home_lines=$(printf '%s\n' "$out" | sed -n '1,/\[U\] 卸载/p' | wc -l)
+  # 首页间距定版：副标题紧跟分隔线、信息区紧随、信息线后1空行进菜单、
+  # 菜单组间1空行、[0]/[U]前1空行；不出现连续两个空行
+  if printf '%s\n' "$out" | sed -n '1,/请选择/p' | grep -q '^$' && \
+     ! printf '%s\n' "$out" | sed -n '1,/请选择/p' | awk 'prev=="" && $0=="" {f=1} {prev=$0} END{exit !f}'; then
+    ok "首页 ${w}列无连续空行"
+  else
+    bad "首页 ${w}列无连续空行"
+  fi
+  case "$out" in *$'─\n  OS'*) ok "首页 ${w}列信息区紧随分隔线" ;; *) bad "首页 ${w}列信息区紧随分隔线" ;; esac
+  case "$out" in *$'─\n\n  [1]'*) ok "首页 ${w}列信息线后1空行进菜单" ;; *) bad "首页 ${w}列信息线后1空行进菜单" ;; esac
   over=$(printf '%s\n' "$out" | sed -n '1,/请选择/p' | perl -CS -e '$w=$ARGV[0]; $skip=$ARGV[1]//0; $n=0; while(<STDIN>){chomp; next if $skip && (/搭子/||/工具箱/||/─/); $d=0; for $c (split //){ $d += ($c =~ /[\x{1100}-\x{115F}\x{2E80}-\x{A4CF}\x{AC00}-\x{D7A3}\x{F900}-\x{FAFF}\x{FE30}-\x{FE6F}\x{FF00}-\x{FF60}\x{20000}-\x{3FFFD}]/) ? 2 : 1 } $n++ if $d>$w } print $n' "$w")
   if [ "$over" = "0" ]; then ok "首页 ${w}列无超宽"; else bad "首页 ${w}列无超宽（$over 行）"; fi
   if [ "$w" = "80" ]; then
@@ -418,7 +429,7 @@ if grep -q '选编号直接运行' core/ui.sh; then ok "首页工具箱直达文
 if grep -q 'tool_interpret' core/toolbox.sh; then ok "工具判读模板"; else bad "判读模板"; fi
 if grep -q 'curl -fsI' .github/workflows/upstream-check.yml; then ok "upstream锁定URL可达"; else bad "upstream URL"; fi
 if grep -q 'ssh-keygen -t ed25519' core/exec.sh; then ok "公钥电脑端命令"; else bad "公钥命令"; fi
-if grep -q '没放行的业务端口会被拦' core/exec.sh && grep -q '回车=跳过（推荐，先逐个确认业务）' core/exec.sh; then ok "UFW人话解释"; else bad "UFW人话"; fi
+if grep -q '放行清单漏了业务端口会断业务' core/exec.sh && grep -q '暂不启用，保持现状' core/exec.sh; then ok "UFW人话解释"; else bad "UFW人话"; fi
 # swap 在 apt-upgrade 前（plan_actions 顺序）
 swap_line=$(grep -n '内存兜底' core/rules.sh | tail -1 | cut -d: -f1)
 apt_line=$(grep -n 'apt-upgrade|' core/rules.sh | head -1 | cut -d: -f1)
@@ -449,7 +460,7 @@ if grep -q '覆盖替换吗？回车=不覆盖' core/toolbox.sh; then ok "archiv
 # shellcheck disable=SC2016 # 字面匹配脚本源码
 if grep -q 'raw.githubusercontent.com/$repo/$version/$path_or_url' scripts/check-upstreams.sh && ! grep -q 'echo 000)' scripts/check-upstreams.sh; then ok "check-upstreams脚本记录+000"; else bad "check-upstreams"; fi
 # shellcheck disable=SC2016 # 字面匹配源码
-if grep -q 'case "$key" in ufw|ssh-port|fail2ban) ;; \*) return 0 ;; esac' core/exec.sh; then ok "tcpfit不触发danger_stop"; else bad "danger_stop"; fi
+if grep -q 'case "$key" in ssh-key-optional|ufw|ssh-port|fail2ban) ;; \*) return 0 ;; esac' core/exec.sh; then ok "tcpfit不触发danger_stop"; else bad "danger_stop"; fi
 if grep -q 'sshd-session' core/detect.sh; then ok "sshd-session进程匹配"; else bad "sshd-session"; fi
 if grep -q 'iperf3/start_daemon boolean false' core/toolbox.sh && grep -q '5201 端口正在监听' bin/vpsdazi; then ok "iperf3 debconf预设+doctor告警"; else bad "iperf3加强"; fi
 if grep -q 'VPSDAZI_BASE_PACKAGES' core/detect.sh && grep -q 'VPSDAZI_BASE_PACKAGES' core/exec.sh; then ok "基础包单一来源"; else bad "基础包来源"; fi

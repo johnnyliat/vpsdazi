@@ -260,9 +260,11 @@ ui_logo() {
       ui_gradient_line "${_line#  }" 2
     done < <(ui_wrap_text "$subtitle" 2)
   fi
-  echo ""
+  # 间距定版：Logo 下保留一处间隔（上面已留），副标题紧跟分隔线、
+  # 信息区紧随分隔线，不再各加空行（删三处大空行中的两处；
+  # 信息区分隔线后 1 空行进菜单、菜单组间 1 空行、[0]/[U] 前
+  # 1 空行在 ui_home/ui_home_menu_items 里保持）。
   if [ "$w" -ge 71 ]; then ui_rule 69 2; else ui_rule; fi
-  echo ""
 }
 # Render wrapped text with colour applied after wrapping; ANSI never counts as width.
 ui_paint() {
@@ -324,7 +326,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-4.0.6}"
+  echo "${VPSDAZI_VERSION:-5.0.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出

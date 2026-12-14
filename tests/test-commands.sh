@@ -153,6 +153,17 @@ cat > "$FAKEBIN/ss" <<'EOF'
 S="${FAKE_STATE:?}"
 printf 'ss %s\n' "$*" >> "${FAKE_LOG:?}"
 [ -f "$S/ss_fail" ] && exit 1
+case "$*" in
+  *established*)
+    if [ -f "$S/peer_seen" ]; then
+      echo "ESTAB 0 0 10.0.0.2:27182 203.0.113.99:54321"
+      echo "ESTAB 0 0 10.0.0.2:27182 203.0.113.99:5555"
+    else
+      touch "$S/peer_seen"
+      echo "ESTAB 0 0 10.0.0.2:27182 203.0.113.99:54321"
+    fi
+    exit 0 ;;
+esac
 cat "$S/ss_listen" 2>/dev/null
 exit 0
 EOF
@@ -1245,7 +1256,7 @@ assert_log_not_contains "无可升级未调用真升级" 'apt-get upgrade -y'
 reset_state
 run_case 'htop\ny\n' vpscmd_pkg_install
 assert_contains "安装软件成功" "$OUT" '操作成功'
-assert_log_contains "安装调用 apt-get install" 'apt-get install -y -- htop'
+assert_log_contains "安装调用 apt-get install" 'apt-get install -y --no-remove -- htop'
 if [ -f "$FAKE_STATE/apt_installed/htop" ]; then ok "安装后 dpkg 状态落盘"; else bad "安装后 dpkg 状态落盘"; fi
 
 reset_state
@@ -1631,11 +1642,58 @@ printf '22 ALLOW IN Anywhere\n' | vpscmd_ufw_parse_rules 22 udp active >/dev/nul
 printf 'OpenSSH ALLOW IN Anywhere\n' | vpscmd_ufw_parse_rules 22 tcp active >/dev/null; [ $? -eq 0 ] && ok "OpenSSH应用名识别" || bad "OpenSSH应用名识别"
 printf '22 (v6) ALLOW IN Anywhere (v6)\n' | vpscmd_ufw_parse_rules 22 tcp active v6only >/dev/null; [ $? -eq 0 ] && ok "裸v6放行识别" || bad "裸v6放行识别"
 printf 'ufw deny 22\nufw allow 22/tcp\n' | vpscmd_ufw_parse_rules 22 tcp inactive >/dev/null; [ $? -eq 3 ] && ok "inactive裸deny遮蔽" || bad "inactive裸deny遮蔽"
+printf '22/tcp (v6) ALLOW IN Anywhere (v6)\n' | vpscmd_ufw_parse_rules 22 tcp active >/dev/null; [ $? -eq 1 ] && ok "B7 默认排除IPv6行" || bad "B7 默认排除IPv6行"
+printf '22/tcp (v6) DENY IN Anywhere (v6)\n22/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_rules 22 tcp active >/dev/null; [ $? -eq 0 ] && ok "B7 v6拒绝不遮蔽v4放行" || bad "B7 v6拒绝不遮蔽v4放行"
+printf '22/tcp DENY IN Anywhere\n22/tcp (v6) ALLOW IN Anywhere (v6)\n' | vpscmd_ufw_parse_rules 22 tcp active v6only >/dev/null; [ $? -eq 0 ] && ok "B7 v4拒绝不遮蔽v6放行" || bad "B7 v4拒绝不遮蔽v6放行"
+printf '22/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_rules 22 tcp active v6only >/dev/null; [ $? -eq 1 ] && ok "B7 v6only不认v4行" || bad "B7 v6only不认v4行"
 out=$(vpscmd_http_classify 404 ""); case "$out" in *"页面不存在"*) ok "网站404分类" ;; *) bad "网站404分类" ;; esac
 out=$(vpscmd_http_classify 503 ""); case "$out" in *"对方出故障"*) ok "网站5xx分类" ;; *) bad "网站5xx分类" ;; esac
 out=$(vpscmd_http_classify 200 ""); case "$out" in *"可以访问"*) ok "网站2xx分类" ;; *) bad "网站2xx分类" ;; esac
 if grep -q 'NEEDRESTART_MODE=a' core/commands.sh; then bad "commands NEEDRESTART=l"; else ok "commands NEEDRESTART=l"; fi
 out=$(vpscmd_pkg_remove_refuse ufw "" 2>&1); case "$out" in *"无法开机"*) bad "ufw拒绝文案不吓唬" ;; *"手动卸载"*) ok "ufw拒绝文案分档给手动法" ;; *) bad "ufw拒绝文案分档给手动法" ;; esac
+
+# --- 批次C 回归：装包尾随+/-拒绝、--no-remove、预览Remv拒绝、UFW IPV6确认后才改 ---
+for badpkg in 'htop-' 'htop+' 'g++' 'vim.'; do
+  if vpscmd_valid_package "$badpkg"; then bad "C2 尾随符号包名拒绝 [$badpkg]"; else ok "C2 尾随符号包名拒绝 [$badpkg]"; fi
+done
+for goodpkg in 'htop' 'bind9-dnsutils' 'libstdc++6' 'python3.11'; do
+  if vpscmd_valid_package "$goodpkg"; then ok "C2 正常包名放行 [$goodpkg]"; else bad "C2 正常包名放行 [$goodpkg]"; fi
+done
+reset_state
+run_case 'htop-\ny\n' vpscmd_pkg_install
+assert_contains "C2 尾随减号人话拒绝" "$OUT" '包名不合法'
+assert_log_not_contains "C2 尾随减号未调用install" 'apt-get install'
+# 预览出现 Remv（非关键包也拒）：安装菜单永不卸载
+reset_state
+put "$FAKE_STATE/apt_install_extra" 'someoldpkg\n'
+run_case 'htop\ny\n' vpscmd_pkg_install
+assert_contains "C2 预览Remv拒绝安装" "$OUT" '永不卸载'
+assert_log_not_contains "C2 预览Remv未真安装" 'apt-get install -y'
+# 正常安装带 --no-remove（模拟与正式）
+reset_state
+run_case 'htop\ny\n' vpscmd_pkg_install
+assert_log_contains "C2 模拟带--no-remove" 'apt-get -s install --no-remove'
+assert_log_contains "C2 正式安装带--no-remove" 'apt-get install -y --no-remove -- htop'
+
+# C6 UFW：IPV6=no+有全局IPv6，取消确认真不改配置
+reset_state
+put "$SYSROOT/etc/default/ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+run_case 'n\n' vpscmd_fw_ufw_enable
+assert_file_contains "C6 取消后IPV6仍为no" "$SYSROOT/etc/default/ufw" 'IPV6=no'
+assert_file_not_contains "C6 取消后IPV6未改yes" "$SYSROOT/etc/default/ufw" 'IPV6=yes'
+# C6 启用失败恢复 IPV6 原配置
+reset_state
+put "$SYSROOT/etc/default/ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+touch "$FAKE_STATE/ufw_enable_fail"
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_file_contains "C6 启用失败IPV6恢复no" "$SYSROOT/etc/default/ufw" 'IPV6=no'
+assert_contains "C6 启用失败说明已恢复" "$OUT" '已恢复'
+# C6 启用成功才改开 IPV6
+reset_state
+put "$SYSROOT/etc/default/ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
+assert_file_contains "C6 启用成功IPV6改yes" "$SYSROOT/etc/default/ufw" 'IPV6=yes'
+
 
 echo ""
 echo "test-commands 通过 $PASS，失败 $FAIL"
