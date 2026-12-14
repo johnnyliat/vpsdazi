@@ -1774,7 +1774,7 @@ assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "
 reset_case
 D_SSH_PASSWORD=no
 plan_out=$(plan_actions)
-assert_contains "$plan_out" "optional|fail2ban" "Fail2ban 密码已关可选"
+assert_contains "$plan_out" "apply|fail2ban" "5.1.1 Fail2ban 密码已关仍默认建议"
 reset_case
 D_FAIL2BAN=active
 mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
@@ -2700,7 +2700,7 @@ if grep -qE 'mktemp -d .*vpsdazi-key-' core/exec.sh; then ok "C7 密钥目录随
 # shellcheck disable=SC2016 # 故意单引号字面量匹配源码
 if grep -q 'chown -R "$_kuser" "$key_dir"' core/exec.sh; then not_ok "C7 chown不再递归跟随"; else ok "C7 chown不再递归跟随"; fi
 if grep -q 'chown -h' core/exec.sh; then ok "C7 chown不跟随软链接(-h)"; else not_ok "C7 chown不跟随软链接(-h)"; fi
-if grep -q '私钥完整路径' core/exec.sh; then ok "C7 私钥完整路径明示"; else not_ok "C7 私钥完整路径明示"; fi
+if grep -q '完整路径：' core/exec.sh; then ok "C7 私钥完整路径明示"; else not_ok "C7 私钥完整路径明示"; fi
 if grep -q '_exec_key_dir_refuse_symlinks' core/exec.sh; then ok "C7 内部文件拒软链接检查"; else not_ok "C7 内部文件拒软链接检查"; fi
 
 
@@ -2731,6 +2731,139 @@ mkdir -p "$VPSDAZI_SYSROOT/etc"
 printf '127.0.0.1 localhost\n' > "$VPSDAZI_SYSROOT/etc/hosts"
 out=$(step_apt_base 2>&1); rc=$?
 assert_eq "127.0.0.1 localhost" "$(cat "$VPSDAZI_SYSROOT/etc/hosts")" "主机名 unknown 不乱改 hosts"
+
+
+# ---------- 5.1.1 维护批次回归 ----------
+# 1) authorized_keys 无公钥行：计数不得拼出两行 0，stderr 无 integer 噪音
+reset_case
+ak=$(_exec_authorized_keys); mkdir -p "$(dirname "$ak")"
+printf '# 只有注释\n\n' > "$ak"
+out=$(step_ssh_key_optional </dev/null 2>"$WORK/key-err"); rc=$?
+assert_eq "2" "$rc" "5.1.1 无公钥行时密钥步 EOF 取消"
+if grep -q 'integer expression' "$WORK/key-err"; then not_ok "5.1.1 无公钥行无 integer 噪音"; else ok "5.1.1 无公钥行无 integer 噪音"; fi
+assert_contains "$out" "自动生成新密钥" "5.1.1 无公钥行默认生成选项"
+if grep -rn 'grep -c.*|| echo 0' core/ bin/ >/dev/null 2>&1; then not_ok "5.1.1 全仓无 grep -c 双零写法"; else ok "5.1.1 全仓无 grep -c 双零写法"; fi
+
+# 2) 生成密钥四小节 + 编号删除：假 ssh-keygen/hostname，证据桩核对通过
+KEYBIN="$WORK/keybin"; mkdir -p "$KEYBIN"
+cat > "$KEYBIN/ssh-keygen" <<'EOF'
+#!/bin/sh
+while [ "$1" != "-f" ]; do shift; done
+printf 'FAKE-PRIVATE-KEY\n' > "$2"
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9r1e2e3e4e5e6e7 vpsdazi\n' > "$2.pub"
+EOF
+cat > "$KEYBIN/hostname" <<'EOF'
+#!/bin/sh
+[ "$1" = "-I" ] && echo "192.0.2.10"
+exit 0
+EOF
+chmod +x "$KEYBIN/ssh-keygen" "$KEYBIN/hostname"
+run_generated_key() { # $1=删除选择输入（空=回车，EOF=不给）
+  reset_case
+  D_SSH_PASSWORD=no; D_SSH_PORTS=30069; D_SSH_PORTS_CONFIDENCE=confirmed
+  (
+    # shellcheck disable=SC2329
+    _exec_ssh_snapshot_peers() { :; }
+    # shellcheck disable=SC2329
+    _exec_ssh_second_conn_evidence() { echo yes; }
+    # shellcheck disable=SC2329
+    step_ssh_password_off() { _EXEC_STEP_STATE="already_ok"; return 0; }
+    PATH="$KEYBIN:$PATH"; export PATH
+    if [ "$1" = "EOF" ]; then
+      printf '1\n\n1\n' | step_ssh_key_optional 2>"$WORK/gen-err"
+    else
+      printf '1\n\n1\n%s\n' "$1" | step_ssh_key_optional 2>"$WORK/gen-err"
+    fi
+  )
+}
+out=$(run_generated_key ""); rc=$?
+assert_eq "0" "$rc" "5.1.1 生成密钥全流程成功"
+for _t in "① 下载哪个文件" "id_ed25519（无扩展名）——私钥，要下载" "id_ed25519.pub——公钥，不用下载" \
+          "说明.txt——可下可不下" "② 按你用的客户端选下载方法" "方法 A：系统自带终端" \
+          "scp -P 30069" "Windows PowerShell" "方法 B：Termius 等第三方客户端" "Keychain" \
+          "问 AI 或联网查询" "密钥登录比密码更安全" "方法 C：手机" "保存到手机的「文件」或「下载」" \
+          "③ 新开连接验证（不关当前窗口）" "不要关当前窗口" \
+          "④ 验证成功：删除还是保留服务器临时私钥" "[1] 删除服务器临时私钥（推荐，回车选它）" \
+          "[2] 保留备份" "已删除服务器临时私钥目录"; do
+  assert_contains "$out" "$_t" "5.1.1 密钥指引含「$_t」"
+done
+if grep -q 'integer expression' "$WORK/gen-err"; then not_ok "5.1.1 生成密钥无 integer 噪音"; else ok "5.1.1 生成密钥无 integer 噪音"; fi
+if find "$VPSDAZI_SYSROOT" -maxdepth 4 -name 'vpsdazi-key-*' | grep -q .; then not_ok "5.1.1 回车删除后密钥目录不存在"; else ok "5.1.1 回车删除后密钥目录不存在"; fi
+out=$(run_generated_key "2"); rc=$?
+assert_contains "$out" "保留服务器临时私钥备份" "5.1.1 选保留明示路径"
+if find "$VPSDAZI_SYSROOT" -maxdepth 4 -name 'vpsdazi-key-*' -type d | grep -q .; then ok "5.1.1 选保留目录还在"; else not_ok "5.1.1 选保留目录还在"; fi
+out=$(run_generated_key "EOF"); rc=$?
+assert_contains "$out" "按保留处理" "5.1.1 删除选择 EOF 按保留不误删"
+if find "$VPSDAZI_SYSROOT" -maxdepth 4 -name 'vpsdazi-key-*' -type d | grep -q .; then ok "5.1.1 EOF 密钥目录还在"; else not_ok "5.1.1 EOF 密钥目录还在"; fi
+# 删除失败如实报：假 rm 对密钥目录失败
+cat > "$KEYBIN/rm" <<EOF
+#!/bin/sh
+case "\$*" in *vpsdazi-key-*) exit 1 ;; esac
+exec $(command -v rm) "\$@"
+EOF
+chmod +x "$KEYBIN/rm"
+out=$(run_generated_key "1"); rc=$?
+assert_contains "$out" "删除服务器临时私钥失败" "5.1.1 删除失败如实报"
+rm -f "$KEYBIN/rm"
+
+# 3) Fail2ban 密码已关默认推荐安装；EOF 不误装
+reset_case
+echo 1 > "$FAKE_STATE/ufw-active"
+printf '30069/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+out=$(
+  # shellcheck disable=SC2329
+  detect_collect() { set_d_defaults; D_SSH_PASSWORD=no; D_SSH_PORTS=30069; D_FAIL2BAN=absent; D_FW=ufw-active; }
+  PATH="$IDBIN:$PATH"; export PATH
+  printf '4\n2\n2\n2\n2\n1\n1\n1\n\n\n' | run_oneclick 2>&1
+); rc=$?
+assert_eq "0" "$rc" "5.1.1 密码已关一条龙成功"
+assert_contains "$out" "[1] 安装并启用（推荐，回车选它）" "5.1.1 Fail2ban 默认推荐安装"
+assert_contains "$out" "10 分钟内 5 次失败封 1 小时" "5.1.1 Fail2ban 参数讲清"
+assert_contains "$out" "白名单只含回环与已有 ignoreip" "5.1.1 Fail2ban 白名单讲清"
+assert_contains "$out" "当前 IP 不写永久白名单" "5.1.1 Fail2ban 当前 IP 不永久白名单"
+assert_contains "$out" "封错会把自己挡在门外" "5.1.1 Fail2ban 封错风险讲清"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 30069" "5.1.1 Fail2ban 盯最终端口"
+reset_case
+out=$(
+  # shellcheck disable=SC2329
+  detect_collect() { set_d_defaults; D_SSH_PASSWORD=no; D_SSH_PORTS=30069; D_FAIL2BAN=absent; D_FW=ufw-active; }
+  PATH="$IDBIN:$PATH"; export PATH
+  printf '4\n2\n2\n2\n2\n1\n1\n1\n' | run_oneclick 2>&1
+); rc=$?
+assert_absent "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "5.1.1 Fail2ban EOF 不误装"
+
+# 4) 改端口关旧后第 9 步可装 Fail2ban 盯最终端口（旧会话端口不否决）
+reset_case
+mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
+printf 'Port 22\nPort 30069\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
+echo 1 > "$FAKE_STATE/ufw-active"
+printf '22/tcp ALLOW IN Anywhere\n30069/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+touch "$FAKE_STATE/peer-extra"
+_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes
+out=$(printf '\n1\n' | _exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 30069 2>&1)
+assert_contains "$out" "旧端口 22 已关闭" "5.1.1 关旧 22 成功"
+D_SSH_PORTS=30069; D_SSH_PORTS_CONFIDENCE=confirmed; D_SSH_SESSION_PORT=22; D_FAIL2BAN=absent
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 22'
+out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
+unset SSH_CONNECTION
+assert_eq "0" "$rc" "5.1.1 关旧后 Fail2ban 可装"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 30069" "5.1.1 关旧后 Fail2ban 盯 30069"
+
+# 5) 界面不露英文内部状态：现状/方案 unknown 全转「无法确认」
+reset_case
+D_SSH_PORTS=unknown; D_TIMEZONE=unknown; D_JOURNAL_MB=unknown; D_SWAP_MB=unknown
+D_FAIL2BAN=unknown; D_FW=unknown
+for _n in 2 3 4 6 7 8 9; do
+  _cur=$(_exec_step_current "$_n")
+  case "$_cur" in *unknown*) not_ok "5.1.1 第 $_n 步现状无 unknown（$_cur）" ;; *) ok "5.1.1 第 $_n 步现状无 unknown" ;; esac
+done
+assert_contains "$(_exec_step_current 9)" "SSH 端口 无法确认" "5.1.1 第9步现状中文无法确认"
+plan_out=$(plan_actions)
+case "$plan_out" in *"端口 unknown"*|*"置信度 unknown"*) not_ok "5.1.1 计划文案无 unknown" ;; *) ok "5.1.1 计划文案无 unknown" ;; esac
+
+# 6) apt 界面日志句 + 全能包多装项讲清
+assert_contains "$(grep -c '详细输出写入日志，屏幕只显示结果' core/exec.sh)" "4" "5.1.1 apt 日志句四处"
+if grep -q 'mtr-tiny/gnupg' core/exec.sh; then ok "5.1.1 全能包含 mtr-tiny/gnupg 说明"; else not_ok "5.1.1 全能包含 mtr-tiny/gnupg 说明"; fi
 
 # ---------- 汇总 ----------
 echo ""

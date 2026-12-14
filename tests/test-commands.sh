@@ -1378,24 +1378,49 @@ assert_contains "无 journalctl 日志无法获取" "$OUT" '缺少 journalctl'
 reset_state
 run_case '' vpscmd_ssh_status
 assert_contains "SSH 服务状态 active" "$OUT" 'ssh.service：active'
-assert_contains "SSH 状态含端口置信度" "$OUT" '置信度 confirmed'
+assert_contains "SSH 状态结论先行" "$OUT" 'SSH 实际监听端口：27182'
 run_case '' vpscmd_ssh_ports
-assert_contains "SSH 端口 confirmed" "$OUT" 'SSH 端口：27182'
+assert_contains "SSH 端口 confirmed" "$OUT" 'SSH 实际监听端口：27182'
 assert_contains "SSH 端口已确认说明" "$OUT" '已确认'
+
+# 改端口后旧窗口（li 实测）：配置+监听=30069，旧窗口会话仍是 22，
+# 结论必须显示实际监听 30069 并解释会话记录，不再无法确认
+reset_state
+put "$FAKE_STATE/sshd_ports" '30069\n'
+put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 4096 0.0.0.0:30069 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n'
+export SSH_CONNECTION='203.0.113.99 5555 192.0.2.10 22'
+run_case '' vpscmd_ssh_ports
+assert_contains "SSH 旧窗口结论实际监听30069" "$OUT" 'SSH 实际监听端口：30069'
+assert_contains "SSH 旧窗口已确认人话" "$OUT" '已确认：配置与实际监听一致'
+assert_contains "SSH 旧窗口证据分行配置" "$OUT" '生效配置：30069'
+assert_contains "SSH 旧窗口证据分行监听" "$OUT" '实际监听：30069'
+assert_contains "SSH 旧窗口会话解释" "$OUT" '你这个窗口是改端口前从旧端口 22 连进来的'
+assert_contains "SSH 旧窗口新登录提示" "$OUT" '新登录请用 30069'
+case "$OUT" in *无法确认*|*置信度*|*互相冲突*) bad "SSH 旧窗口无无法确认/置信度/冲突词" ;; *) ok "SSH 旧窗口无无法确认/置信度/冲突词" ;; esac
+# 新窗口从 30069 登录：简洁显示当前会话也是 30069
+export SSH_CONNECTION='203.0.113.99 5555 192.0.2.10 30069'
+run_case '' vpscmd_ssh_ports
+assert_contains "SSH 新窗口结论30069" "$OUT" 'SSH 实际监听端口：30069'
+assert_contains "SSH 新窗口会话简写" "$OUT" '当前会话也是 30069'
+case "$OUT" in *改端口前*) bad "SSH 新窗口无旧窗口解释" ;; *) ok "SSH 新窗口无旧窗口解释" ;; esac
+unset SSH_CONNECTION
 
 # partial：只有 sshd -T 一类证据
 reset_state
 put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=200,fd=6))\n'
 run_case '' vpscmd_ssh_ports
 assert_contains "SSH 端口 partial" "$OUT" '部分确认'
-assert_contains "SSH partial 端口值" "$OUT" 'SSH 端口：27182'
+assert_contains "SSH partial 端口值" "$OUT" 'SSH 实际监听端口：27182'
 
 # unknown 冲突：sshd -T 27182 与 ss 监听 22 不一致
 reset_state
 put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n'
 run_case '' vpscmd_ssh_ports
-assert_contains "SSH 证据冲突 unknown" "$OUT" '无法确认'
-assert_contains "SSH 冲突不猜端口" "$OUT" '不猜端口'
+assert_contains "SSH 真冲突无法确认" "$OUT" 'SSH 实际监听端口：无法确认'
+assert_contains "SSH 真冲突讲清不一致" "$OUT" '生效配置与实际监听不一致'
+assert_contains "SSH 真冲突不猜端口" "$OUT" '不猜端口'
+assert_contains "SSH 真冲突手动核对命令1" "$OUT" 'sshd -T | grep -i ^port'
+assert_contains "SSH 真冲突手动核对命令2" "$OUT" 'ss -nltp | grep sshd'
 
 # unknown 无证据
 reset_state
@@ -1411,7 +1436,7 @@ put "$FAKE_STATE/listen_ssh.socket" '0.0.0.0:27182 (Stream)\n'
 put "$FAKE_STATE/ss_listen" 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=200,fd=6))\n'
 run_case '' vpscmd_ssh_ports
 assert_contains "SSH socket 证据 confirmed" "$OUT" '已确认'
-assert_contains "SSH socket 证据端口" "$OUT" 'SSH 端口：27182'
+assert_contains "SSH socket 证据端口" "$OUT" 'SSH 实际监听端口：27182'
 
 # 当前会话证据单独一类 => partial，且会话列表显示
 reset_state

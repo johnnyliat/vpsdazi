@@ -308,6 +308,9 @@ ui_paint() {
     '1;36') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;0;220;210' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;80' ;; esac ;; esac ;;
     '1;33') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;255;220;40' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;221' ;; esac ;; esac ;;
     '2') case "${COLORTERM:-}" in truecolor|24bit) style='38;2;185;205;230' ;; *) case "${TERM:-}" in *256color*) style='38;5;245' ;; esac ;; esac ;;
+    '1;32') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;84;212;148' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;78' ;; esac ;; esac ;;
+    '1;31') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;238;99;108' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;204' ;; esac ;; esac ;;
+    '1;37') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;240;248;255' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;255' ;; esac ;; esac ;;
   esac
   while IFS= read -r line; do
     if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
@@ -344,10 +347,19 @@ _ui_paint_wrapped() { # 颜色码 文本 [缩进]
     if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
   done < <(ui_wrap_text "$text" "$indent")
 }
-ui_notice() { _ui_paint_wrapped '1;38;2;255;220;40' "提醒：$1" 2; }
-ui_error() { _ui_paint_wrapped '1;38;2;238;99;108' "错误：$1" 2 >&2; }
-ui_success() { _ui_paint_wrapped '1;38;2;84;212;148' "$1" 2; }
-ui_dim() { _ui_paint_wrapped '38;2;185;205;230' "$1" 2; }
+ui_notice() { ui_paint '1;33' "提醒：$1" "${2:-2}"; }
+ui_error() { ui_paint '1;31' "错误：$1" "${2:-2}" >&2; }
+ui_success() { ui_paint '1;32' "$1" "${2:-2}"; }
+ui_dim() { ui_paint '2' "$1" "${2:-2}"; }
+ui_subhead() { ui_paint '1;36' "$1" "${2:-2}"; }
+# 重要命令上下分隔线框出、无侧边框：整行可直接复制，ANSI 不计宽。
+ui_command_box() { # 命令 [缩进]
+  local indent="${2:-2}" w
+  w=$(ui_width); w=$((w - indent - 2)); [ "$w" -lt 8 ] && w=8
+  ui_rule "$w" "$indent"
+  ui_paint '1;33' "$1" "$((indent + 2))"
+  ui_rule "$w" "$indent"
+}
 ui_prompt() { if ui_color_ok; then printf '\033[1;38;2;255;230;0m%s\033[0m' "$1"; else printf '%s' "$1"; fi; }
 ui_pause() { # 结果看完按回车再返回（仅交互终端）
   [ -t 0 ] && [ -t 1 ] || return 0
@@ -359,7 +371,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-5.1.0}"
+  echo "${VPSDAZI_VERSION:-5.1.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -419,6 +431,16 @@ ui_zh_ssh_confidence() {
     confirmed) echo "已确认（多处证据一致）" ;;
     partial) echo "部分确认（只有一类证据，动防火墙或 SSH 前请先核对）" ;;
     *) echo "无法确认（证据不足或冲突，绝不猜端口）" ;;
+  esac
+}
+
+# 旧窗口会话端口与实际监听不一致时的解释（会话是建连时历史记录）。
+ui_ssh_session_note() { # 实际端口 会话端口
+  case "${1:-unknown}" in unknown|'') return 0 ;; esac
+  case "${2:-unknown}" in unknown|'') return 0 ;; esac
+  case ",$1," in
+    *",$2,"*) return 0 ;;
+    *) printf '你这个窗口是改端口前从旧端口 %s 连进来的，所以会话记录还是 %s；这不影响现在的监听，新登录请用 %s。' "$2" "$2" "$1" ;;
   esac
 }
 
@@ -769,7 +791,9 @@ ui_status() {
   echo "内存：$(ui_zh_value "${D_MEM_MB:-unknown}") MB，可用 $(ui_zh_value "${D_MEM_AVAIL_MB:-unknown}") MB，Swap $(ui_zh_value "${D_SWAP_MB:-unknown}") MB（类型 $(ui_zh_value "${D_SWAP_DETAIL:-unknown}")），ZRAM $(ui_zh_yes_no "${D_ZRAM:-unknown}")，OOM 记录 $(ui_zh_value "${D_OOM_COUNT:-unknown}")"
   echo "磁盘：$(ui_zh_value "${D_DISK_TOTAL:-unknown}")，已用率 $(ui_zh_value "${D_DISK_USED_PCT:-unknown}")（%），可用约 $(ui_zh_value "${D_DISK_FREE_GB:-unknown}") GB，inode 已用率 $(ui_zh_value "${D_INODE_USED_PCT:-unknown}")（%）"
   echo "基础包：缺失 $(ui_zh_value "${D_PKG_MISSING:-unknown}")"
-  echo "SSH：监听端口 $(ui_zh_value "${D_SSH_PORTS:-unknown}")，端口证据 $(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")，当前会话端口 $(ui_zh_value "${D_SSH_SESSION_PORT:-unknown}")，套接字激活 $(ui_zh_yes_no "${D_SSH_SOCKET:-unknown}")"
+  echo "SSH：实际监听端口 $(ui_zh_value "${D_SSH_PORTS:-unknown}")，$(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")，当前会话端口 $(ui_zh_value "${D_SSH_SESSION_PORT:-unknown}")，套接字激活 $(ui_zh_yes_no "${D_SSH_SOCKET:-unknown}")"
+  local _ssh_note; _ssh_note=$(ui_ssh_session_note "${D_SSH_PORTS:-unknown}" "${D_SSH_SESSION_PORT:-unknown}")
+  [ -n "$_ssh_note" ] && ui_notice "$_ssh_note" 2
   echo "SSH 认证：密码登录 $(ui_zh_on_off "${D_SSH_PASSWORD:-unknown}")，公钥登录 $(ui_zh_on_off "${D_SSH_PUBKEY:-unknown}")，Fail2ban $(ui_zh_value "${D_FAIL2BAN:-unknown}")"
   echo "防火墙：$(ui_zh_value "${D_FW:-unknown}")，规则 $(ui_zh_value "${D_FW_RULES:-unknown}") 条，入站默认 $(ui_zh_value "${D_FW_DEFAULT_IN:-unknown}")"
   echo "Docker 发布端口：$(ui_zh_value "${D_DOCKER_PUBLISHED:-unknown}")"
@@ -1284,7 +1308,8 @@ ui_history() {
   fi
   if [ -n "$dir" ] && [ -s "$dir/history.log" ]; then
     local _hist_total
-    _hist_total=$(grep -c . "$dir/history.log" 2>/dev/null || echo 0)
+    _hist_total=$(grep -c . "$dir/history.log" 2>/dev/null || true)
+    case "$_hist_total" in ''|*[!0-9]*) _hist_total=0 ;; esac
     echo "变更记录共 ${_hist_total} 条，下面是最新 50 条（旧的在前、新的在后）："
     tail -n 50 "$dir/history.log"
     echo ""
@@ -1928,7 +1953,7 @@ ui_report() {
   echo ""
   echo "系统：${D_OS_PRETTY:-未知}，架构 $(ui_zh_value "${D_ARCH:-unknown}")，虚拟化 $(ui_zh_value "${D_VIRT:-unknown}")"
   echo "资源：$(ui_zh_value "${D_CPU:-unknown}") 核，内存 $(ui_zh_value "${D_MEM_MB:-unknown}") MB，Swap $(ui_zh_value "${D_SWAP_MB:-unknown}") MB（$(ui_zh_value "${D_SWAP_DETAIL:-unknown}")），磁盘已用 $(ui_zh_value "${D_DISK_USED_PCT:-unknown}")%，inode 已用 $(ui_zh_value "${D_INODE_USED_PCT:-unknown}")%"
-  echo "SSH：监听端口 $(ui_zh_value "${D_SSH_PORTS:-unknown}")（证据 $(ui_zh_value "${D_SSH_PORTS_CONFIDENCE:-unknown}")），密码登录 $(ui_zh_on_off "${D_SSH_PASSWORD:-unknown}")，公钥登录 $(ui_zh_on_off "${D_SSH_PUBKEY:-unknown}")，Fail2ban $(ui_zh_value "${D_FAIL2BAN:-unknown}")"
+  echo "SSH：实际监听端口 $(ui_zh_value "${D_SSH_PORTS:-unknown}")（$(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")），密码登录 $(ui_zh_on_off "${D_SSH_PASSWORD:-unknown}")，公钥登录 $(ui_zh_on_off "${D_SSH_PUBKEY:-unknown}")，Fail2ban $(ui_zh_value "${D_FAIL2BAN:-unknown}")"
   echo "防火墙：$(ui_zh_value "${D_FW:-unknown}")，规则 $(ui_zh_value "${D_FW_RULES:-unknown}") 条，入站默认 $(ui_zh_value "${D_FW_DEFAULT_IN:-unknown}")，Docker 发布端口 ${docker_pub}"
   echo "IPv6：全局地址 $(ui_zh_yes_no "${D_IPV6_GLOBAL:-unknown}")，默认路由 $(ui_zh_yes_no "${D_IPV6_ROUTE:-unknown}")，拥塞控制 $(ui_zh_value "${D_BBR:-unknown}")"
   echo "时间：时区 $(ui_zh_value "${D_TIMEZONE:-unknown}")，同步 $(ui_zh_yes_no "${D_TIMESYNC:-unknown}")（$(ui_zh_value "${D_TIMESYNC_SERVICE:-unknown}")）"
@@ -1970,7 +1995,7 @@ tool_readonly_firewall() {
   _ui_detect_refresh
   echo "== 防火墙与暴露检查（只读）=="
   echo "防火墙：$(ui_zh_value "${D_FW:-unknown}")　规则：$(ui_zh_value "${D_FW_RULES:-unknown}") 条　入站默认：$(ui_zh_value "${D_FW_DEFAULT_IN:-unknown}")"
-  echo "SSH 监听端口：$(ui_zh_value "${D_SSH_PORTS:-unknown}")（证据：$(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")）"
+  echo "SSH 实际监听端口：$(ui_zh_value "${D_SSH_PORTS:-unknown}")（$(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")）"
   echo "本机监听端口：$(ui_zh_value "${D_LISTENERS:-unknown}")"
   case "${D_LISTENER_DETAIL:-}" in
     ''|none) echo "监听明细：无监听端口。" ;;

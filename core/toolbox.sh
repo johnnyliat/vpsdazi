@@ -607,7 +607,14 @@ tool_readonly_firewall() {
   tool_detect_refresh
   echo "== 防火墙与暴露检查（只读）=="
   echo "防火墙：${D_FW:-unknown}　规则条数：${D_FW_RULES:-unknown}　入站默认策略：${D_FW_DEFAULT_IN:-unknown}"
-  echo "SSH 监听端口：${D_SSH_PORTS:-unknown}（证据置信度：${D_SSH_PORTS_CONFIDENCE:-unknown}）"
+  local _ssh_ports_zh _ssh_conf_zh
+  case "${D_SSH_PORTS:-unknown}" in unknown|'') _ssh_ports_zh="无法确认" ;; *) _ssh_ports_zh="$D_SSH_PORTS" ;; esac
+  case "${D_SSH_PORTS_CONFIDENCE:-unknown}" in
+    confirmed) _ssh_conf_zh="已确认：多处证据一致" ;;
+    partial) _ssh_conf_zh="部分确认：只有一类证据，动防火墙前请再核对" ;;
+    *) _ssh_conf_zh="无法确认：证据不足或冲突，不猜端口" ;;
+  esac
+  echo "SSH 实际监听端口：$_ssh_ports_zh（$_ssh_conf_zh）"
   echo "本机监听端口：${D_LISTENERS:-unknown}"
   case "${D_LISTENER_DETAIL:-}" in
     ''|none) echo "监听明细：无监听端口。" ;;

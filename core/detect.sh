@@ -14,8 +14,11 @@
 #   nftables/iptables/none-detected/unknown；nftables/iptables 只在真读到
 #   非空规则集时才写，命令存在但读不到规则写 unknown，不下结论。
 # - D_SSH_PORTS 逗号分隔端口或 unknown；D_SSH_PORTS_CONFIDENCE 为
-#   confirmed（至少两类证据一致）/partial（只有一类证据）/
-#   unknown（无证据或证据冲突）。绝不退回猜 22。
+#   confirmed（至少两类当前证据一致，或实际监听与会话交集）/
+#   partial（只有一类当前证据，或只有历史会话证据兜底）/
+#   unknown（无证据或当前证据冲突）。绝不退回猜 22。
+#   SSH_CONNECTION 是建连时的历史证据，只作佐证/兜底，不否决当前证据，
+#   历史端口也不并入 D_SSH_PORTS（原样保留在 D_SSH_SESSION_PORT）。
 # - D_LISTENER_DETAIL 多行「proto 地址:端口 进程名」，进程看不到写
 #   unknown；ss 读不到写 unknown，读到但无监听写 none。
 # - D_PROTECT_REASONS 逗号分隔原因 token 或 none，取值：
@@ -768,9 +771,10 @@ detect_unknown_listeners() {
   fi
 }
 
-# SSH 端口四类证据合并：sshd -T / ss 监听 sshd 进程 /
+# SSH 端口证据合并：当前证据四类——sshd -T / ss 监听 sshd 进程 /
 # systemd ssh.socket|sshd.socket 的 Listen（仅 unit active 时算）/
-# SSH_CONNECTION 第 4 字段（当前会话服务端端口）
+# socket 端口的实际监听；外加历史证据一类——SSH_CONNECTION 第 4 字段
+# （本会话建连时的服务端端口，改端口后旧窗口仍是旧值，只作佐证/兜底）
 detect_ssh() {
   local sshd_t="" ev_config="" ev_listen="" ev_socket="" ev_session=""
   local classes=0 union="" conflict="no" unit state listen_out
@@ -903,7 +907,8 @@ detect_ssh() {
     done
   fi
 
-  # 当前会话证据：SSH_CONNECTION="客户端IP 客户端端口 服务端IP 服务端端口"
+  # 历史会话证据：SSH_CONNECTION="客户端IP 客户端端口 服务端IP 服务端端口"，
+  # 服务端端口是建连那一刻的值；之后改过端口，旧窗口里仍是旧端口。
   if [ -n "${SSH_CONNECTION:-}" ]; then
     local session_port
     session_port=$(printf '%s' "$SSH_CONNECTION" | awk '{print $4}')
@@ -911,16 +916,20 @@ detect_ssh() {
     if [ -n "$ev_session" ]; then D_SSH_SESSION_PORT="$ev_session"; fi
   fi
 
-  # 合并：任两类证据完全无交集 = 冲突，整体 unknown，绝不猜；
+  # 合并只看当前证据：任两类完全无交集 = 真冲突，整体 unknown，绝不猜；
   # 有交集则取并集（双端口过渡期配置与监听不完全一致也安全放行并集）。
   # socket 模式例外：监听端口由 socket Listen 决定，sshd -T 的 Port
   # 常是默认 22 与 Listen 不一致，不作冲突证据（以 Listen+实际监听为准）。
+  # 历史会话证据不参与冲突判定、不并入端口集：改端口关旧后旧窗口会话
+  # 仍是旧端口，拿它否决配置+监听的一致结论会误报 unknown。它只在
+  # 没有任何当前证据时兜底（partial），或与实际监听交集时作佐证；
+  # 当前证据真冲突时会话站哪边都不能救回。
   if [ "$D_SSH_SOCKET" = "yes" ] && [ -n "$ev_socket" ] && [ -n "$ev_config" ] \
      && ! detect_ports_intersect "$ev_config" "$ev_socket"; then
     ev_config=""
   fi
   local ev
-  for ev in "$ev_config" "$ev_listen" "$ev_socket" "$ev_actual" "$ev_session"; do
+  for ev in "$ev_config" "$ev_listen" "$ev_socket" "$ev_actual"; do
     [ -n "$ev" ] || continue
     classes=$((classes + 1))
     if [ -n "$union" ] && ! detect_ports_intersect "$ev" "$union"; then
@@ -928,12 +937,26 @@ detect_ssh() {
     fi
     union=$(printf '%s,%s' "$union" "$ev" | detect_ports_normalize)
   done
-  if [ "$classes" -eq 0 ] || [ "$conflict" = "yes" ] || [ -z "$union" ]; then
+  if [ "$conflict" = "yes" ]; then
     D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
   elif [ "$classes" -ge 2 ]; then
     D_SSH_PORTS="$union"; D_SSH_PORTS_CONFIDENCE="confirmed"
+  elif [ "$classes" -eq 1 ]; then
+    D_SSH_PORTS="$union"
+    # 单类当前证据 + 会话佐证：只有 ss 实际监听本身能证明当前在听，
+    # 会话与之交集才升 confirmed；config / socket Listen 是「应该在听」，
+    # 历史会话证明不了此刻仍在监听，保持 partial，不降低安全标准。
+    if [ -n "$ev_listen" ] && [ -n "$ev_session" ] \
+       && detect_ports_intersect "$ev_session" "$union"; then
+      D_SSH_PORTS_CONFIDENCE="confirmed"
+    else
+      D_SSH_PORTS_CONFIDENCE="partial"
+    fi
+  elif [ -n "$ev_session" ]; then
+    # 无当前证据时历史会话兜底：只报 partial，相关危险操作仍受限
+    D_SSH_PORTS="$ev_session"; D_SSH_PORTS_CONFIDENCE="partial"
   else
-    D_SSH_PORTS="$union"; D_SSH_PORTS_CONFIDENCE="partial"
+    D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
   fi
 }
 

@@ -3,6 +3,33 @@
 # 类别：suggest=建议进一步处理 ok=已符合要求 later=需要检查（暂不处理）
 # 没有证据就不固定输出建议；证据不足写 later，不猜。
 
+# 界面值转换：内部 unknown/空显示「无法确认」，内部状态值不变。
+_plan_val() {
+  case "${1:-unknown}" in unknown|'') printf '无法确认' ;; none) printf '无' ;; *) printf '%s' "$1" ;; esac
+}
+_plan_reasons_zh() {
+  local raw="${1:-}" out="" part old_ifs="${IFS-$' \t\n'}"
+  IFS=','
+  # shellcheck disable=SC2206
+  local -a parts=($raw)
+  IFS="$old_ifs"
+  for part in "${parts[@]}"; do
+    case "$part" in
+      has-3xui) part="有 3x-ui 面板" ;;
+      has-docker) part="有 Docker" ;;
+      has-nginx) part="有 Nginx 网站服务" ;;
+      unknown-listeners) part="有认不出进程的监听端口" ;;
+      firewall-rules) part="已有防火墙规则" ;;
+      docker-published) part="Docker 发布了端口" ;;
+      non-system-service) part="有业务服务在跑" ;;
+      unknown-evidence) part="证据不完整" ;;
+      none|'') continue ;;
+    esac
+    out="${out:+$out、}$part"
+  done
+  printf '%s' "${out:-无}"
+}
+
 # 非 SSH 的现有监听端口（逗号串），没有写 none，监听全貌不明写 unknown
 _plan_extra_listeners() {
   local listeners="${D_LISTENERS:-unknown}" ssh="${D_SSH_PORTS:-unknown}" p out=""
@@ -34,14 +61,14 @@ _plan_extra_listeners() {
 _plan_ufw_block() {
   local known="" unknown="" extra
   extra=$(_plan_extra_listeners)
-  [ "${D_HAS_DOCKER:-unknown}" = "yes" ] && known="${known:+$known；}检测到 Docker（发布端口 ${D_DOCKER_PUBLISHED:-unknown}，可能绕过 UFW）"
+  [ "${D_HAS_DOCKER:-unknown}" = "yes" ] && known="${known:+$known；}检测到 Docker（发布端口 $(_plan_val "${D_DOCKER_PUBLISHED:-unknown}")，可能绕过 UFW）"
   case "${D_DOCKER_PUBLISHED:-unknown}" in
     none) ;;
     unknown) [ "${D_HAS_DOCKER:-unknown}" = "yes" ] && unknown="${unknown:+$unknown；}无法确认 Docker 发布端口" ;;
     *) known="${known:+$known；}Docker 已发布端口 ${D_DOCKER_PUBLISHED}" ;;
   esac
   if [ "${D_PROTECT_MODE:-unknown}" = "yes" ]; then
-    known="${known:+$known；}已有未知业务，谨慎修改（${D_PROTECT_REASONS:-unknown}）"
+    known="${known:+$known；}已有业务，谨慎修改（$(_plan_reasons_zh "${D_PROTECT_REASONS:-unknown}")）"
   elif [ "${D_PROTECT_MODE:-unknown}" = "unknown" ]; then
     unknown="${unknown:+$unknown；}业务证据不完整，无法确认是空机器"
   fi
@@ -53,7 +80,7 @@ _plan_ufw_block() {
     *) known="${known:+$known；}有无法识别进程的监听端口 ${D_UNKNOWN_LISTENERS}" ;;
   esac
   case "${D_FW:-unknown}" in
-    nftables|iptables) known="${known:+$known；}已有 ${D_FW} 自定义规则（${D_FW_RULES:-unknown} 条）" ;;
+    nftables|iptables) known="${known:+$known；}已有 ${D_FW} 自定义规则（$(_plan_val "${D_FW_RULES:-unknown}") 条）" ;;
     ufw-unknown|unknown) unknown="${unknown:+$unknown；}防火墙状态无法确认" ;;
   esac
   case "${D_FW_RULES:-unknown}" in
@@ -80,11 +107,18 @@ _plan_ufw_block() {
 
 # UFW 预览里要展示的「将保留端口」清单（只预览时也让用户看清保留什么）
 _plan_ufw_preview() {
-  printf '预览将保留：SSH %s；现有监听 %s；Docker 发布 %s；未知监听 %s；NAT %s；现有防火墙 %s（规则 %s 条，入站默认 %s）' \
-    "${D_SSH_PORTS:-unknown}" "${D_LISTENERS:-unknown}" \
-    "${D_DOCKER_PUBLISHED:-unknown}" "${D_UNKNOWN_LISTENERS:-unknown}" \
-    "${D_NAT_STATE:-unknown}" "${D_FW:-unknown}" \
-    "${D_FW_RULES:-unknown}" "${D_FW_DEFAULT_IN:-unknown}"
+  local _nat _fw _def
+  case "${D_NAT_STATE:-unknown}" in present) _nat="有转发" ;; none) _nat="无" ;; *) _nat="无法确认" ;; esac
+  case "${D_FW:-unknown}" in
+    ufw-active) _fw="UFW 已启用" ;; ufw-inactive) _fw="UFW 未启用" ;;
+    nftables) _fw="已有 nftables 规则" ;; iptables) _fw="已有 iptables 规则" ;;
+    none-detected) _fw="未检测到防火墙" ;; *) _fw="无法确认" ;;
+  esac
+  case "${D_FW_DEFAULT_IN:-unknown}" in deny) _def="默认拒绝" ;; allow) _def="默认放行" ;; *) _def="无法确认" ;; esac
+  printf '预览将保留：SSH %s；现有监听 %s；Docker 发布 %s；未知监听 %s；NAT %s；现有防火墙 %s（规则 %s 条，入站%s）' \
+    "$(_plan_val "${D_SSH_PORTS:-unknown}")" "$(_plan_val "${D_LISTENERS:-unknown}")" \
+    "$(_plan_val "${D_DOCKER_PUBLISHED:-unknown}")" "$(_plan_val "${D_UNKNOWN_LISTENERS:-unknown}")" \
+    "$_nat" "$_fw" "$(_plan_val "${D_FW_RULES:-unknown}")" "$_def"
 }
 
 plan_generate() {
@@ -117,12 +151,12 @@ plan_generate() {
 
   if [ "${D_PROTECT_MODE:-unknown}" = "yes" ]; then
     if [ "$protect_reasons" != "unknown" ] && [ "$protect_reasons" != "none" ]; then
-      echo "later|已有业务|检测到已有业务（${protect_reasons}），谨慎修改：先看清再动，危险步骤额外确认，不当空机器处理"
+      echo "later|已有业务|检测到已有业务（$(_plan_reasons_zh "$protect_reasons")），谨慎修改：先看清再动，危险步骤额外确认，不当空机器处理"
     else
       echo "later|已有业务|检测到已有服务或配置来源不明，谨慎修改：先看清再动，不当空机器处理"
     fi
   elif [ "${D_PROTECT_MODE:-unknown}" = "unknown" ]; then
-    echo "later|已有业务|业务证据不完整，无法确认是空机器：各步默认跳过、选 y 才改，不把 unknown 当新机默认执行"
+    echo "later|已有业务|业务证据不完整，无法确认是空机器：各步默认跳过、选 y 才改，不把证据不足当新机默认执行"
   else
     echo "ok|已有业务|未发现明显已有业务迹象；仍会按新机流程逐步确认，不直接覆盖"
   fi
@@ -197,7 +231,7 @@ plan_generate() {
   elif [ "$is_container" = "yes" ]; then
     echo "later|内存保护|这是容器（${D_VIRT}），Swap/ZRAM 通常由宿主机决定，本机改不了，保持现状"
   elif [ "${D_OOM_COUNT:-unknown}" != "unknown" ] && [ "${D_OOM_COUNT:-0}" -gt 0 ] 2>/dev/null; then
-    echo "suggest|内存保护|没有 Swap 且有 OOM 记录，建议结合内存、磁盘余量（可用约 ${disk_free} GB）和根文件系统（${D_ROOT_FS:-unknown}，btrfs 上 swapfile 有额外限制）配置内存兜底（小内存优先 ZRAM）；swapfile 要写 fstab 持久化，重启后需复查是否自动启用"
+    echo "suggest|内存保护|没有 Swap 且有 OOM 记录，建议结合内存、磁盘余量（可用约 ${disk_free} GB）和根文件系统（$(_plan_val "${D_ROOT_FS:-unknown}")，btrfs 上 swapfile 有额外限制）配置内存兜底（小内存优先 ZRAM）；swapfile 要写 fstab 持久化，重启后需复查是否自动启用"
   elif [ "${D_MEM_EFFECTIVE_MB:-${D_MEM_MB:-unknown}}" != "unknown" ] && [ "${D_MEM_EFFECTIVE_MB:-${D_MEM_MB:-0}}" -le 2048 ] 2>/dev/null; then
     echo "suggest|内存保护|内存较小且没有 Swap，建议优先评估 ZRAM（不占磁盘；启用前验配置语法与服务存在），避免程序被系统杀掉；退回 swapfile 时查文件系统兼容、磁盘余量与 fstab 持久化，重启后复查"
   elif [ "${D_MEM_EFFECTIVE_MB:-${D_MEM_MB:-unknown}}" = "unknown" ] || [ "${D_SWAP_MB:-unknown}" = "unknown" ]; then
@@ -295,7 +329,7 @@ plan_generate() {
     echo "later|未知监听|有无法识别进程的监听端口 ${unknown_listeners}，先确认是什么业务，再动防火墙"
   fi
 
-  # Fail2ban 与认证方式联动：密码开着建议装、已关可选、已有保持、
+  # Fail2ban 与认证方式联动：密码开或关都默认建议装、已有保持、
   # 无法确认先查认证；动态 IP 不写永久白名单（IP 变了白名单既失效又留后门）
   case "$fail2ban" in
     active) echo "ok|Fail2ban|Fail2ban 已运行，已有就保持现状、不覆盖现有配置；确认它盯的是真实 SSH 端口" ;;
@@ -303,7 +337,7 @@ plan_generate() {
       if [ "${D_SSH_PASSWORD:-unknown}" = "yes" ]; then
         echo "suggest|Fail2ban|Fail2ban 已装未运行且密码登录开着，建议启用 SSH 防护并同步真实端口；当前会话的动态 IP 不写永久白名单"
       elif [ "${D_SSH_PASSWORD:-unknown}" = "no" ]; then
-        echo "later|Fail2ban|Fail2ban 已装未运行；密码登录已关，作为可选补充，不强启"
+        echo "suggest|Fail2ban|Fail2ban 已装未运行；密码登录虽已关，仍建议启用多一层防护并同步真实端口；当前会话的动态 IP 不写永久白名单"
       else
         echo "later|Fail2ban|认证方式无法确认，先查清密码登录开没开，再决定是否启用 Fail2ban"
       fi
@@ -312,7 +346,7 @@ plan_generate() {
       if [ "${D_SSH_PASSWORD:-unknown}" = "yes" ]; then
         echo "suggest|Fail2ban|公网 SSH 允许密码登录且未装 Fail2ban，建议启用 SSH 防护并同步真实端口；动态 IP 不写永久白名单"
       elif [ "${D_SSH_PASSWORD:-unknown}" = "no" ]; then
-        echo "later|Fail2ban|已关闭密码登录，Fail2ban 作为可选补充，不强装"
+        echo "suggest|Fail2ban|已关闭密码登录，仍建议装 Fail2ban 多一层防护并同步真实端口；动态 IP 不写永久白名单"
       else
         echo "later|Fail2ban|认证方式未确认，先确认风险再决定是否装 Fail2ban"
       fi
@@ -408,11 +442,11 @@ plan_actions() {
     if [ "$oom" != "unknown" ] && [ "$oom" -gt 0 ] 2>/dev/null; then
       # 大内存走 swapfile 路线：文件系统兼容、磁盘余量先查清
       if [ "${D_ROOT_FS:-unknown}" = "btrfs" ]; then
-        echo "blocked|swap|内存兜底（Swap/ZRAM）|根文件系统是 btrfs，swapfile 有额外限制（需专用子卷、关压缩与写时复制），不自动创建；先人工确认或改用 ZRAM。磁盘可用约 ${D_DISK_FREE_GB:-unknown} GB，fstab 已有 Swap 行：${D_FSTAB_SWAP:-unknown}"
+        echo "blocked|swap|内存兜底（Swap/ZRAM）|根文件系统是 btrfs，swapfile 有额外限制（需专用子卷、关压缩与写时复制），不自动创建；先人工确认或改用 ZRAM。磁盘可用约 $(_plan_val "${D_DISK_FREE_GB:-unknown}") GB，fstab 已有 Swap 行：$(_plan_val "${D_FSTAB_SWAP:-unknown}")"
       elif [ "${D_ROOT_FS:-unknown}" = "unknown" ]; then
-        echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认根文件系统类型，swapfile 兼容性不明，先确认再创建（磁盘可用约 ${D_DISK_FREE_GB:-unknown} GB）"
+        echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认根文件系统类型，swapfile 兼容性不明，先确认再创建（磁盘可用约 $(_plan_val "${D_DISK_FREE_GB:-unknown}") GB）"
       elif [ "${D_DISK_FREE_GB:-unknown}" = "unknown" ]; then
-        echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认磁盘余量，先确认再创建 swapfile（根文件系统 ${D_ROOT_FS}）"
+        echo "unknown|swap|内存兜底（Swap/ZRAM）|无法确认磁盘余量，先确认再创建 swapfile（根文件系统 $(_plan_val "${D_ROOT_FS:-unknown}")）"
       else
         echo "apply|swap|内存兜底（Swap/ZRAM）|内存不小但有 OOM 记录，配置 swapfile（根文件系统 ${D_ROOT_FS}，磁盘可用约 ${D_DISK_FREE_GB} GB，大小不超过可用空间四分之一）；写 fstab 持久化并验证，重启后需复查自动启用"
       fi
@@ -422,7 +456,7 @@ plan_actions() {
       echo "keep|swap|内存兜底（Swap/ZRAM）|内存 ${mem} MB 且无内存不够的证据，保持现状"
     fi
   else
-    echo "apply|swap|内存兜底（Swap/ZRAM）|内存较小且没有足够 Swap，优先 ZRAM（启用前验配置语法与服务存在，不占磁盘）；ZRAM 不成退回 swapfile 时查文件系统（${D_ROOT_FS:-unknown}）、磁盘余量（可用约 ${D_DISK_FREE_GB:-unknown} GB）与 fstab 持久化，重启后复查"
+    echo "apply|swap|内存兜底（Swap/ZRAM）|内存较小且没有足够 Swap，优先 ZRAM（启用前验配置语法与服务存在，不占磁盘）；ZRAM 不成退回 swapfile 时查文件系统（$(_plan_val "${D_ROOT_FS:-unknown}")）、磁盘余量（可用约 $(_plan_val "${D_DISK_FREE_GB:-unknown}") GB）与 fstab 持久化，重启后复查"
   fi
 
   # APT 三动作分开：补缺失是 apply；已有包升级新机（无已有业务）随
@@ -524,7 +558,7 @@ plan_actions() {
   ufw_state="${ufw_block%%|*}"
   ufw_reason="${ufw_block#*|}"
   if [ "$ssh_ports" = "unknown" ] || [ "$ssh_conf" = "unknown" ]; then
-    echo "blocked|ufw|UFW 防火墙|SSH 入口未确认（端口 ${ssh_ports}，置信度 ${ssh_conf}），先确认能登录的端口再开防火墙，否则可能把自己关在门外。$(_plan_ufw_preview)"
+    echo "blocked|ufw|UFW 防火墙|SSH 入口未确认（端口 $(_plan_val "$ssh_ports")，证据无法确认），先确认能登录的端口再开防火墙，否则可能把自己关在门外。$(_plan_ufw_preview)"
   elif [ "${D_FW:-unknown}" = "ufw-active" ]; then
     echo "apply|ufw|UFW 防火墙|UFW 已启用，只补 SSH 端口 ${ssh_ports} 的放行并验证，不动其他规则、不改默认策略、不接管现有策略。$(_plan_ufw_preview)"
   elif [ "$ufw_state" = "unknown" ]; then
@@ -535,7 +569,7 @@ plan_actions() {
     echo "apply|ufw|UFW 防火墙|新机：第 7 步讲清三层后四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用），默认 SSH+80/443，先放行再默认拒绝入站，规则核对全通过直接生效。$(_plan_ufw_preview)"
   fi
 
-  # Fail2ban 与认证联动：密码开建议、已关可选、已有保持、无法确认先查
+  # Fail2ban 与认证联动：密码开或关都默认建议、已有保持、无法确认先查
   if [ "${D_FAIL2BAN:-unknown}" = "active" ]; then
     echo "keep|fail2ban|Fail2ban|已运行，已有就保持现状、不覆盖现有配置，确认它盯的是真实 SSH 端口"
   elif [ "$ssh_ports" = "unknown" ]; then
@@ -543,7 +577,7 @@ plan_actions() {
   elif [ "${D_SSH_PASSWORD:-unknown}" = "yes" ]; then
     echo "apply|fail2ban|Fail2ban|密码登录开着，建议启用 SSH 防护并同步真实端口 ${ssh_ports}（执行前危险确认）；当前会话的动态 IP 不写永久白名单，只白名单本机回环"
   elif [ "${D_SSH_PASSWORD:-unknown}" = "no" ]; then
-    echo "optional|fail2ban|Fail2ban|已关闭密码登录，只是可选补充，单独问你、不强装"
+    echo "apply|fail2ban|Fail2ban|密码登录已关闭，仍默认建议安装并启用多一层防护，盯最终 SSH 端口 ${ssh_ports}；10 分钟内 5 次失败封 1 小时，白名单只含回环与已有 ignoreip，当前 IP 不写永久白名单"
   else
     echo "unknown|fail2ban|Fail2ban|无法确认认证方式，先查清密码登录开没开，再决定是否装 Fail2ban"
   fi

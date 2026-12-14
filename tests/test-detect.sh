@@ -413,8 +413,86 @@ assert_eq "双端口取并集 confirmed" "22,2222/confirmed" "$D_SSH_PORTS/$D_SS
 new_scenario
 export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 2222'
 detect_collect
-assert_eq "会话与配置监听冲突 unknown" "unknown/unknown" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
-assert_eq "冲突时会话端口仍保留" "2222" "$D_SSH_SESSION_PORT"
+# SSH_CONNECTION 是建连时的历史证据：旧窗口会话端口与当前配置+监听
+# 不一致时不得否决当前一致证据，也不得把历史端口并入当前端口集。
+assert_eq "历史会话不否决配置+监听一致" "22/confirmed" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+assert_eq "历史会话端口仍保留" "2222" "$D_SSH_SESSION_PORT"
+
+# 实测回归：改端口 22->30069 并关旧 22 后，旧窗口会话服务端端口仍是 22，
+# 配置与实际监听已一致为 30069，必须 confirmed（否则 Fail2ban 被误阻断）
+new_scenario
+export FAKE_SSHD_T='port 30069\npasswordauthentication yes\npubkeyauthentication yes\n'
+export FAKE_SS_TCP="${SS_HEADER}LISTEN 0 128 0.0.0.0:30069 0.0.0.0:* users:((\"sshd\",pid=100,fd=3))\n"
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 22'
+detect_collect
+assert_eq "改端口后旧会话不否决新端口" "30069/confirmed" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+assert_eq "改端口后旧会话端口保留 22" "22" "$D_SSH_SESSION_PORT"
+
+new_scenario
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 22'
+detect_collect
+assert_eq "配置+监听+会话一致 confirmed" "22/confirmed" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+assert_eq "一致时会话端口保留" "22" "$D_SSH_SESSION_PORT"
+
+# socket 模式：Listen+实际监听=30069，sshd -T 默认 22 按 socket 例外排除，
+# 旧会话 22 同样不得否决
+new_scenario
+export FAKE_SSH_SOCKET_STATE=active FAKE_SSH_SOCKET_ENABLED=enabled FAKE_SSH_SERVICE_ENABLED=disabled
+export FAKE_SOCKET_LISTEN='[::]:30069 (Stream)\n'
+export FAKE_SSHD_T='port 22\npasswordauthentication yes\npubkeyauthentication yes\n'
+export FAKE_SS_TCP="${SS_HEADER}LISTEN 0 8192 *:30069 *:* users:((\"systemd\",pid=1,fd=77))\n"
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 22'
+detect_collect
+assert_eq "socket Listen+实际监听不被旧会话否决" "30069/confirmed" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+assert_eq "socket 模式旧会话端口保留 22" "22" "$D_SSH_SESSION_PORT"
+
+# 配置与实际监听真冲突：会话无论站哪边都不能救回，仍 unknown
+new_scenario
+export FAKE_SSHD_T='port 2222\npasswordauthentication yes\npubkeyauthentication yes\n'
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 2222'
+detect_collect
+assert_eq "配置监听真冲突会话站配置侧仍 unknown" "unknown/unknown" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+assert_eq "真冲突时会话端口保留" "2222" "$D_SSH_SESSION_PORT"
+new_scenario
+export FAKE_SSHD_T='port 2222\npasswordauthentication yes\npubkeyauthentication yes\n'
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 22'
+detect_collect
+assert_eq "配置监听真冲突会话站监听侧仍 unknown" "unknown/unknown" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+
+# 单类当前证据 + 会话佐证的置信度：历史会话证明不了当前仍在监听，
+# config / socket Listen 单类即使与会话一致也保持 partial；
+# 只有 ss 实际监听（本身证明当前在听）+ 会话交集才升 confirmed。
+new_scenario; export FAKE_SS_TCP="$SS_HEADER"
+export FAKE_SSHD_T='port 2222\npasswordauthentication yes\npubkeyauthentication yes\n'
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 2222'
+detect_collect
+assert_eq "config 单类+会话一致仍 partial" "2222/partial" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+
+new_scenario; export FAKE_SS_TCP="$SS_HEADER"
+export FAKE_SSHD_T='port 30069\npasswordauthentication yes\npubkeyauthentication yes\n'
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 22'
+detect_collect
+assert_eq "config 单类+旧会话不一致 partial 不并入旧端口" "30069/partial" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+assert_eq "config 单类时旧会话端口保留" "22" "$D_SSH_SESSION_PORT"
+
+new_scenario; export FAKE_SSHD_RC=1
+export FAKE_SS_TCP="${SS_HEADER}LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:((\"sshd\",pid=100,fd=3))\n"
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 2222'
+detect_collect
+assert_eq "实际监听单类+会话交集 confirmed" "2222/confirmed" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+
+new_scenario; export FAKE_SSHD_RC=1
+export FAKE_SS_TCP="${SS_HEADER}LISTEN 0 128 0.0.0.0:30069 0.0.0.0:* users:((\"sshd\",pid=100,fd=3))\n"
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 22'
+detect_collect
+assert_eq "实际监听单类+旧会话不一致 partial" "30069/partial" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
+
+new_scenario; export FAKE_SSHD_RC=1 FAKE_SS_TCP="$SS_HEADER"
+export FAKE_SSH_SOCKET_STATE=active FAKE_SSH_SOCKET_ENABLED=enabled FAKE_SSH_SERVICE_ENABLED=disabled
+export FAKE_SOCKET_LISTEN='[::]:2222 (Stream)\n'
+export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 2222'
+detect_collect
+assert_eq "socket Listen 单类+会话一致仍 partial" "2222/partial" "$D_SSH_PORTS/$D_SSH_PORTS_CONFIDENCE"
 
 # ---------- 5 IPv6 分开判 ----------
 new_scenario

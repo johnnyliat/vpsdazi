@@ -376,7 +376,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "5.1.0" ]; then ok "正式版版本 5.1.0"; else bad "正式版版本 5.1.0（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "5.1.1" ]; then ok "正式版版本 5.1.1"; else bad "正式版版本 5.1.1（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
@@ -432,6 +432,38 @@ done
 # 非 root 提示行 40 列不溢出（CI #85：闭合标点曾把首行撑到 42 列）
 over=$(COLUMNS=40 NO_COLOR=1 bash -c "source core/ui.sh; ui_paint '1;33' '需要管理员时先 sudo -i 切管理员，再运行 vpsdazi。' 2" | perl -CS -e '$n=0; while(<STDIN>){chomp; $d=0; for $c (split //){ $d += ($c =~ /[\x{1100}-\x{115F}\x{2E80}-\x{A4CF}\x{AC00}-\x{D7A3}\x{F900}-\x{FAFF}\x{FE30}-\x{FE6F}\x{FF00}-\x{FF60}\x{20000}-\x{3FFFD}]/) ? 2 : 1 } $n++ if $d>40 } print $n')
 if [ "$over" = "0" ]; then ok "非root提示 40列无超宽"; else bad "非root提示 40列无超宽（$over 行）"; fi
+# 5.1.1 视觉层级：方案表标题/说明、步骤头标签、命令框，80/40 列 NO_COLOR 语义不变
+for w in 80 40; do
+  out=$(COLUMNS=$w NO_COLOR=1 bash -c '
+    source core/detect.sh; source core/state.sh; source core/rules.sh; source core/exec.sh; source core/ui.sh
+    D_OS_PRETTY="Debian 13"; D_CPU=2; D_MEM_MB=442; D_TIMEZONE=Asia/Shanghai; D_TIMESYNC=yes
+    D_JOURNAL_LIMIT=100M; D_JOURNAL_MB=50; D_DISK_TOTAL=20G; D_DISK_FREE_GB=15; D_SWAP_MB=2047; D_BBR=bbr
+    D_SSH_PORTS=30069; D_SSH_PASSWORD=no; D_FW=ufw-active; D_FW_RULES=6; D_FAIL2BAN=absent
+    D_PROTECT_MODE=no; D_DOCKER_PUBLISHED=none; D_NAT_STATE=none; D_HOSTNAME_IN_HOSTS=yes
+    _exec_check_base_packages() { _EXEC_PKG_CHECK=ok; _EXEC_MISSING_PKGS=(); }
+    _exec_unattended_effective() { _EXEC_UU_PERIODIC=on; _EXEC_UU_LOCKS=ok; }
+    _exec_print_plan
+    _exec_print_step_header 9 "仍建议安装并启用"
+    _exec_print_option 1 "安装并启用（推荐，回车选它）" recommended
+    _exec_command_box "ssh -p 30069 admin@192.0.2.10" 2
+  ')
+  assert_contains "5.1.1 方案表 ${w}列标题" "$out" "9. 防爆破守护登录口"
+  assert_contains "5.1.1 方案表 ${w}列现状" "$out" "Fail2ban 未安装，SSH 端口 30069"
+  assert_contains "5.1.1 步骤头 ${w}列现状标签" "$out" "现状："
+  assert_contains "5.1.1 命令框 ${w}列命令" "$out" "ssh -p 30069 admin@192.0.2.10"
+  case "$out" in *$'\033'*) bad "5.1.1 NO_COLOR ${w}列无转义" ;; *) ok "5.1.1 NO_COLOR ${w}列无转义" ;; esac
+  case "$out" in *unknown*) bad "5.1.1 方案表 ${w}列无 unknown" ;; *) ok "5.1.1 方案表 ${w}列无 unknown" ;; esac
+done
+if grep -q "1;38;2;84;212;148" core/ui.sh && grep -q "38;2;185;205;230" core/ui.sh; then ok "5.1.1 主标题绿/说明灰蓝配色"; else bad "5.1.1 视觉配色"; fi
+# 5.1.1 首页旧窗口：实际监听 30069、会话 22，首页显示 30069
+out=$(COLUMNS=80 NO_COLOR=1 bash -c '
+  source core/detect.sh; source core/state.sh; source core/ui.sh
+  detect_listeners() { :; }
+  detect_ssh() { D_SSH_PORTS=30069; D_SSH_PORTS_CONFIDENCE=confirmed; D_SSH_SESSION_PORT=22; D_SSH_PASSWORD=no; }
+  ui_home')
+assert_contains "5.1.1 首页旧窗口显示实际端口" "$out" "SSH     : 端口 30069"
+assert_not_contains "5.1.1 首页旧窗口不报无法确认" "$out" "端口无法确认"
+
 # 已开放条目不含计划接入；只读确认分流；SSH 回滚同步 ufw delete
 if awk -F'\t' '!/^#/ && ($16=="reviewed"||$16=="restricted"||$16=="enabled") && $0 ~ /计划接入/{f=1} END{exit f}' catalog/tools.tsv; then ok "已开放条目无计划接入字样"; else bad "已开放条目无计划接入字样"; fi
 # shellcheck disable=SC2016 # 字面匹配源码里的 $id

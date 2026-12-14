@@ -388,16 +388,22 @@ vpscmd_svc_failed() {
 }
 
 # ---------- SSH 端口证据（防火墙与 SSH 分类共用）----------
-# 四类证据：sshd -T 生效配置（覆盖 Include）/ ss 实际监听 sshd 进程 /
-# ssh.socket|sshd.socket 激活时的 Listen / 当前会话 SSH_CONNECTION。
-# 任两类无交集=冲突，整体 unknown；>=2 类一致=confirmed；1 类=partial。
+# 当前证据三类：sshd -T 生效配置（覆盖 Include）/ ss 实际监听 sshd 进程 /
+# ssh.socket|sshd.socket 激活时的 Listen。SSH_CONNECTION 是建连时的历史
+# 证据，只作佐证/兜底，不否决当前证据、不并入端口集（与 detect 同口径）。
+# 当前证据任两类无交集=冲突，整体 unknown；>=2 类一致=confirmed；
+# 1 类=partial（实际监听+会话交集才 confirmed）；只有会话=partial。
 # 结果写入 VPSCMD_SSH_PORTS（逗号串或 unknown）、VPSCMD_SSH_CONFIDENCE、
 # VPSCMD_SSH_EVIDENCE（人话说明）。绝不猜 22。
 VPSCMD_SSH_PORTS="unknown"
 VPSCMD_SSH_CONFIDENCE="unknown"
 VPSCMD_SSH_EVIDENCE=""
+VPSCMD_SSH_EV_CONFIG=""; VPSCMD_SSH_EV_LISTEN=""; VPSCMD_SSH_EV_SOCKET=""
+VPSCMD_SSH_EV_SESSION=""; VPSCMD_SSH_CONFLICT="no"
 vpscmd_ssh_evidence() {
   VPSCMD_SSH_PORTS="unknown"; VPSCMD_SSH_CONFIDENCE="unknown"; VPSCMD_SSH_EVIDENCE=""
+  VPSCMD_SSH_EV_CONFIG=""; VPSCMD_SSH_EV_LISTEN=""; VPSCMD_SSH_EV_SOCKET=""
+  VPSCMD_SSH_EV_SESSION=""; VPSCMD_SSH_CONFLICT="no"
   local ev_config="" ev_listen="" ev_socket="" ev_session="" classes=0 union="" conflict="no"
   local out unit state
   if vpscmd_have sshd; then
@@ -433,25 +439,100 @@ vpscmd_ssh_evidence() {
     sp=$(printf '%s' "$SSH_CONNECTION" | awk '{print $4}')
     ev_session=$(printf '%s' "$sp" | detect_ports_normalize)
   fi
+  # socket 模式例外（同 detect）：监听由 socket Listen 决定，sshd -T
+  # 默认 22 与 Listen 不一致不作冲突证据。
+  if [ -n "$ev_socket" ] && [ -n "$ev_config" ] \
+     && ! detect_ports_intersect "$ev_config" "$ev_socket"; then
+    ev_config=""
+  fi
+  VPSCMD_SSH_EV_CONFIG="$ev_config"; VPSCMD_SSH_EV_LISTEN="$ev_listen"
+  VPSCMD_SSH_EV_SOCKET="$ev_socket"; VPSCMD_SSH_EV_SESSION="$ev_session"
   local ev label
-  for pair in "生效配置(sshd -T):$ev_config" "实际监听(ss):$ev_listen" \
-              "socket激活:$ev_socket" "当前会话:$ev_session"; do
+  for pair in "生效配置:$ev_config" "实际监听:$ev_listen" \
+              "socket 激活监听:$ev_socket"; do
     label="${pair%%:*}"; ev="${pair#*:}"
     [ -n "$ev" ] || continue
     classes=$((classes + 1))
-    VPSCMD_SSH_EVIDENCE="${VPSCMD_SSH_EVIDENCE}${label}=${ev}；"
+    VPSCMD_SSH_EVIDENCE="${VPSCMD_SSH_EVIDENCE}${label} ${ev}；"
     if [ -n "$union" ] && ! detect_ports_intersect "$ev" "$union"; then
       conflict="yes"
     fi
     union=$(printf '%s,%s' "$union" "$ev" | detect_ports_normalize)
   done
-  if [ "$classes" -eq 0 ] || [ "$conflict" = "yes" ] || [ -z "$union" ]; then
-    VPSCMD_SSH_PORTS="unknown"; VPSCMD_SSH_CONFIDENCE="unknown"
-    [ "$conflict" = "yes" ] && VPSCMD_SSH_EVIDENCE="${VPSCMD_SSH_EVIDENCE}证据互相冲突；"
+  if [ "$conflict" = "yes" ]; then
+    VPSCMD_SSH_PORTS="unknown"; VPSCMD_SSH_CONFIDENCE="unknown"; VPSCMD_SSH_CONFLICT="yes"
+    VPSCMD_SSH_EVIDENCE="${VPSCMD_SSH_EVIDENCE}配置与实际监听不一致；"
   elif [ "$classes" -ge 2 ]; then
     VPSCMD_SSH_PORTS="$union"; VPSCMD_SSH_CONFIDENCE="confirmed"
+  elif [ "$classes" -eq 1 ]; then
+    VPSCMD_SSH_PORTS="$union"
+    if [ -n "$ev_listen" ] && [ -n "$ev_session" ] \
+       && detect_ports_intersect "$ev_session" "$union"; then
+      VPSCMD_SSH_CONFIDENCE="confirmed"
+    else
+      VPSCMD_SSH_CONFIDENCE="partial"
+    fi
+  elif [ -n "$ev_session" ]; then
+    VPSCMD_SSH_PORTS="$ev_session"; VPSCMD_SSH_CONFIDENCE="partial"
   else
-    VPSCMD_SSH_PORTS="$union"; VPSCMD_SSH_CONFIDENCE="partial"
+    VPSCMD_SSH_PORTS="unknown"; VPSCMD_SSH_CONFIDENCE="unknown"
+  fi
+}
+
+# SSH 端口展示：结论先行，证据分行，会话是历史记录单独解释，
+# 不用「置信度」术语。真冲突才无法确认并给手动核对命令。
+vpscmd_ssh_port_display() {
+  if [ "$VPSCMD_SSH_PORTS" = "unknown" ]; then
+    ui_notice "SSH 实际监听端口：无法确认" 2
+    echo ""
+    if [ "$VPSCMD_SSH_CONFLICT" = "yes" ]; then
+      ui_dim "生效配置与实际监听不一致，无法判断哪个是真的，不猜端口。" 2
+    else
+      ui_dim "没有查到足够证据，不猜端口。" 2
+    fi
+    [ -n "$VPSCMD_SSH_EV_CONFIG" ] && ui_dim "生效配置：$VPSCMD_SSH_EV_CONFIG" 4
+    [ -n "$VPSCMD_SSH_EV_LISTEN" ] && ui_dim "实际监听：$VPSCMD_SSH_EV_LISTEN" 4
+    [ -n "$VPSCMD_SSH_EV_SOCKET" ] && ui_dim "socket 激活监听：$VPSCMD_SSH_EV_SOCKET" 4
+    [ -n "$VPSCMD_SSH_EV_SESSION" ] && ui_dim "当前会话记录：$VPSCMD_SSH_EV_SESSION（建连时的端口，不参与现在监听的判定）" 4
+    echo ""
+    ui_dim "手动核对（两条都看，对照配置与实际监听）：" 2
+    ui_command_box "sshd -T | grep -i ^port" 2
+    ui_command_box "ss -nltp | grep sshd" 2
+    return 0
+  fi
+  ui_success "SSH 实际监听端口：$VPSCMD_SSH_PORTS" 2
+  echo ""
+  case "$VPSCMD_SSH_CONFIDENCE" in
+    confirmed)
+      if [ -n "$VPSCMD_SSH_EV_CONFIG" ] && [ -n "$VPSCMD_SSH_EV_LISTEN" ]; then
+        ui_dim "已确认：配置与实际监听一致。" 2
+      elif [ -n "$VPSCMD_SSH_EV_SOCKET" ] && [ -n "$VPSCMD_SSH_EV_LISTEN" ]; then
+        ui_dim "已确认：socket 与实际监听一致。" 2
+      elif [ -n "$VPSCMD_SSH_EV_LISTEN" ] && [ -n "$VPSCMD_SSH_EV_SESSION" ]; then
+        ui_dim "已确认：实际监听与当前会话一致。" 2
+      else
+        ui_dim "已确认：多处证据一致。" 2
+      fi
+      ;;
+    partial)
+      if [ -z "$VPSCMD_SSH_EV_CONFIG" ] && [ -z "$VPSCMD_SSH_EV_LISTEN" ] && [ -z "$VPSCMD_SSH_EV_SOCKET" ]; then
+        ui_notice "部分确认：只有当前会话记录，没有查到配置或实际监听，动防火墙前请再核对。" 2
+      else
+        ui_notice "部分确认：只有一类当前证据，动防火墙前请再核对。" 2
+      fi
+      ;;
+  esac
+  echo ""
+  [ -n "$VPSCMD_SSH_EV_CONFIG" ] && ui_dim "生效配置：$VPSCMD_SSH_EV_CONFIG" 4
+  [ -n "$VPSCMD_SSH_EV_LISTEN" ] && ui_dim "实际监听：$VPSCMD_SSH_EV_LISTEN" 4
+  [ -n "$VPSCMD_SSH_EV_SOCKET" ] && ui_dim "socket 激活监听：$VPSCMD_SSH_EV_SOCKET" 4
+  if [ -n "$VPSCMD_SSH_EV_SESSION" ]; then
+    if detect_ports_intersect "$VPSCMD_SSH_EV_SESSION" "$VPSCMD_SSH_PORTS"; then
+      ui_dim "当前会话也是 $VPSCMD_SSH_EV_SESSION。" 4
+    else
+      echo ""
+      ui_notice "你这个窗口是改端口前从旧端口 $VPSCMD_SSH_EV_SESSION 连进来的，所以会话记录还是 $VPSCMD_SSH_EV_SESSION；这不影响现在的监听，新登录请用 $VPSCMD_SSH_PORTS。" 2
+    fi
   fi
 }
 
@@ -1037,7 +1118,7 @@ vpscmd_fw_ufw_enable() {
   fi
   # 1) SSH 实际端口：必须多类证据一致
   vpscmd_ssh_evidence
-  echo "SSH 端口证据：${VPSCMD_SSH_EVIDENCE:-无}置信度：$VPSCMD_SSH_CONFIDENCE"
+  vpscmd_ssh_port_display
   if [ "$VPSCMD_SSH_CONFIDENCE" != "confirmed" ] || [ "$VPSCMD_SSH_PORTS" = "unknown" ]; then
     vpscmd_result skipped "SSH 实际端口无法可靠确认（证据不足或冲突），禁止启用 UFW。先核对 sshd 配置与监听，再回来启用。"
     return 0
@@ -2118,22 +2199,14 @@ vpscmd_ssh_status() {
     [ "$found" -eq 1 ] || ui_notice "systemd 里找不到 ssh/sshd 服务（可能未安装 OpenSSH，或服务名不同）。"
   fi
   vpscmd_ssh_evidence
-  echo "SSH 监听端口：$VPSCMD_SSH_PORTS（置信度 $VPSCMD_SSH_CONFIDENCE）"
-  echo "证据：${VPSCMD_SSH_EVIDENCE:-无}"
+  vpscmd_ssh_port_display
 }
 
 vpscmd_ssh_ports() {
   ui_section "SSH 实际监听端口"
+  echo ""
   vpscmd_ssh_evidence
-  if [ "$VPSCMD_SSH_PORTS" = "unknown" ]; then
-    ui_notice "SSH 端口无法确认（证据：${VPSCMD_SSH_EVIDENCE:-无}）。不猜端口；手动核对：sshd -T | grep -i ^port 和 ss -nltp。"
-    return 0
-  fi
-  echo "SSH 端口：$VPSCMD_SSH_PORTS"
-  case "$VPSCMD_SSH_CONFIDENCE" in
-    confirmed) echo "置信度：已确认（多类证据一致）。证据：$VPSCMD_SSH_EVIDENCE" ;;
-    partial) ui_notice "置信度：部分确认（只有一类证据）。证据：$VPSCMD_SSH_EVIDENCE 动防火墙前请再核对。" ;;
-  esac
+  vpscmd_ssh_port_display
 }
 
 vpscmd_ssh_sessions() {
