@@ -35,7 +35,7 @@ jobs:
       - name: 一致性
         run: |
           rows=$(awk -F'\t' '!/^#/{n++} END{print n}' catalog/tools.tsv)
-          [ "$rows" = "43" ] || { echo "目录应43实际$rows"; exit 1; }
+          [ "$rows" = "44" ] || { echo "目录应44实际$rows"; exit 1; }
           ver=$(sed -n 's/^VPSDAZI_VERSION="\(.*\)"/\1/p' bin/vpsdazi | head -n1)
           [ "$ver" = "5.1.0" ] || { echo "版本应5.1.0实际$ver"; exit 1; }
           if grep -q "公共预览\|候选版" README.md; then echo "README残留预览字样"; exit 1; fi
