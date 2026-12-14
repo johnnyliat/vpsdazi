@@ -1204,8 +1204,8 @@ detect_misc() {
     # 模块文件在 /lib/modules 或 /usr/lib/modules（usrmerge 差异）都查。
     local _modinfo=""
     if command -v modinfo >/dev/null 2>&1; then _modinfo="modinfo"
-    elif [ -x /usr/sbin/modinfo ]; then _modinfo="/usr/sbin/modinfo"
-    elif [ -x /sbin/modinfo ]; then _modinfo="/sbin/modinfo"; fi
+    elif [ -x "$(detect_sys_path /usr/sbin/modinfo)" ]; then _modinfo="$(detect_sys_path /usr/sbin/modinfo)"
+    elif [ -x "$(detect_sys_path /sbin/modinfo)" ]; then _modinfo="$(detect_sys_path /sbin/modinfo)"; fi
     if [ -d "$(detect_sys_path /sys/module/tcp_bbr)" ] || \
        { [ -n "$_modinfo" ] && "$_modinfo" tcp_bbr >/dev/null 2>&1; } || \
        ls "$(detect_sys_path "/lib/modules/$(uname -r)/kernel/net/ipv4")"/tcp_bbr.ko* >/dev/null 2>&1 || \

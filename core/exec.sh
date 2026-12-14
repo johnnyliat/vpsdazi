@@ -1474,8 +1474,8 @@ step_bbr() {
     # 直接尝试加载模块再重查可用列表，加载失败才判不支持。
     local _modprobe=""
     if command -v modprobe >/dev/null 2>&1; then _modprobe="modprobe"
-    elif [ -x /usr/sbin/modprobe ]; then _modprobe="/usr/sbin/modprobe"
-    elif [ -x /sbin/modprobe ]; then _modprobe="/sbin/modprobe"; fi
+    elif [ -x "$(sysroot_path /usr/sbin/modprobe)" ]; then _modprobe="$(sysroot_path /usr/sbin/modprobe)"
+    elif [ -x "$(sysroot_path /sbin/modprobe)" ]; then _modprobe="$(sysroot_path /sbin/modprobe)"; fi
     if [ -n "$_modprobe" ]; then
       "$_modprobe" tcp_bbr >/dev/null 2>&1 || true
     fi

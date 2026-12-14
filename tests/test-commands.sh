@@ -66,7 +66,7 @@ export VPSDAZI_STATE_DIR="$TMPROOT/state"
 export VPSDAZI_SYSROOT="$SYSROOT"
 export VPSCMD_TRAFFIC_INTERVAL=0.5
 export NO_COLOR=1 TERM=dumb COLUMNS=80
-unset SSH_CONNECTION VPSDAZI_FIXTURE_DIR
+unset SSH_CONNECTION VPSDAZI_FIXTURE_DIR SUDO_USER
 
 # 受限 PATH 用的 coreutils 软链集（只读工具 + 锁/状态需要的命令）
 for c in bash env cat grep sed awk head tail tr sort paste wc mktemp rm \
@@ -593,6 +593,20 @@ exit 0
 EOF
 
 chmod +x "$FAKEBIN"/*
+
+# 假 id（root）：CI runner 是普通用户，继承宿主 id 会让目标用户与
+# journal 桩的 Accepted root 记录对不上（同 test-exec CI #106）。
+# FAKEBIN 与受限 PATH 的 MINBIN 都放，删命令场景副本自然带上。
+cat > "$FAKEBIN/id" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -u) echo 0 ;;
+  -un|-nu) echo root ;;
+  *) echo "uid=0(root) gid=0(root) groups=0(root)" ;;
+esac
+EOF
+chmod +x "$FAKEBIN/id"
+rm -f "$MINBIN/id"; cp "$FAKEBIN/id" "$MINBIN/id"; chmod +x "$MINBIN/id"
 
 # 「命令未安装」场景的假命令副本：删掉目标命令，其余照常
 make_bin_without() { # <目录名> <要删的命令...>

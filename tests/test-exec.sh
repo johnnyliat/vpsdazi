@@ -55,13 +55,23 @@ unset _cmd _src
 PATH="$FAKEBIN:$REALBIN"
 export PATH
 
-# 假 id：uid 由文件控制，模拟 root / 普通用户
+# 假 id：uid 由文件控制，模拟 root / 普通用户。必须同时放进 FAKEBIN
+# 作为默认 id：CI runner 是普通用户，继承宿主 id 会让目标用户变成
+# runner，与 journal 桩的 Accepted root 记录对不上，SSH 第二连接
+# 证据全误判（CI #106 实测 7 项）。默认 uid 0 = root 场景。
+unset SUDO_USER
 cat > "$IDBIN/id" <<'EOF'
 #!/bin/sh
-if [ "$1" = "-u" ]; then cat "$FAKE_STATE/uid" 2>/dev/null || echo 0; exit 0; fi
-exec /usr/bin/id "$@"
+case "$1" in
+  -u) cat "$FAKE_STATE/uid" 2>/dev/null || echo 0 ;;
+  -un|-nu) _u=$(cat "$FAKE_STATE/uid" 2>/dev/null || echo 0)
+           if [ "$_u" = "0" ]; then echo root; else echo tester; fi ;;
+  *) echo "uid=$(cat "$FAKE_STATE/uid" 2>/dev/null || echo 0)" ;;
+esac
 EOF
 chmod +x "$IDBIN/id"
+cp "$IDBIN/id" "$FAKEBIN/id"
+chmod +x "$FAKEBIN/id"
 
 make_fake() { # 名字；脚本内容从 stdin 读，同时存一份模板
   cat > "$TEMPLATES/$1"
