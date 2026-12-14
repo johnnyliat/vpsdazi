@@ -401,3 +401,199 @@ state_has_records() {
   dir=$(state_dir)
   [ -s "$dir/history.log" ] || [ -s "$dir/managed.tsv" ]
 }
+
+# ---------- 原子写状态文件（交接单/进度共用） ----------
+# 只允许状态目录下的普通文件名：临时文件写满、600 权限、mv 原子替换，
+# 中途断电/被杀只会留临时文件，不会把正式文件写一半。目标是软链接
+# 直接拒绝（防写穿到状态目录外）。内容从 stdin 读，成功 echo 目标路径。
+state_atomic_write() { # <文件名> < 内容
+  local name="${1:-}" dir dest tmp
+  case "$name" in ''|*/*|.*) echo "状态文件名不合法：$name" >&2; return 2 ;; esac
+  dir=$(state_ensure_dir) || return 1
+  dest="$dir/$name"
+  if [ -L "$dest" ]; then
+    echo "拒绝写入：$dest 是软链接，状态文件不允许软链接。" >&2
+    return 1
+  fi
+  _state_lock || return 1
+  tmp=$(mktemp "$dir/.atomic.XXXXXX") || { _state_unlock; return 1; }
+  if ! cat > "$tmp"; then
+    rm -f "$tmp"; _state_unlock
+    echo "状态文件写入失败：$dest（原文件未动）。" >&2
+    return 1
+  fi
+  chmod 600 "$tmp" 2>/dev/null
+  if ! mv "$tmp" "$dest"; then
+    rm -f "$tmp"; _state_unlock
+    echo "状态文件替换失败：$dest（原文件未动）。" >&2
+    return 1
+  fi
+  _state_unlock
+  [ -f "$dest" ] && [ ! -L "$dest" ] || return 1
+  echo "$dest"
+}
+
+# 交接单（机器档案）：一条龙结束生成，最新一份固定 handover.txt，
+# 原子写；历史版本靠 history.log 的生成记录追溯，不堆文件。
+state_write_handover() { # < 交接单全文
+  state_atomic_write "handover.txt"
+}
+state_handover_path() { echo "$(state_dir)/handover.txt"; }
+
+# ---------- 一条龙进度（中断续跑） ----------
+# 格式版本化：v2 为 key=value 行（version/started_at/updated_at/mode/
+# snapshot/biz_listeners/biz_services/step.N.state/step.N.detail）。
+# v1（无 version、stepN=状态）读到时迁移成 v2 再用；未来版本或任何
+# 校验不过的内容一律按损坏处理：坏文件改名备份保留证据、不假装续跑，
+# 调用方按全新一条龙走。写入走临时文件+原子改名（state_atomic_write）。
+OC_PROG_STARTED_AT=""
+OC_PROG_UPDATED_AT=""
+OC_PROG_MODE=""
+OC_PROG_SNAPSHOT="none"
+OC_PROG_BIZ_LISTENERS="unknown"
+OC_PROG_BIZ_SERVICES=""
+OC_PROG_BIZ_ENTRIES=""
+OC_PROG_MIGRATED=""
+OC_PROG_CORRUPT_BACKUP=""
+OC_PROG_STEP_STATE=()
+OC_PROG_STEP_DETAIL=()
+
+oneclick_progress_path() { echo "$(state_dir)/oneclick-progress.txt"; }
+
+_oc_prog_reset() {
+  OC_PROG_STARTED_AT=""; OC_PROG_UPDATED_AT=""; OC_PROG_MODE=""
+  OC_PROG_SNAPSHOT="none"; OC_PROG_BIZ_LISTENERS="unknown"
+  OC_PROG_BIZ_SERVICES=""; OC_PROG_BIZ_ENTRIES=""; OC_PROG_MIGRATED=""
+  OC_PROG_STEP_STATE=(); OC_PROG_STEP_DETAIL=()
+}
+_oc_prog_state_valid() {
+  case "$1" in
+    success_verified|already_ok|keep|skipped|unsupported|partial|\
+    blocked|unknown|failed_restored|failed_partial) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# 损坏自愈：坏文件改名留证（不删），全局清空，返回 3 让调用方明说。
+_oc_prog_quarantine() { # path
+  local ts dest n=2
+  ts=$(date '+%Y%m%d-%H%M%S')
+  dest="$1.corrupt-$ts"
+  while [ -e "$dest" ] || [ -L "$dest" ]; do
+    dest="$1.corrupt-$ts-$n"; n=$((n + 1))
+  done
+  if mv "$1" "$dest" 2>/dev/null; then
+    OC_PROG_CORRUPT_BACKUP="$dest"
+  else
+    OC_PROG_CORRUPT_BACKUP=""
+  fi
+  _oc_prog_reset
+  return 3
+}
+# 读进度：0=有效（可能刚迁移），1=没有进度，3=损坏已隔离。
+oneclick_progress_load() {
+  local f line key val n version="" seen=" " bad=0
+  f=$(oneclick_progress_path)
+  OC_PROG_CORRUPT_BACKUP=""
+  _oc_prog_reset
+  [ -e "$f" ] || [ -L "$f" ] || return 1
+  # 软链接/非普通文件/空文件都不信任，按损坏隔离
+  if [ -L "$f" ] || [ ! -f "$f" ] || [ ! -s "$f" ]; then
+    _oc_prog_quarantine "$f"; return 3
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in *=*) ;; *) bad=1; break ;; esac
+    key="${line%%=*}"; val="${line#*=}"
+    case "$seen" in *" $key "*) bad=1; break ;; esac
+    seen="$seen$key "
+    case "$key" in
+      version) version="$val" ;;
+      started_at) OC_PROG_STARTED_AT="$val" ;;
+      updated_at) OC_PROG_UPDATED_AT="$val" ;;
+      mode) OC_PROG_MODE="$val" ;;
+      snapshot) OC_PROG_SNAPSHOT="$val" ;;
+      biz_listeners) OC_PROG_BIZ_LISTENERS="$val" ;;
+      biz_services) OC_PROG_BIZ_SERVICES="$val" ;;
+      biz_entries) OC_PROG_BIZ_ENTRIES="$val" ;;
+      step.[1-9].state)
+        n="${key#step.}"; n="${n%.state}"
+        _oc_prog_state_valid "$val" || { bad=1; break; }
+        OC_PROG_STEP_STATE[$n]="$val" ;;
+      step.[1-9].detail)
+        n="${key#step.}"; n="${n%.detail}"
+        OC_PROG_STEP_DETAIL[$n]="$val" ;;
+      step[1-9]) # v1：stepN=状态，无 detail
+        n="${key#step}"
+        _oc_prog_state_valid "$val" || { bad=1; break; }
+        OC_PROG_STEP_STATE[$n]="$val" ;;
+      *) bad=1; break ;;
+    esac
+  done < "$f"
+  # 版本判定：无 version 按 v1 迁移；2 正常；其他（未来版本/乱写）隔离，
+  # 不拿看不懂的格式假装续跑。
+  case "$version" in ''|1|2) ;; *) bad=1 ;; esac
+  case "$OC_PROG_MODE" in new|business) ;; *) bad=1 ;; esac
+  [ -n "$OC_PROG_STARTED_AT" ] || bad=1
+  case "$OC_PROG_SNAPSHOT" in
+    none) ;;
+    *[!A-Za-z0-9._-]*|'') bad=1 ;;
+  esac
+  case "$OC_PROG_BIZ_LISTENERS" in
+    unknown|none) ;;
+    *[!0-9,]*) bad=1 ;;
+  esac
+  case "$OC_PROG_BIZ_SERVICES" in
+    *[!A-Za-z0-9_.,=-]*) bad=1 ;;
+  esac
+  case "$OC_PROG_BIZ_ENTRIES" in
+    *[!A-Za-z0-9_.,=:/@-]*) bad=1 ;;
+  esac
+  # detail 必须有对应 state，孤儿 detail 说明文件被改坏
+  for n in 1 2 3 4 5 6 7 8 9; do
+    if [ -n "${OC_PROG_STEP_DETAIL[$n]:-}" ] && [ -z "${OC_PROG_STEP_STATE[$n]:-}" ]; then
+      bad=1
+    fi
+  done
+  if [ "$bad" -eq 1 ]; then
+    _oc_prog_quarantine "$f"; return 3
+  fi
+  if [ "$version" != "2" ]; then
+    OC_PROG_MIGRATED="yes"
+    # 迁移落盘失败不假装：内存里能用，但明说下次还会再迁移
+    oneclick_progress_save >/dev/null 2>&1 || OC_PROG_MIGRATED="yes-unsaved"
+  fi
+  return 0
+}
+# 落盘当前全局进度（原子写）。started_at/mode 必须先设好。
+oneclick_progress_save() {
+  local n
+  [ -n "$OC_PROG_STARTED_AT" ] || return 1
+  case "$OC_PROG_MODE" in new|business) ;; *) return 1 ;; esac
+  OC_PROG_UPDATED_AT=$(_state_now)
+  {
+    printf 'version=2\n'
+    printf 'started_at=%s\n' "$(_state_clean "$OC_PROG_STARTED_AT")"
+    printf 'updated_at=%s\n' "$OC_PROG_UPDATED_AT"
+    printf 'mode=%s\n' "$OC_PROG_MODE"
+    printf 'snapshot=%s\n' "${OC_PROG_SNAPSHOT:-none}"
+    printf 'biz_listeners=%s\n' "${OC_PROG_BIZ_LISTENERS:-unknown}"
+    printf 'biz_services=%s\n' "${OC_PROG_BIZ_SERVICES:-}"
+    printf 'biz_entries=%s\n' "${OC_PROG_BIZ_ENTRIES:-}"
+    for n in 1 2 3 4 5 6 7 8 9; do
+      [ -n "${OC_PROG_STEP_STATE[$n]:-}" ] || continue
+      printf 'step.%s.state=%s\n' "$n" "${OC_PROG_STEP_STATE[$n]}"
+      printf 'step.%s.detail=%s\n' "$n" "$(_state_clean "${OC_PROG_STEP_DETAIL[$n]:-}")"
+    done
+  } | state_atomic_write "oneclick-progress.txt" >/dev/null
+}
+oneclick_progress_clear() {
+  local f
+  f=$(oneclick_progress_path)
+  _state_lock || return 1
+  rm -f "$f" 2>/dev/null
+  local rc=0
+  [ -e "$f" ] || [ -L "$f" ] && rc=1
+  _state_unlock
+  [ "$rc" -eq 0 ] && _oc_prog_reset
+  return $rc
+}

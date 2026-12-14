@@ -1,6 +1,6 @@
 #!/bin/bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 5.1.1 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 5.2.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行；
 # 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="5.1.1"
+VPSDAZI_VERSION="5.2.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -88,7 +88,7 @@ VPS 搭子 · VPS新开机一条龙优化，精选常用VPS脚本合集，精选
   vpsdazi history         查看/恢复备份（交互终端真恢复，--raw 只读）
   vpsdazi diagnose <类型> 按症状排查（slow|disk|panel|line|ssh|ipv6|reboot|oom）
   vpsdazi wizard <new|network|xui> 任务向导（仅命令行，不进交互菜单；逐步确认，可跳过）
-  vpsdazi update --check  查看发行入口
+  vpsdazi update --check  查看发行入口（打开菜单时每天联网查一次新版、只提示不自动更新，VPSDAZI_NO_UPDATE_CHECK=1 可关）
   vpsdazi uninstall       卸载 VPS 搭子（需 root，交互确认）
   vpsdazi --version       版本
 SSH/UFW 等高风险修改会逐步确认并带安全网；未确认状态会暂停后续危险操作。
@@ -183,7 +183,13 @@ menu_toolbox_home() {
       b=$((a+1)); left="[$a] $(menu_group_title "$a")"
       nwide=$(ui_text_width "$left")
       printf -v pad '%*s' "$((33-nwide))" ''
-      if ui_color_ok; then printf '  \033[1;38;2;255;210;40m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m%s\033[1;38;2;255;210;40m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$a" "$(menu_group_title "$a")" "$pad" "$b" "$(menu_group_title "$b")"; else printf '  %s%s[%s] %s\n' "$left" "$pad" "$b" "$(menu_group_title "$b")"; fi
+      # 双列同行沿用 ui_option 配色：编号黄、普通项绿（分类非推荐项）
+      if ui_color_ok; then
+        _ui_option_styles ''
+        printf '  \033[%sm[%s]\033[0m \033[%sm%s\033[0m%s\033[%sm[%s]\033[0m \033[%sm%s\033[0m\n' \
+          "$_UI_OPT_NUM_STYLE" "$a" "$_UI_OPT_TEXT_STYLE" "$(menu_group_title "$a")" "$pad" \
+          "$_UI_OPT_NUM_STYLE" "$b" "$_UI_OPT_TEXT_STYLE" "$(menu_group_title "$b")"
+      else printf '  %s%s[%s] %s\n' "$left" "$pad" "$b" "$(menu_group_title "$b")"; fi
     done
   else
     for i in 11 12 13 14 15 16 17 18; do ui_menu_item "$i" "$(menu_group_title "$i")" ''; done
@@ -252,6 +258,14 @@ cmd_doctor() {
     if [ -f "$VPSDAZI_HOME/$f" ]; then echo "  文件 $f：存在"; else echo "  文件 $f：缺失（安装不完整，重跑一行安装修复）"; fi
   done
   echo "状态目录：$(state_dir)"
+  _log_bytes=0
+  for _lf in "$(state_dir)/history.log" "$(state_dir)/managed.tsv" "$(state_dir)"/logs/*; do
+    [ -f "$_lf" ] && [ ! -L "$_lf" ] || continue
+    _ls=$(stat -c %s "$_lf" 2>/dev/null) || continue
+    case "$_ls" in ''|*[!0-9]*) continue ;; esac
+    _log_bytes=$((_log_bytes + _ls))
+  done
+  echo "搭子自身日志：约 $((_log_bytes / 1024)) KB（history 上限 2 MB、apt 等日志每个上限 1 MB、logs 里最多留 20 个，打开菜单时自动封顶，只保留最近一段；配置备份不自动删）"
   _bdir="$(state_dir)/backups"
   if [ -d "$_bdir" ]; then
     _bcount=$(find "$_bdir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -c . || true)
@@ -431,15 +445,19 @@ cmd_uninstall() {
     return 2
   fi
   if declare -F ui_title >/dev/null; then ui_title "卸载 VPS 搭子"; else echo "卸载 VPS 搭子"; fi
-  echo "  将删除："
+  echo "  将删除（只删这几处，删干净不留残留）："
   echo "    程序目录：$lib_dir"
-  echo "    命令入口：$bin_link"
+  echo "    命令入口：$bin_link（只删指向搭子的那个链接，指向别处的不动）"
   [ -f "$unit_file" ] && echo "    开机检查服务：$unit_file"
   echo "    状态、日志与配置备份：$state"
-  echo "  只卸载 VPS 搭子本身，删干净不留残留。"
-  echo "  已经优化、安装的其他东西不会卸载：防火墙、SSH 端口与登录方式、"
-  echo "  时区、日志上限、Fail2ban、Swap、BBR、已装的软件包和工具"
-  echo "  都保持原样，继续正常工作。"
+  echo "  注意：配置备份也在上面这个状态目录里，会一并删掉，删了就不能"
+  echo "  再用搭子恢复旧配置。想留恢复点，先另开一个窗口把 $state/backups"
+  echo "  整个拷到别处，拷完再回来输入 y。"
+  echo "  不会动的东西：已经优化、安装的其他东西不会卸载，防火墙、SSH"
+  echo "  端口与登录方式、时区、日志上限、Fail2ban、Swap、BBR、已装的"
+  echo "  软件包和工具（包括面板和它自己的配置）都保持原样继续工作；"
+  echo "  你自己的文件、家目录里的临时私钥目录也不删，私钥下载好后请"
+  echo "  自己删掉那个目录。系统改动不会因为卸载自动还原。"
   echo ""
   if ! confirm_danger "确定卸载 VPS 搭子吗？删掉后敲 vpsdazi 就没这个命令了（重装跑一行安装即可）。"; then
     _uninstall_release_lock
@@ -496,9 +514,18 @@ menu_main() {
     echo "[错误] 必须以 root 用户运行此脚本！请先执行 sudo -i" >&2
     return 1
   fi
-  local input
+  local input _home_first=1
+  # 打开时静默封顶自身日志（超限才动，失败不阻塞首页）
+  if declare -F tool_state_logs_trim >/dev/null 2>&1; then tool_state_logs_trim || true; fi
   while true; do
     ui_clear; ui_home
+    if [ "$_home_first" = "1" ]; then
+      _home_first=0
+      # 首次三句话（只显示一次）+ 自更新检查一行提示（每天最多联网
+      # 一次、只提示不自动更新）；都显示在首页菜单下方，不额外暂停。
+      if declare -F tool_first_use_intro >/dev/null 2>&1; then tool_first_use_intro || true; fi
+      if declare -F tool_self_update_notice >/dev/null 2>&1; then tool_self_update_notice || true; fi
+    fi
     while true; do
       ui_prompt "请选择 [$(ui_home_choice_hint)]："
       IFS= read -r input || return 0
@@ -536,6 +563,7 @@ cmd_update() {
   local install_cmd='bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)'
   if [ "${1:-}" = '--check' ]; then
     echo "当前版本：$VPSDAZI_VERSION。发行入口是 main 分支的一行安装（固定 commit 并逐文件校验），不走 Releases。"
+    echo "打开菜单时每天联网查一次有没有新版，只提示一行、不会自动更新，也不收集机器信息；不想查就设 VPSDAZI_NO_UPDATE_CHECK=1。"
     echo "$install_cmd"
     return 0
   fi

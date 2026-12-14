@@ -1738,6 +1738,54 @@ run_case 'y\n1\n' vpscmd_fw_ufw_enable
 assert_file_contains "C6 启用成功IPV6改yes" "$SYSROOT/etc/default/ufw" 'IPV6=yes'
 
 
+
+# --- 5.2.0 Fail2ban 白名单拼接核查 + SSH 生效展示 ---
+out=$(printf 'The jail sshd has the following IP addresses in ignoreip list:\n127.0.0.1/8\n::1\n' | vpscmd_f2b_ignoreip_parse)
+[ "$out" = "127.0.0.1/8 ::1" ] && ok "白名单逐行拼接带空格" || bad "白名单逐行拼接带空格（$out）"
+out=$(printf '127.0.0.1/8::1\n' | vpscmd_f2b_ignoreip_parse)
+[ "$out" = "127.0.0.1/8 ::1" ] && ok "白名单粘连文本拆开不粘连" || bad "白名单粘连文本拆开不粘连（$out）"
+out=$(printf 'ignoreip = 127.0.0.1/8, ::1, 10.0.0.0/8, 127.0.0.1/8\n' | vpscmd_f2b_ignoreip_parse)
+[ "$out" = "127.0.0.1/8 ::1 10.0.0.0/8" ] && ok "白名单逗号分隔去重" || bad "白名单逗号分隔去重（$out）"
+# 实际生效值优先：假 fail2ban-client 逐行输出
+reset_state
+cat > "$FAKEBIN/fail2ban-client" <<'EOF'
+#!/bin/sh
+if [ "$1" = "get" ] && [ "$3" = "ignoreip" ]; then
+  printf 'The jail sshd has the following IP addresses in ignoreip list:\n127.0.0.1/8\n::1\n'
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$FAKEBIN/fail2ban-client"
+run_case '' vpscmd_f2b_whitelist_display
+assert_contains "白名单展示实际生效值" "$OUT" 'Fail2ban 白名单（实际生效，不会被封）：127.0.0.1/8 ::1'
+assert_not_contains "白名单展示不粘连" "$OUT" '127.0.0.1/8::1'
+# 服务没运行：读 jail 配置并标明配置值
+cat > "$FAKEBIN/fail2ban-client" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "$FAKEBIN/fail2ban-client"
+mkdir -p "$SYSROOT/etc/fail2ban/jail.d"
+put "$SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" '[sshd]\nignoreip = 127.0.0.1/8 ::1\n'
+run_case '' vpscmd_f2b_whitelist_display
+assert_contains "白名单展示配置值标明未生效" "$OUT" '配置值，服务未运行不算生效）：127.0.0.1/8 ::1'
+rm -f "$FAKEBIN/fail2ban-client"
+# SSH 状态页：最终生效密码登录 + 白名单 + 术语只解释一次
+# shellcheck disable=SC1091
+. core/toolbox.sh
+reset_state
+mkdir -p "$SYSROOT/etc/ssh" "$SYSROOT/etc/fail2ban/jail.d"
+put "$SYSROOT/etc/ssh/sshd_config" 'Port 27182\n'
+put "$SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" '[sshd]\nignoreip = 127.0.0.1/8 ::1\n'
+run_case '' vpscmd_ssh_status
+assert_contains "SSH状态页白名单与配置一致" "$OUT" '127.0.0.1/8 ::1'
+assert_not_contains "SSH状态页白名单不粘连" "$OUT" '127.0.0.1/8::1'
+assert_contains "SSH状态页密码登录最终生效行" "$OUT" '密码登录（最终生效'
+assert_contains "SSH状态页 Fail2ban 术语首次解释" "$OUT" 'Fail2ban 是防爆破的'
+run_case '' vpscmd_ssh_status
+assert_not_contains "SSH状态页术语不重复刷屏" "$OUT" 'Fail2ban 是防爆破的'
+
 echo ""
 echo "test-commands 通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

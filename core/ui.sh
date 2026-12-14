@@ -317,28 +317,89 @@ ui_paint() {
   done < <(ui_wrap_text "$value" "$indent")
 }
 ui_header() { ui_title "$1"; }
-ui_menu_item() {
-  local n="$1" label="$2" desc="${3:-}" line first=1
+# 选项配色单一来源（5.2.0）：编号黄色、推荐白色加粗、普通绿色、
+# 危险红色。truecolor/256 色用近似色，16 色退回 1;33/1;37/32/31；
+# 是否上色仍由 ui_color_ok 把关（NO_COLOR/非 TTY/哑终端无 ANSI）。
+# 结果写入全局 _UI_OPT_NUM_STYLE/_UI_OPT_TEXT_STYLE，避免子 shell。
+_UI_OPT_NUM_STYLE="" _UI_OPT_TEXT_STYLE=""
+_ui_option_styles() { # [recommended|danger]
+  case "${COLORTERM:-}" in
+    truecolor|24bit)
+      _UI_OPT_NUM_STYLE='1;38;2;255;210;40'
+      case "${1:-}" in
+        recommended) _UI_OPT_TEXT_STYLE='1;38;2;240;248;255' ;;
+        danger) _UI_OPT_TEXT_STYLE='38;2;238;99;108' ;;
+        *) _UI_OPT_TEXT_STYLE='38;2;84;212;148' ;;
+      esac ;;
+    *)
+      case "${TERM:-}" in
+        *256color*)
+          _UI_OPT_NUM_STYLE='1;38;5;221'
+          case "${1:-}" in
+            recommended) _UI_OPT_TEXT_STYLE='1;38;5;255' ;;
+            danger) _UI_OPT_TEXT_STYLE='38;5;204' ;;
+            *) _UI_OPT_TEXT_STYLE='38;5;78' ;;
+          esac ;;
+        *)
+          _UI_OPT_NUM_STYLE='1;33'
+          case "${1:-}" in
+            recommended) _UI_OPT_TEXT_STYLE='1;37' ;;
+            danger) _UI_OPT_TEXT_STYLE='31' ;;
+            *) _UI_OPT_TEXT_STYLE='32' ;;
+          esac ;;
+      esac ;;
+  esac
+}
+# 统一选项渲染：ui_option 编号 文本 [recommended|danger] [plain]
+# 默认「  [编号] 文本」；第 4 参 plain 为既有无括号菜单的
+# 「  编号 文本」，两种格式的纯文本与改版前逐字一致。
+# 先按悬挂缩进折行再上色：续行对齐文本起始列且颜色延续，
+# ANSI 不计宽度；NO_COLOR/非 TTY 只输出纯文本（续行带缩进）。
+ui_option() {
+  local n="${1:-}" text="${2:-}" kind="${3:-}" fmt="${4:-}"
+  local prefix hang pad line body first=1
+  if [ "$fmt" = "plain" ]; then
+    prefix="$n"; hang=$((3 + ${#n}))
+  else
+    prefix="[$n]"; hang=$((5 + ${#n}))
+  fi
+  printf -v pad '%*s' "$hang" ''
+  _ui_option_styles "$kind"
   while IFS= read -r line; do
-    if [ "$first" = 1 ] && ui_color_ok; then
-      printf '  \033[1;38;2;255;210;40m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$n" "${line#"  [$n] "}"
-    else printf '%s\n' "$line"; fi
-    first=0
-  done < <(ui_wrap_text "[$n] $label" 2)
-  [ -z "$desc" ] || ui_paint '2' "$desc" 6
+    if [ "$first" = 1 ]; then
+      body="${line#"$pad"}"
+      if ui_color_ok; then
+        printf '  \033[%sm%s\033[0m \033[%sm%s\033[0m\n' \
+          "$_UI_OPT_NUM_STYLE" "$prefix" "$_UI_OPT_TEXT_STYLE" "$body"
+      else
+        printf '  %s %s\n' "$prefix" "$body"
+      fi
+      first=0
+    elif ui_color_ok; then
+      printf '\033[%sm%s\033[0m\n' "$_UI_OPT_TEXT_STYLE" "$line"
+    else
+      printf '%s\n' "$line"
+    fi
+  done < <(ui_wrap_text "$text" "$hang")
+  return 0
+}
+ui_menu_item() { # 编号 标题 [说明] [recommended|danger]
+  local n="$1" label="$2" desc="${3:-}" kind="${4:-}"
+  ui_option "$n" "$label" "$kind"
+  # 说明与标题文本同列起排（单字编号即原 6 列，两位编号顺延 1 列）
+  [ -z "$desc" ] || ui_paint '2' "$desc" $((5 + ${#n}))
   return 0
 }
 # Single-line name and short note; narrow screens wrap into indented rows.
-ui_tool_item() {
+ui_tool_item() { # 编号 名称 说明 [recommended|danger]
   # 列表页单行：编号 + 名称 + 一句短说明；窄屏折行但不切英文单词。
   # 详细说明不在列表堆，选中编号后由菜单层在启动前显示。
-  local n="$1" name="$2" desc="$3" line first=1
-  while IFS= read -r line; do
-    if [ "$first" = 1 ] && ui_color_ok; then
-      printf '  \033[1;38;2;255;210;40m[%s]\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$n" "${line#"  [$n] "}"
-    else printf '%s\n' "$line"; fi
-    first=0
-  done < <(ui_wrap_text "[$n] $name — $desc" 2)
+  local n="$1" name="$2" desc="${3:-}" kind="${4:-}"
+  if [ -n "$desc" ]; then
+    ui_option "$n" "$name — $desc" "$kind"
+  else
+    ui_option "$n" "$name" "$kind"
+  fi
 }
 # 单行语义折行后逐行上色：ANSI 不计宽度，长句不溢出、不孤字。
 _ui_paint_wrapped() { # 颜色码 文本 [缩进]
@@ -371,7 +432,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-5.1.1}"
+  echo "${VPSDAZI_VERSION:-5.2.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -593,9 +654,14 @@ ui_home_menu_items() {
   if [ "$(ui_width)" -lt 50 ]; then
     ui_menu_item 0 '退出' ''
     echo ""
-    ui_menu_item U '卸载' '不再需要时删除程序与记录'
+    ui_menu_item U '卸载' '不再需要时删除程序与记录' danger
   elif ui_color_ok; then
-    printf '  \033[1;38;2;255;210;40m[0]\033[0m \033[1;38;2;240;248;255m退出\033[0m       \033[1;38;2;255;210;40m[U]\033[0m \033[1;38;2;240;248;255m卸载\033[0m\n'
+    # 同行双选项沿用 ui_option 配色：退出普通绿、卸载危险红
+    local _num_style _exit_style _uninst_style
+    _ui_option_styles ''; _num_style="$_UI_OPT_NUM_STYLE"; _exit_style="$_UI_OPT_TEXT_STYLE"
+    _ui_option_styles danger; _uninst_style="$_UI_OPT_TEXT_STYLE"
+    printf '  \033[%sm[0]\033[0m \033[%sm退出\033[0m       \033[%sm[U]\033[0m \033[%sm卸载\033[0m\n' \
+      "$_num_style" "$_exit_style" "$_num_style" "$_uninst_style"
   else
     printf '  [0] 退出       [U] 卸载\n'
   fi
@@ -1136,12 +1202,12 @@ ui_tool_id_rows() {
     status=$(awk -F'\t' -v id="$id" "$UI_AWK_STATUS"'!/^#/ && $1==id{print status_short($16,$15); exit}' "$CATALOG_FILE")
     if [ -n "$name" ]; then
       if ui_tool_is_top "$id"; then
-        printf '  %d %s（%s）[%s]（首选推荐）\n' "$n" "$name" "$id" "${status:-无法确认}"
+        ui_option "$n" "$name（$id）[${status:-无法确认}]（首选推荐）" recommended plain
       else
-        printf '  %d %s（%s）[%s]\n' "$n" "$name" "$id" "${status:-无法确认}"
+        ui_option "$n" "$name（$id）[${status:-无法确认}]" '' plain
       fi
     else
-      printf '  %d %s [目录里没找到，无法确认]\n' "$n" "$id"
+      ui_option "$n" "$id [目录里没找到，无法确认]" '' plain
     fi
   done
 }
@@ -1480,7 +1546,61 @@ ui_hist_last_init() {
   else
     echo "尚无变更记录：搭子还没有修改过这台机器。"
   fi
-  echo "想看和现在差了什么，选菜单 4 配置变化；想退回，选菜单 5 选备份恢复。"
+  echo "想看和现在差了什么，选菜单 4 配置变化；想退回，选菜单 5 选备份恢复；"
+  echo "想退回本次优化的配置，选菜单 8「恢复本次优化配置」。"
+  # 交接单（机器档案）：一条龙结束生成的一屏档案，存 handover.txt
+  if [ -f "$dir/handover.txt" ]; then
+    echo ""
+    echo "-- 机器档案（交接单，$dir/handover.txt）--"
+    cat "$dir/handover.txt"
+  else
+    echo "机器档案（交接单）：还没有（跑完一次一条龙后自动生成，存 $dir/handover.txt）。"
+  fi
+  if [ -d "$dir/snapshots" ]; then
+    local _snap_n
+    _snap_n=$(find "$dir/snapshots" -mindepth 1 -maxdepth 1 -type d ! -name '.tmp.*' 2>/dev/null | grep -c . || true)
+    echo "优化前快照：共 ${_snap_n:-0} 份（$dir/snapshots，菜单 8「恢复本次优化配置」可退回；apt 升级的包不退回）。"
+  fi
+}
+
+# 快照回滚入口：列快照、数字选、exec 层验完整+预览+危险确认+恢复验证。
+# 只恢复搭子改过的配置类，不卸载包、不删数据（exec_snapshot_restore 把关）。
+ui_hist_snapshot_rollback() {
+  echo "== 恢复本次优化配置（退回优化前）=="
+  if ! declare -F exec_snapshot_restore >/dev/null 2>&1 \
+     || ! declare -F _exec_snapshot_dirs >/dev/null 2>&1; then
+    echo "内部错误：快照恢复函数不存在，没有恢复任何文件。" >&2
+    return 1
+  fi
+  local dirs n=0 dir choice
+  dirs=$(_exec_snapshot_dirs)
+  if [ -z "$dirs" ]; then
+    echo "还没有优化前快照。跑一次一条龙会在改动前自动拍一份，之后这里能一键退回。"
+    return 0
+  fi
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    n=$((n + 1))
+    ui_option "$n" "快照 $(basename "$dir")（拍于 $(_exec_snapshot_meta "$dir" created_at)，模式 $(_exec_snapshot_meta "$dir" mode)，当时 SSH 端口 $(_exec_snapshot_meta "$dir" ssh_ports)）" '' plain
+  done <<EOF
+$dirs
+EOF
+  ui_option 0 '返回（不恢复）' '' plain
+  echo "说明：只恢复搭子改过的配置（SSH/防火墙/Fail2ban/时区/日志上限/自动更新等），不卸载包、不删数据、不动密钥。"
+  echo "恢复前会先验快照完整、备份现状；SSH 恢复后验语法和监听，失败自动退回现状，不会把你关在门外。"
+  printf '输入数字选快照：'
+  if ! IFS= read -r choice; then echo ""; return 0; fi
+  case "$choice" in
+    0|"") echo "已返回，没有恢复。"; return 0 ;;
+    *[!0-9]*) echo "没看懂「$choice」，没有恢复。" >&2; return 2 ;;
+  esac
+  if [ "$choice" -lt 1 ] || [ "$choice" -gt "$n" ]; then
+    echo "编号超出范围（1-$n），没有恢复。" >&2
+    return 2
+  fi
+  dir=$(printf '%s\n' "$dirs" | sed -n "${choice}p")
+  echo "你选了：快照 $(basename "$dir")"
+  exec_snapshot_restore "$dir"
 }
 
 ui_hist_history() {
@@ -1769,11 +1889,11 @@ ui_hist_restore_pick() {
   while IFS= read -r dir; do
     [ -n "$dir" ] || continue
     n=$((n + 1))
-    echo "  $n $(ui_hist_backup_label "$dir")"
+    ui_option "$n" "$(ui_hist_backup_label "$dir")" '' plain
   done <<EOF
 $dirs
 EOF
-  echo "  0 返回（不恢复）"
+  ui_option 0 '返回（不恢复）' '' plain
   printf '输入数字选备份：'
   if ! IFS= read -r choice; then echo ""; return 0; fi
   case "$choice" in
@@ -1858,17 +1978,18 @@ ui_history_menu() {
   local choice rc
   while true; do
     echo "== 操作记录与恢复 =="
-    echo "  1 看上次初始化结果"
-    echo "  2 历史记录"
-    echo "  3 备份列表"
-    echo "  4 配置变化（改过什么、和基线差在哪）"
-    echo "  5 选备份恢复（先预览将覆盖什么，危险确认+先备份现状）"
-    echo "  6 导出脱敏报告（求助用，不含密码私钥）"
-    echo "  7 SSH 自动恢复状态（查看/取消限时恢复）"
-    echo "  0 返回"
+    ui_option 1 '看上次初始化结果' '' plain
+    ui_option 2 '历史记录' '' plain
+    ui_option 3 '备份列表' '' plain
+    ui_option 4 '配置变化（改过什么、和基线差在哪）' '' plain
+    ui_option 5 '选备份恢复（先预览将覆盖什么，危险确认+先备份现状）' danger plain
+    ui_option 6 '导出脱敏报告（求助用，不含密码私钥）' '' plain
+    ui_option 7 'SSH 自动恢复状态（查看/取消限时恢复）' '' plain
+    ui_option 8 '恢复本次优化配置（退回优化前，先预览+危险确认）' danger plain
+    ui_option 0 '返回' '' plain
     # 空回车静默重问（与首页/工具箱/命令合集一致），不返回不刷提醒
     while true; do
-      printf '请选择 [0-7]：'
+      printf '请选择 [0-8]：'
       if ! IFS= read -r choice; then echo ""; return 0; fi
       [ -n "$choice" ] && break
     done
@@ -1882,7 +2003,8 @@ ui_history_menu() {
       5) ui_hist_restore_pick || rc=$? ;;
       6) ui_hist_export_report || rc=$? ;;
       7) ui_hist_ssh_restore || rc=$? ;;
-      *) echo "没看懂「$choice」，输入 1-7 选择，0 返回。" ;;
+      8) ui_hist_snapshot_rollback || rc=$? ;;
+      *) echo "没看懂「$choice」，输入 1-8 选择，0 返回。" ;;
     esac
     : "$rc" # 子项失败已在上面说明，菜单继续，不退出
     echo ""

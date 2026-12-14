@@ -28,6 +28,12 @@
 #   cloud-init 存在只写 D_CLOUD_INIT，不再当配置来源。
 # - D_NAT_STATE 为 none/present/unknown：真读 nft 规则集与
 #   iptables -t nat 才下结论，读不到写 unknown（UFW 接管前据此拦截）。
+# - detect_ssh_accepted_method_parse 是纯解析：stdin 登录日志行 +
+#   账户/来源 IP/客户端端口 -> publickey|password|unknown，
+#   只认三者全匹配的 Accepted 记录，取最后一条；时间窗口由调用方
+#   用 journalctl --since 限定，证据不足一律 unknown 不猜。
+# - D_CLOUD_PROVIDER 为云厂商 token 或 unknown（只读 DMI/本地元数据，
+#   不联网查元数据服务）；指引文案见 detect_cloud_security_group_guide。
 # - D_ROOT_FS 为根文件系统类型（如 ext4/btrfs）或 unknown；
 #   D_FSTAB_SWAP 为 yes/no/unknown，表示 fstab 是否已有 Swap 持久化行。
 
@@ -152,6 +158,22 @@ detect_journal_mb_parse() {
     m=(u=="B"?n/1048576:u=="K"?n/1024:u=="M"?n:u=="G"?n*1024:n*1048576)
     printf "%d", m; exit } }'
 }
+# 登录日志 Accepted 记录解析：stdin 日志行，$1=账户 $2=来源 IP
+# $3=客户端端口。只认「Accepted <方式> for <账户> from <IP> port
+# <客户端端口>」全匹配（::ffff: 前缀归一），取最后一条的方式；
+# 无匹配输出 unknown。方式只回 publickey/password，其他
+# （keyboard-interactive 等）按 password 类回 password。
+detect_ssh_accepted_method_parse() {
+  awk -v user="$1" -v ip="$2" -v cport="$3" '
+    { for (i = 1; i + 6 <= NF; i++) {
+        if ($i == "Accepted" && $(i+2) == "for" && $(i+3) == user \
+            && $(i+4) == "from" && $(i+6) == "port" && $(i+7) == cport) {
+          src = $(i+5); sub(/^::ffff:/, "", src)
+          if (src == ip) method = ($(i+1) == "publickey" ? "publickey" : "password")
+        }
+      } }
+    END { print (method == "" ? "unknown" : method) }'
+}
 detect_sys_path() {
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_SYSROOT:-}" ]; then
     case "$VPSDAZI_SYSROOT" in
@@ -208,6 +230,7 @@ detect_collect() {
   D_LISTENERS="unknown"; D_LISTENERS_TCP="unknown"; D_LISTENER_DETAIL="unknown"; D_UNKNOWN_LISTENERS="unknown"
   D_CONFIG_SOURCE="unknown"; D_PROTECT_MODE="unknown"; D_PROTECT_REASONS="unknown-evidence"
   D_CLOUD_INIT="unknown"; D_CLOUD_INIT_RUNNING="unknown"
+  D_CLOUD_PROVIDER="unknown"; D_SSH_INCLUDE_STATE="unknown"
   D_APT_BUSY="unknown"; D_PKG_MISSING="unknown"; D_FAIL2BAN="unknown"
   D_JOURNAL_MB="unknown"; D_JOURNAL_LIMIT="unknown"; D_LOAD="unknown"
   D_NAT_STATE="unknown"; D_ROOT_FS="unknown"; D_FSTAB_SWAP="unknown"
@@ -291,6 +314,7 @@ detect_from_fixture() {
   detect_fixture_assign D_CONFIG_SOURCE config_source || true
   detect_fixture_assign D_CLOUD_INIT cloud_init || true
   detect_fixture_assign D_CLOUD_INIT_RUNNING cloud_init_running || true
+  detect_fixture_assign D_CLOUD_PROVIDER cloud_provider || true
   detect_fixture_assign D_APT_BUSY apt_busy || true
   detect_fixture_assign D_PKG_MISSING pkg_missing || true
   detect_fixture_assign D_FAIL2BAN fail2ban || true
@@ -361,6 +385,7 @@ detect_fixture_derive() {
   fi
   case "$D_NAT_STATE" in none|present|unknown) ;; *) D_NAT_STATE="unknown" ;; esac
   case "$D_FSTAB_SWAP" in yes|no|unknown) ;; *) D_FSTAB_SWAP="unknown" ;; esac
+  case "$D_CLOUD_PROVIDER" in aws|aws-lightsail|aliyun|tencent|oracle|gcp|azure|digitalocean|vultr|hetzner|unknown) ;; *) D_CLOUD_PROVIDER="unknown" ;; esac
 }
 
 detect_protect_mode() {
@@ -771,6 +796,68 @@ detect_unknown_listeners() {
   fi
 }
 
+# Match/Include 扫描（detect_ssh 与 detect_ssh_effective 共用同一实现）：
+# 写 D_SSH_MATCH（yes/match-noauth/no/unknown）与 D_SSH_INCLUDE_STATE
+# （covered=Include 只指向 sshd_config.d 或无 Include；
+#  outside=Include 指向别处、那些文件没扫到；unknown=读不到配置）。
+# 注意：sshd -T 本身已合并 Include，Include 状态只说明 Match 扫描
+# 覆盖范围，不影响 sshd -T 有效值本身的可信度。
+detect_ssh_match_scan() {
+  # Match 块评估：sshd -T 无 -C 只给全局/当前连接上下文，Match User/Group/
+  # Address 里若改了认证项，全局值会假报。扫描主配置与 drop-in：
+  # Match 块内出现认证指令 -> D_SSH_MATCH=yes 且密码/公钥标 unknown；
+  # 有 Match 但无认证指令 -> match-noauth；读不到配置 -> unknown。
+  D_SSH_MATCH="unknown"
+  local _ssh_conf _match_auth="no" _match_any="no" _readable="no" _include_unknown="no"
+  local -a _ssh_files=()
+  for _ssh_conf in "$(detect_sys_path /etc/ssh/sshd_config)" "$(detect_sys_path /etc/ssh/sshd_config.d)"/*.conf; do
+  [ -f "$_ssh_conf" ] && _ssh_files+=("$_ssh_conf")
+  done
+  # 主配置 Include 指向 sshd_config.d 之外时，那些文件没扫到，
+  # 不能报 no（假阴性会放行关密码），标 unknown。
+  if [ -f "$(detect_sys_path /etc/ssh/sshd_config)" ] && \
+   awk 'tolower($0) ~ /^[[:space:]]*include[[:space:]=]/ && tolower($0) !~ /sshd_config\.d\// { found=1 } END { exit !found }' \
+     "$(detect_sys_path /etc/ssh/sshd_config)" 2>/dev/null; then
+  _include_unknown="yes"
+  fi
+  if [ "${#_ssh_files[@]}" -gt 0 ]; then
+  local _match_out
+  # 指令可用空白或 = 分隔（PasswordAuthentication=no 也算）；Match 内
+  # 认证相关指令取宽口径（PermitRootLogin/AllowUsers/AuthorizedKeysFile
+  # 等都会改变实际登录方式），宁可标 unknown 也不假报无 Match 影响。
+  if _match_out=$(awk '
+    FNR==1 { inmatch=0 }
+    { low=tolower($0) }
+    low ~ /^[[:space:]]*match[[:space:]=]+all([[:space:]]|$)/ { inmatch=0; next }
+    low ~ /^[[:space:]]*match[[:space:]=]/ { inmatch=1; any=1; next }
+    inmatch && low ~ /^[[:space:]]*(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|authenticationmethods|permitrootlogin|permitemptypasswords|allowusers|denyusers|allowgroups|denygroups|authorizedkeysfile|authorizedprincipalsfile|trustedusercakeys|hostbasedauthentication|gssapiauthentication|kerberosauthentication|pubkeyacceptedalgorithms|authorizedkeyscommand)[[:space:]=]/ { auth=1 }
+    END { printf "%s %s", (any?"yes":"no"), (auth?"yes":"no") }
+  ' "${_ssh_files[@]}" 2>/dev/null); then
+    _readable="yes"
+    read -r _match_any _match_auth <<<"$_match_out"
+  fi
+  fi
+  if [ "$_readable" = "yes" ]; then
+  if [ "$_match_auth" = "yes" ]; then
+    D_SSH_MATCH="yes"
+    D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
+  elif [ "$_include_unknown" = "yes" ]; then
+    D_SSH_MATCH="unknown"
+  elif [ "$_match_any" = "yes" ]; then
+    D_SSH_MATCH="match-noauth"
+  else
+    D_SSH_MATCH="no"
+  fi
+  fi
+  if [ "$_readable" != "yes" ]; then
+    D_SSH_INCLUDE_STATE="unknown"
+  elif [ "$_include_unknown" = "yes" ]; then
+    D_SSH_INCLUDE_STATE="outside"
+  else
+    D_SSH_INCLUDE_STATE="covered"
+  fi
+}
+
 # SSH 端口证据合并：当前证据四类——sshd -T / ss 监听 sshd 进程 /
 # systemd ssh.socket|sshd.socket 的 Listen（仅 unit active 时算）/
 # socket 端口的实际监听；外加历史证据一类——SSH_CONNECTION 第 4 字段
@@ -797,52 +884,7 @@ detect_ssh() {
     fi
   fi
 
-  # Match 块评估：sshd -T 无 -C 只给全局/当前连接上下文，Match User/Group/
-  # Address 里若改了认证项，全局值会假报。扫描主配置与 drop-in：
-  # Match 块内出现认证指令 -> D_SSH_MATCH=yes 且密码/公钥标 unknown；
-  # 有 Match 但无认证指令 -> match-noauth；读不到配置 -> unknown。
-  D_SSH_MATCH="unknown"
-  local _ssh_conf _match_auth="no" _match_any="no" _readable="no" _include_unknown="no"
-  local -a _ssh_files=()
-  for _ssh_conf in "$(detect_sys_path /etc/ssh/sshd_config)" "$(detect_sys_path /etc/ssh/sshd_config.d)"/*.conf; do
-    [ -f "$_ssh_conf" ] && _ssh_files+=("$_ssh_conf")
-  done
-  # 主配置 Include 指向 sshd_config.d 之外时，那些文件没扫到，
-  # 不能报 no（假阴性会放行关密码），标 unknown。
-  if [ -f "$(detect_sys_path /etc/ssh/sshd_config)" ] && \
-     awk 'tolower($0) ~ /^[[:space:]]*include[[:space:]=]/ && tolower($0) !~ /sshd_config\.d\// { found=1 } END { exit !found }' \
-       "$(detect_sys_path /etc/ssh/sshd_config)" 2>/dev/null; then
-    _include_unknown="yes"
-  fi
-  if [ "${#_ssh_files[@]}" -gt 0 ]; then
-    local _match_out
-    # 指令可用空白或 = 分隔（PasswordAuthentication=no 也算）；Match 内
-    # 认证相关指令取宽口径（PermitRootLogin/AllowUsers/AuthorizedKeysFile
-    # 等都会改变实际登录方式），宁可标 unknown 也不假报无 Match 影响。
-    if _match_out=$(awk '
-      FNR==1 { inmatch=0 }
-      { low=tolower($0) }
-      low ~ /^[[:space:]]*match[[:space:]=]+all([[:space:]]|$)/ { inmatch=0; next }
-      low ~ /^[[:space:]]*match[[:space:]=]/ { inmatch=1; any=1; next }
-      inmatch && low ~ /^[[:space:]]*(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|authenticationmethods|permitrootlogin|permitemptypasswords|allowusers|denyusers|allowgroups|denygroups|authorizedkeysfile|authorizedprincipalsfile|trustedusercakeys|hostbasedauthentication|gssapiauthentication|kerberosauthentication|pubkeyacceptedalgorithms|authorizedkeyscommand)[[:space:]=]/ { auth=1 }
-      END { printf "%s %s", (any?"yes":"no"), (auth?"yes":"no") }
-    ' "${_ssh_files[@]}" 2>/dev/null); then
-      _readable="yes"
-      read -r _match_any _match_auth <<<"$_match_out"
-    fi
-  fi
-  if [ "$_readable" = "yes" ]; then
-    if [ "$_match_auth" = "yes" ]; then
-      D_SSH_MATCH="yes"
-      D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
-    elif [ "$_include_unknown" = "yes" ]; then
-      D_SSH_MATCH="unknown"
-    elif [ "$_match_any" = "yes" ]; then
-      D_SSH_MATCH="match-noauth"
-    else
-      D_SSH_MATCH="no"
-    fi
-  fi
+  detect_ssh_match_scan
 
   if [ "$_detect_ss_ok" = "yes" ]; then
     ev_listen=$(printf '%s\n' "$_detect_ss_tcp" \
@@ -1179,6 +1221,7 @@ detect_docker_published() {
 
 detect_misc() {
   local v out rc p f
+  detect_cloud_provider >/dev/null
 
   # cloud-init：存在只写 D_CLOUD_INIT；运行中单独判
   if command -v cloud-init >/dev/null 2>&1; then
@@ -1415,5 +1458,226 @@ detect_support_level() {
         *" debian "*|*" ubuntu "*) echo "supported-derivative" ;;
         *) echo "unknown-os" ;;
       esac ;;
+  esac
+}
+
+# ---------- 云厂商识别与安全组指引（5.2.0）----------
+# 只读本机 DMI 与 cloud-init 本地元数据文件，不联网、不查元数据服务
+# （169.254.169.254 在非云机器上可能等到超时，拖首页且无必要）。
+# 证据不足一律 unknown，绝不凭主机名/网段猜厂商。
+# D_CLOUD_PROVIDER 取值：aws/aws-lightsail/aliyun/tencent/oracle/gcp/
+# azure/digitalocean/vultr/hetzner/unknown。
+# Lightsail 与 EC2 的 DMI 相同（都是 Amazon EC2），只有本地元数据
+# 明确写 lightsail 时才报 aws-lightsail；只认出 Amazon 时报 aws，
+# 网页 SSH 风险文案对 aws 也会提醒先核对是不是 Lightsail。
+detect_cloud_provider() {
+  D_CLOUD_PROVIDER="unknown"
+  local _txt="" _f _v
+  for _f in /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name \
+            /sys/class/dmi/id/bios_vendor /sys/class/dmi/id/board_vendor \
+            /sys/class/dmi/id/chassis_asset_tag /sys/hypervisor/uuid; do
+    _v=$(head -n1 "$(detect_sys_path "$_f")" 2>/dev/null | tr -d '\r')
+    [ -n "$_v" ] && _txt="$_txt $_v"
+  done
+  # cloud-init 本地元数据：datasource 名称是厂商特征（如 Ec2/AliYun/
+  # OracleCloud/GCE/Azure）。只读本地文件，不请求元数据服务。
+  for _f in /run/cloud-init/cloud.cfg /etc/cloud/cloud.cfg \
+            /var/lib/cloud/data/status.json /run/cloud-init/result.json; do
+    _v=$(head -c 4096 "$(detect_sys_path "$_f")" 2>/dev/null | tr -d '\r')
+    [ -n "$_v" ] && _txt="$_txt $_v"
+  done
+  local _low
+  _low=$(printf '%s' "$_txt" | tr '[:upper:]' '[:lower:]')
+  case "$_low" in
+    *lightsail*) D_CLOUD_PROVIDER="aws-lightsail" ;;
+    *"alibaba cloud"*|*aliyun*) D_CLOUD_PROVIDER="aliyun" ;;
+    *tencent*) D_CLOUD_PROVIDER="tencent" ;;
+    *oracle*) D_CLOUD_PROVIDER="oracle" ;;
+    *"google compute engine"*|*datasourcegce*) D_CLOUD_PROVIDER="gcp" ;;
+    *"amazon ec2"*|*datasourceec2*) D_CLOUD_PROVIDER="aws" ;;
+    *datasourceazure*|*"microsoft corporation"*"virtual machine"*) D_CLOUD_PROVIDER="azure" ;;
+    *digitalocean*) D_CLOUD_PROVIDER="digitalocean" ;;
+    *vultr*) D_CLOUD_PROVIDER="vultr" ;;
+    *hetzner*) D_CLOUD_PROVIDER="hetzner" ;;
+    *) D_CLOUD_PROVIDER="unknown" ;;
+  esac
+  printf '%s\n' "$D_CLOUD_PROVIDER"
+}
+
+detect_cloud_provider_zh() { # [provider]，缺省读 D_CLOUD_PROVIDER
+  case "${1:-${D_CLOUD_PROVIDER:-unknown}}" in
+    aws) echo "AWS" ;;
+    aws-lightsail) echo "AWS Lightsail" ;;
+    aliyun) echo "阿里云" ;;
+    tencent) echo "腾讯云" ;;
+    oracle) echo "甲骨文云（Oracle Cloud）" ;;
+    gcp) echo "Google Cloud" ;;
+    azure) echo "微软 Azure" ;;
+    digitalocean) echo "DigitalOcean" ;;
+    vultr) echo "Vultr" ;;
+    hetzner) echo "Hetzner" ;;
+    *) echo "无法确认是哪家云（也可能不是云服务器）" ;;
+  esac
+}
+
+# 安全组放行指引：供 exec 在改 SSH 端口/开防火墙前原样打印。
+# 用法：detect_cloud_security_group_guide [provider] [端口]
+# 文案三件事齐：去哪点、先做什么、看到什么算成功、回来按什么。
+detect_cloud_security_group_guide() {
+  local _p="${1:-${D_CLOUD_PROVIDER:-unknown}}" _port="${2:-新端口}"
+  case "$_p" in
+    aws)
+      echo "去 AWS 控制台：EC2 → 实例 → 选中这台 → 安全 → 安全组 → 入站规则 → 编辑入站规则，添加一条「自定义 TCP、端口 $_port、来源 0.0.0.0/0」并保存。保存后规则列表里能看到 TCP $_port 就算放行成功，回到这里按提示输入 y 继续。"
+      echo "如果这台其实是 Lightsail（不在 EC2 列表里），改去 Lightsail 控制台：实例 → Networking（联网）→ IPv4 防火墙 → 添加规则，选 Custom、TCP、端口 $_port，保存后列表里出现该端口算成功。"
+      ;;
+    aws-lightsail)
+      echo "去 Lightsail 控制台：实例 → 选中这台 → Networking（联网）→ IPv4 防火墙 → 添加规则，选 Custom、协议 TCP、端口 $_port，保存。规则列表里能看到 TCP $_port 就算放行成功，回到这里按提示输入 y 继续。"
+      ;;
+    aliyun)
+      echo "去阿里云控制台：云服务器 ECS → 实例 → 选中这台 → 安全组 → 配置规则 → 入方向 → 手动添加，协议 TCP、目的端口 $_port、授权对象 0.0.0.0/0，保存。入方向列表里能看到 TCP $_port 就算放行成功，回到这里按提示输入 y 继续。"
+      ;;
+    tencent)
+      echo "去腾讯云控制台：云服务器 → 实例 → 选中这台 → 安全组 → 入站规则 → 添加规则，类型自定义、协议端口 TCP:$_port、来源 0.0.0.0/0，保存。入站规则列表里能看到 TCP:$_port 就算放行成功，回到这里按提示输入 y 继续。"
+      ;;
+    oracle)
+      echo "去甲骨文云控制台：Compute → Instances → 选中这台 → Attached VNICs → 子网 → Security Lists（或 NSG）→ Add Ingress Rules，Source CIDR 0.0.0.0/0、协议 TCP、Destination Port $_port，保存。入站规则列表里能看到 TCP $_port 就算放行成功，回到这里按提示输入 y 继续。甲骨文机器内常还有一层 iptables，搭子会一并核对。"
+      ;;
+    gcp)
+      echo "去 Google Cloud 控制台：VPC 网络 → 防火墙 → 创建防火墙规则，方向入站、目标选这台实例的网络标记（或全部实例）、协议和端口填 tcp:$_port、来源 0.0.0.0/0，保存。防火墙列表里能看到 tcp:$_port 且已启用就算放行成功，回到这里按提示输入 y 继续。"
+      ;;
+    azure)
+      echo "去 Azure 门户：虚拟机 → 选中这台 → 网络 → 入站端口规则 → 添加，目标端口 $_port、协议 TCP、操作允许，保存。入站规则列表里能看到 $_port 允许就算放行成功，回到这里按提示输入 y 继续。"
+      ;;
+    digitalocean)
+      echo "去 DigitalOcean 控制台：Networking → Firewalls → 选中套在这台机器上的防火墙 → 入站规则添加 Custom、TCP、端口 $_port，保存；如果这台没套任何防火墙，云端这一层不拦，确认后回到这里按提示输入 y 继续。"
+      ;;
+    vultr)
+      echo "去 Vultr 控制台：Products → 选中这台 → Settings → Firewall，选中它用的防火墙组添加入站规则 TCP $_port 并保存；如果没套防火墙组，云端这一层不拦，确认后回到这里按提示输入 y 继续。"
+      ;;
+    hetzner)
+      echo "去 Hetzner Cloud 控制台：选中这台服务器 → Firewalls → 选中套用的防火墙添加入站规则 TCP $_port 并保存；如果没套防火墙，云端这一层不拦，确认后回到这里按提示输入 y 继续。"
+      ;;
+    *)
+      echo "没认出是哪家云。先确认这台是不是云服务器：是的话，去买它的那个网站控制台，找到这台实例的「安全组」或「防火墙」，添加入站规则 TCP $_port 并保存，列表里能看到该端口算成功，回到这里按提示输入 y 继续；不是云服务器（家里/机房的机器）就没有这一层，直接按提示输入 y。"
+      ;;
+  esac
+}
+
+# 网页 SSH 风险文案：云后台的网页终端通常固定连 22 端口。
+# 用法：detect_cloud_web_ssh_warning [provider] [新端口]
+# Lightsail 明确依赖 22，强提醒；AWS/unknown 提醒先核对；
+# 其他厂商网页终端多走串口/救援，不依赖 SSH 端口，不打印（返回 1）。
+detect_cloud_web_ssh_warning() {
+  local _p="${1:-${D_CLOUD_PROVIDER:-unknown}}" _port="${2:-新端口}"
+  case "$_p" in
+    aws-lightsail)
+      echo "注意：Lightsail 控制台的网页 SSH 固定连 22 端口。改到 $_port 并关掉 22 后，网页 SSH 就连不上了，只能用你自己电脑的终端连 $_port。先确认自己终端能连新端口，再关 22；万一进不去，只能靠控制台的救援/快照恢复，所以这一步不要跳过验证。"
+      ;;
+    aws|unknown)
+      echo "提醒：有些云后台的网页 SSH（尤其 Lightsail）固定连 22 端口，改端口并关掉 22 后网页 SSH 会失效。平时靠网页 SSH 登录的话，先在自己电脑装好终端、确认能连新端口，再继续。"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# ---------- SSH 最终生效配置核查（5.2.0）----------
+# 以 sshd -T 的有效值为准（它已合并主配置、Include 的 drop-in 与
+# 默认值），不逐个文件猜。Match 块在无连接上下文时评估不了：
+# 有 Match 改认证项且没给 user/addr 时，认证项一律 unknown；
+# 给了上下文就用 sshd -T -C 按该连接评估，值可信。
+# 用法：detect_ssh_effective [user] [addr] [host]
+# 输出 key=value 行并同步写 D_SSH_EFF_*；sshd -T 拿不到时全
+# unknown 且返回 1。socket 模式单独报（监听端口由 socket 决定，
+# sshd -T 的 Port 在 socket 模式下不作监听依据）。
+detect_ssh_socket_state() { # yes/no/unknown（只判模式，不取 Listen）
+  command -v systemctl >/dev/null 2>&1 || { echo unknown; return 0; }
+  local _unit _state _known=no _svc_enabled=no _sock_enabled
+  for _unit in ssh.service sshd.service; do
+    [ "$(ro systemctl is-enabled "$_unit" | head -n1 | tr -d ' \r')" = "enabled" ] && _svc_enabled=yes
+  done
+  for _unit in ssh.socket sshd.socket; do
+    _state=$(ro systemctl is-active "$_unit" | head -n1 | tr -d ' \r')
+    _sock_enabled=no
+    [ "$(ro systemctl is-enabled "$_unit" | head -n1 | tr -d ' \r')" = "enabled" ] && _sock_enabled=yes
+    case "$_state" in
+      active) echo yes; return 0 ;;
+      inactive|failed|activating|deactivating|reloading)
+        _known=yes
+        if [ "$_sock_enabled" = yes ] && [ "$_svc_enabled" != yes ]; then echo yes; return 0; fi
+        ;;
+    esac
+  done
+  if [ "$_known" = yes ]; then echo no; else echo unknown; fi
+}
+
+detect_ssh_effective() {
+  local _user="${1:-}" _addr="${2:-}" _host="${3:-}"
+  D_SSH_EFF_PASSWORD="unknown"; D_SSH_EFF_KBD="unknown"
+  D_SSH_EFF_PUBKEY="unknown"; D_SSH_EFF_PERMIT_ROOT="unknown"
+  D_SSH_EFF_PORTS="unknown"; D_SSH_EFF_PASSWORD_LOGIN="unknown"
+  D_SSH_EFF_MATCH="unknown"; D_SSH_EFF_INCLUDE="unknown"
+  D_SSH_EFF_SOCKET="unknown"; D_SSH_EFF_CONTEXT="none"
+  detect_ssh_match_scan
+  D_SSH_EFF_MATCH="$D_SSH_MATCH"
+  D_SSH_EFF_INCLUDE="${D_SSH_INCLUDE_STATE:-unknown}"
+  D_SSH_EFF_SOCKET=$(detect_ssh_socket_state)
+  local _out="" _rc=1
+  if command -v sshd >/dev/null 2>&1; then
+    if [ -n "$_user" ] && [ -n "$_addr" ]; then
+      D_SSH_EFF_CONTEXT="user=$_user,addr=$_addr${_host:+,host=$_host}"
+      _out=$(ro sshd -T -C "$D_SSH_EFF_CONTEXT"); [ -n "$_out" ] && _rc=0
+    else
+      _out=$(ro sshd -T); [ -n "$_out" ] && _rc=0
+    fi
+  fi
+  if [ "$_rc" -eq 0 ]; then
+    local _v _kbd
+    _v=$(printf '%s\n' "$_out" | awk '$1=="passwordauthentication"{print $2}' | head -n1)
+    case "$_v" in yes|no) D_SSH_EFF_PASSWORD="$_v" ;; esac
+    _kbd=$(printf '%s\n' "$_out" | awk '$1=="kbdinteractiveauthentication"||$1=="challengeresponseauthentication"{print $2}')
+    if printf '%s\n' "$_kbd" | grep -qx yes; then D_SSH_EFF_KBD=yes
+    elif [ -n "$_kbd" ] && ! printf '%s\n' "$_kbd" | grep -qvx no; then D_SSH_EFF_KBD=no; fi
+    _v=$(printf '%s\n' "$_out" | awk '$1=="pubkeyauthentication"{print $2}' | head -n1)
+    case "$_v" in yes|no) D_SSH_EFF_PUBKEY="$_v" ;; esac
+    _v=$(printf '%s\n' "$_out" | awk '$1=="permitrootlogin"{print $2}' | head -n1)
+    case "$_v" in yes|no|prohibit-password|forced-commands-only) D_SSH_EFF_PERMIT_ROOT="$_v" ;; esac
+    _v=$(printf '%s\n' "$_out" | awk '$1=="port"{print $2}' | detect_ports_normalize)
+    [ -n "$_v" ] && D_SSH_EFF_PORTS="$_v"
+    # Match 改认证项且无上下文：全局值代表不了所有连接，标 unknown
+    if [ "$D_SSH_EFF_MATCH" = yes ] && [ "$D_SSH_EFF_CONTEXT" = none ]; then
+      D_SSH_EFF_PASSWORD="unknown"; D_SSH_EFF_KBD="unknown"
+      D_SSH_EFF_PUBKEY="unknown"; D_SSH_EFF_PERMIT_ROOT="unknown"
+    fi
+    if [ "$D_SSH_EFF_PASSWORD" = yes ] || [ "$D_SSH_EFF_KBD" = yes ]; then
+      D_SSH_EFF_PASSWORD_LOGIN=yes
+    elif [ "$D_SSH_EFF_PASSWORD" = no ] && [ "$D_SSH_EFF_KBD" = no ]; then
+      D_SSH_EFF_PASSWORD_LOGIN=no
+    fi
+  fi
+  printf 'password=%s\nkbd=%s\npubkey=%s\npermit_root=%s\npassword_login=%s\nports=%s\nmatch=%s\ninclude=%s\nsocket=%s\ncontext=%s\n' \
+    "$D_SSH_EFF_PASSWORD" "$D_SSH_EFF_KBD" "$D_SSH_EFF_PUBKEY" \
+    "$D_SSH_EFF_PERMIT_ROOT" "$D_SSH_EFF_PASSWORD_LOGIN" "$D_SSH_EFF_PORTS" \
+    "$D_SSH_EFF_MATCH" "$D_SSH_EFF_INCLUDE" "$D_SSH_EFF_SOCKET" "$D_SSH_EFF_CONTEXT"
+  return "$_rc"
+}
+
+# ---------- 术语一句话解释（5.2.0，纯文本供各处共用）----------
+# 只解释不刷屏：是否显示、只显示一次由调用方（toolbox 的
+# tool_term_explain_once）控制。未知术语返回 1 不打印。
+detect_term_explain() { # <ufw|fail2ban|bbr|swap|security-group|ssh|port|key|sudo|nat|ipv6|journal>
+  case "${1:-}" in
+    ufw) echo "UFW 是机器里的防火墙：决定哪些端口能从外面连进来，云安全组是它外面再加的一层。" ;;
+    fail2ban) echo "Fail2ban 是防爆破的：有人反复试错密码，它就把那个 IP 临时封掉一段时间。" ;;
+    bbr) echo "BBR 是网络加速算法：让长距离连接跑得更稳更快，开着一般不用管。" ;;
+    swap) echo "Swap 是硬盘上划出的一块应急内存：内存不够时先顶一下，避免程序被直接杀掉。" ;;
+    security-group) echo "安全组是云厂商在机器外面加的防火墙：在云控制台里放行端口，机器里面改不了这一层。" ;;
+    ssh) echo "SSH 是远程登录这台机器的方式：你现在敲命令的这个窗口就是 SSH 连进来的。" ;;
+    port) echo "端口是机器对外开的门牌号：每个服务占一个，防火墙放行哪个门，外面才能连哪个。" ;;
+    key) echo "密钥登录是用一对文件代替密码登录：私钥放你自己电脑上，千万不要发给别人。" ;;
+    sudo) echo "sudo -i 是切到管理员（root）身份：改系统设置需要管理员，普通身份改不了。" ;;
+    nat) echo "NAT 是地址转发规则：把进来的连接转到别的端口或机器，改防火墙前要先认清它。" ;;
+    ipv6) echo "IPv6 是新版网络地址：和 IPv4 并行存在，防火墙规则要两边都核对才不漏。" ;;
+    journal) echo "系统日志是机器的记事本：出了问题先看它；给它设上限是防日志撑满硬盘。" ;;
+    *) return 1 ;;
   esac
 }

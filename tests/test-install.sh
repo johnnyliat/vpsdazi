@@ -146,6 +146,9 @@ ok "首次安装没有 previous"
 else
 bad "首次安装没有 previous"
 fi
+assert_file_contains "首次安装登记版本校验清单" "$PREFIX/lib/vpsdazi/manifests/1.0.0.manifest" "bin/vpsdazi "
+assert_file_contains "安装状态文件 format=1" "$PREFIX/lib/vpsdazi/install-state" "format=1"
+assert_file_contains "安装状态文件记 current" "$PREFIX/lib/vpsdazi/install-state" "current=versions/1.0.0"
 VER=$("$PREFIX/bin/vpsdazi" --version 2>/dev/null)
 RC=$?
 assert_eq "装好的命令 --version 退出码 0" "0" "$RC"
@@ -179,7 +182,7 @@ else
 bad "同版本重装不造 previous"
 fi
 
-# ---------- 同版本内容已更新：校验通过后覆盖，旧目录 .bak 备份 ----------
+# ---------- 同版本内容已更新：独立修复目录切换，旧目录保留为 previous ----------
 SRC2="$TMP/src2"
 make_source "$SRC2"
 echo "same-version-marker" >> "$SRC2/README.md"
@@ -189,21 +192,32 @@ OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC2" \
 VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST2" --no-run 2>&1)
 RC=$?
 assert_eq "同版本内容更新安装退出码 0" "0" "$RC"
-assert_contains "同版本更新明确说明" "$OUT" "同版本已更新覆盖"
+assert_contains "同版本更新明确说明独立目录" "$OUT" "同版本内容不一致，已装入独立目录并切换修复"
+CUR_REL=$(readlink "$PREFIX/lib/vpsdazi/current")
+case "$CUR_REL" in
+  versions/1.0.0.repair-*) ok "同版本更新 current 指向独立修复目录" ;;
+  *) bad "同版本更新 current 指向独立修复目录（实际 $CUR_REL）" ;;
+esac
+assert_eq "同版本更新 previous 保留旧目录" "versions/1.0.0" \
+"$(readlink "$PREFIX/lib/vpsdazi/previous")"
 assert_file_contains "同版本更新后 current 是新内容" \
 "$PREFIX/lib/vpsdazi/current/README.md" "same-version-marker"
-BAK_DIRS=$(find "$PREFIX/lib/vpsdazi/versions" -maxdepth 1 -name '1.0.0.bak-*' -print)
-if [ -n "$BAK_DIRS" ]; then
-ok "同版本更新旧目录有 .bak 备份"
-else
-bad "同版本更新旧目录有 .bak 备份"
-fi
-assert_file_not_contains ".bak 备份保留旧内容" \
-"$(printf '%s\n' "$BAK_DIRS" | head -n1)/README.md" "same-version-marker"
+assert_file_not_contains "previous 旧目录原样保留旧内容" \
+"$PREFIX/lib/vpsdazi/versions/1.0.0/README.md" "same-version-marker"
+assert_file_contains "修复目录登记了校验清单" \
+"$PREFIX/lib/vpsdazi/manifests/$(basename "$CUR_REL").manifest" "bin/vpsdazi "
 OLD_DIRS=$(find "$PREFIX/lib/vpsdazi/versions" -maxdepth 1 -name '*.old-*' -print)
 assert_eq "同版本更新不生成 .old 副本" "" "$OLD_DIRS"
-assert_eq "同版本更新 current 不变" "versions/1.0.0" \
-"$(readlink "$PREFIX/lib/vpsdazi/current")"
+# 同版本修复后回滚：回到旧内容，再回滚切回修复版
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST2" --rollback 2>&1)
+RC=$?
+assert_eq "同版本修复后回滚退出码 0" "0" "$RC"
+assert_eq "回滚后 current 回旧目录" "versions/1.0.0" "$(readlink "$PREFIX/lib/vpsdazi/current")"
+assert_file_not_contains "回滚后内容是旧版" "$PREFIX/lib/vpsdazi/current/README.md" "same-version-marker"
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST2" --rollback 2>&1)
+RC=$?
+assert_eq "再次回滚退出码 0" "0" "$RC"
+assert_file_contains "再次回滚后内容是修复版" "$PREFIX/lib/vpsdazi/current/README.md" "same-version-marker"
 
 # ---------- 真升级（版本号变）：previous 保留旧版 ----------
 SRC_UP="$TMP/src-up"
@@ -218,12 +232,16 @@ VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --no-run 2>&1)
 RC=$?
 assert_eq "升级安装退出码 0" "0" "$RC"
 assert_contains "升级打印旧版本到新版本" "$OUT" "vpsdazi 1.0.0 → vpsdazi 1.0.1"
+assert_contains "升级说明旧版保留可回滚" "$OUT" "保留为上一版本"
 assert_contains "升级文案区分更新安装" "$OUT" "更新安装"
 assert_contains "升级后打印日常启动命令" "$OUT" "日常启动："
 assert_eq "升级后 current 指向 versions/1.0.1" "versions/1.0.1" \
 "$(readlink "$PREFIX/lib/vpsdazi/current")"
 PREV_TARGET=$(readlink "$PREFIX/lib/vpsdazi/previous")
-assert_eq "升级后 previous 指向旧版目录" "versions/1.0.0" "$PREV_TARGET"
+case "$PREV_TARGET" in
+  versions/1.0.0.repair-*) ok "升级后 previous 指向旧版目录（修复目录）" ;;
+  *) bad "升级后 previous 指向旧版目录（实际 $PREV_TARGET）" ;;
+esac
 assert_file_contains "升级后 current 是新内容" \
 "$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
 assert_file_not_contains "previous 保留旧内容" \
@@ -289,15 +307,11 @@ else
   bad "MANIFEST 为空时没有装出 current"
 fi
 
-# ---------- --rollback：非测试模式暂停，测试模式互换逻辑仍验 ----------
+# ---------- --rollback：非测试模式可用，校验旧版完整性后互换 ----------
 OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
 RC=$?
-if [ "$RC" -ne 0 ]; then ok "非测试模式回滚暂停拒绝"; else bad "非测试模式回滚暂停拒绝"; fi
-assert_contains "回滚暂停说明完整性原因" "$OUT" "旧版本尚无独立完整性清单"
-assert_eq "回滚拒绝后 current 不变" "versions/1.0.1" "$(readlink "$PREFIX/lib/vpsdazi/current")"
-OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
-RC=$?
-assert_eq "测试模式回滚退出码 0" "0" "$RC"
+assert_eq "非测试模式回滚退出码 0" "0" "$RC"
+assert_contains "回滚说明校验与自检通过" "$OUT" "完整性校验与自检均通过"
 assert_eq "回滚后 current 指向旧版" "$PREV_BEFORE" \
   "$(readlink "$PREFIX/lib/vpsdazi/current")"
 assert_eq "回滚后 previous 指向被换下的版本" "versions/1.0.1" \
@@ -306,14 +320,118 @@ assert_file_not_contains "回滚后内容是旧版" \
   "$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
 VER=$("$PREFIX/bin/vpsdazi" --version 2>/dev/null)
 assert_contains "回滚后命令可运行" "$VER" "1.0.0"
-OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
 RC=$?
 assert_eq "再次回滚退出码 0（互换回来）" "0" "$RC"
 assert_file_contains "再次回滚后内容是新版" \
   "$PREFIX/lib/vpsdazi/current/README.md" "upgrade-marker-v2"
 
+# 外部篡改 previous 后回滚必须拒绝，current 不变
+echo "externally-tampered" >> "$PREFIX/lib/vpsdazi/$PREV_BEFORE/README.md"
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ]; then ok "篡改 previous 后回滚拒绝"; else bad "篡改 previous 后回滚拒绝"; fi
+assert_contains "篡改回滚拒绝说明完整性" "$OUT" "完整性校验没过"
+assert_eq "篡改回滚拒绝后 current 不变" "versions/1.0.1" "$(readlink "$PREFIX/lib/vpsdazi/current")"
+# 还原篡改（删掉追加行），后续用例继续用这棵 previous
+sed -i '$d' "$PREFIX/lib/vpsdazi/$PREV_BEFORE/README.md"
+
+# 没有登记清单的旧版（本功能之前的安装）拒绝自动回滚
+mv "$PREFIX/lib/vpsdazi/manifests/$(basename "$PREV_BEFORE").manifest" "$TMP/saved-manifest"
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ]; then ok "无登记清单回滚拒绝"; else bad "无登记清单回滚拒绝"; fi
+assert_contains "无登记清单说明原因" "$OUT" "没有登记的校验清单"
+assert_eq "无登记清单拒绝后 current 不变" "versions/1.0.1" "$(readlink "$PREFIX/lib/vpsdazi/current")"
+mv "$TMP/saved-manifest" "$PREFIX/lib/vpsdazi/manifests/$(basename "$PREV_BEFORE").manifest"
+
+# ---------- 自检失败：自动切回旧版并报告，不假成功 ----------
+SRC_BAD="$TMP/src-bad"
+make_source "$SRC_BAD"
+sed -i 's/VPSDAZI_VERSION="1.0.0"/VPSDAZI_VERSION="1.0.2"/' "$SRC_BAD/bin/vpsdazi"
+# doctor 模拟失败：--version 正常、清单校验能过，切换后自检必须拦下
+sed -i 's/echo "自检完成：以上只读，没有改动。"/echo "自检模拟失败"; return 1/' "$SRC_BAD/bin/vpsdazi"
+INST_BAD="$TMP/install-bad.sh"
+make_installer "$SRC_BAD" "$INST_BAD"
+sed -i 's/^VPSDAZI_RELEASE_VERSION=.*/VPSDAZI_RELEASE_VERSION="1.0.2"/' "$INST_BAD"
+CUR_BEFORE=$(readlink "$PREFIX/lib/vpsdazi/current")
+PREV_BEFORE2=$(readlink "$PREFIX/lib/vpsdazi/previous")
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC_BAD" \
+  VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_BAD" --no-run 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ]; then ok "自检失败安装退出码非 0"; else bad "自检失败安装退出码非 0"; fi
+assert_contains "自检失败明确报告" "$OUT" "自检失败"
+assert_contains "自检失败报告已自动切回" "$OUT" "已自动切回旧版"
+assert_eq "自检失败后 current 切回旧版" "$CUR_BEFORE" "$(readlink "$PREFIX/lib/vpsdazi/current")"
+assert_eq "自检失败后 previous 恢复" "$PREV_BEFORE2" "$(readlink "$PREFIX/lib/vpsdazi/previous")"
+VER=$("$PREFIX/bin/vpsdazi" --version 2>/dev/null)
+assert_contains "自检失败后旧命令仍可运行" "$VER" "1.0.1"
+if [ -d "$PREFIX/lib/vpsdazi/versions/1.0.2" ]; then ok "自检失败新版本目录保留未启用"; else bad "自检失败新版本目录保留未启用"; fi
+assert_file_contains "自检失败后安装状态仍记旧版" "$PREFIX/lib/vpsdazi/install-state" "current=$CUR_BEFORE"
+
+# 首次安装自检失败：撤销 current/命令链接，不留半成品
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC_BAD" \
+  VPSDAZI_INSTALL_PREFIX="$TMP/prefix-bad-first" bash "$INST_BAD" --no-run 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ]; then ok "首次自检失败退出码非 0"; else bad "首次自检失败退出码非 0"; fi
+assert_contains "首次自检失败报告撤销" "$OUT" "已撤销 current 与命令链接"
+if [ ! -e "$TMP/prefix-bad-first/lib/vpsdazi/current" ] && [ ! -L "$TMP/prefix-bad-first/lib/vpsdazi/current" ]; then
+  ok "首次自检失败无 current 残留"
+else
+  bad "首次自检失败无 current 残留"
+fi
+if [ ! -e "$TMP/prefix-bad-first/bin/vpsdazi" ] && [ ! -L "$TMP/prefix-bad-first/bin/vpsdazi" ]; then
+  ok "首次自检失败无命令链接残留"
+else
+  bad "首次自检失败无命令链接残留"
+fi
+
+# ---------- 状态格式协调：不兼容拒绝切换不丢，兼容原样保留 ----------
+STATE_TMP="$TMP/state-fmt"
+mkdir -p "$STATE_TMP"
+printf 'version=99\nstarted_at=2026-01-01T00:00:00Z\nmode=new\nstep.1.state=success_verified\n' > "$STATE_TMP/oneclick-progress.txt"
+cp "$STATE_TMP/oneclick-progress.txt" "$TMP/progress-before.txt"
+CUR_BEFORE=$(readlink "$PREFIX/lib/vpsdazi/current")
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC_UP" VPSDAZI_STATE_DIR="$STATE_TMP" \
+  VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --no-run 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ]; then ok "未来状态格式拒绝切换"; else bad "未来状态格式拒绝切换"; fi
+assert_contains "未来状态格式说明不兼容" "$OUT" "状态格式不兼容"
+assert_eq "未来状态格式 current 不变" "$CUR_BEFORE" "$(readlink "$PREFIX/lib/vpsdazi/current")"
+if cmp -s "$TMP/progress-before.txt" "$STATE_TMP/oneclick-progress.txt"; then
+  ok "未来状态格式进度文件原样保留不丢"
+else
+  bad "未来状态格式进度文件原样保留不丢"
+fi
+# 回滚同样受状态格式协调约束（上一版本登记支持到 v2，v99 拒绝）
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_STATE_DIR="$STATE_TMP" \
+  VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --rollback 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ]; then ok "未来状态格式回滚拒绝"; else bad "未来状态格式回滚拒绝"; fi
+assert_eq "未来状态格式回滚拒绝 current 不变" "$CUR_BEFORE" "$(readlink "$PREFIX/lib/vpsdazi/current")"
+# v2 兼容：切换成功且进度原样保留，切换前快照留存
+printf 'version=2\nstarted_at=2026-01-01T00:00:00Z\nmode=new\nsnapshot=none\nbiz_listeners=unknown\nbiz_services=\nstep.1.state=success_verified\n' > "$STATE_TMP/oneclick-progress.txt"
+cp "$STATE_TMP/oneclick-progress.txt" "$TMP/progress-v2.txt"
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC_UP" VPSDAZI_STATE_DIR="$STATE_TMP" \
+  VPSDAZI_INSTALL_PREFIX="$PREFIX" bash "$INST_UP" --no-run 2>&1)
+RC=$?
+assert_eq "v2 状态格式切换成功" "0" "$RC"
+if cmp -s "$TMP/progress-v2.txt" "$STATE_TMP/oneclick-progress.txt"; then
+  ok "v2 进度切换后原样保留"
+else
+  bad "v2 进度切换后原样保留"
+fi
+SNAP=$(find "$PREFIX/lib/vpsdazi/state-snapshots" -name oneclick-progress.txt -print 2>/dev/null | head -n 1)
+if [ -n "$SNAP" ] && cmp -s "$SNAP" "$TMP/progress-v2.txt"; then
+  ok "切换前状态快照留存且内容一致"
+else
+  bad "切换前状态快照留存且内容一致"
+fi
+assert_file_contains "版本登记状态格式支持" \
+  "$PREFIX/lib/vpsdazi/manifests/1.0.1.state-format" "state_format_max=2"
+
 # 没有 previous 时回滚报错
-OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_INSTALL_PREFIX="$TMP/prefix-empty" bash "$INST_UP" --rollback 2>&1)
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$TMP/prefix-empty" bash "$INST_UP" --rollback 2>&1)
 RC=$?
 if [ "$RC" -ne 0 ]; then
   ok "无 previous 时回滚报错"
@@ -414,6 +532,7 @@ RC=$?
 assert_eq "--help 退出码 0" "0" "$RC"
 assert_contains "--help 说明 --local" "$OUT" "--local"
 assert_contains "--help 说明 --no-run" "$OUT" "--no-run"
+assert_contains "--help 说明 --rollback" "$OUT" "--rollback"
 
 
 # 安装锁并发：持锁时第二安装器应被拒（flock 全程）

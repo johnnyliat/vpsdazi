@@ -603,6 +603,10 @@ vpscmd_fw_ufw_status() {
     return 0
   fi
   ui_section "UFW 防火墙状态"
+  if declare -F tool_term_explain_once >/dev/null 2>&1; then
+    tool_term_explain_once ufw || true
+    tool_term_explain_once security-group || true
+  fi
   ufw status verbose 2>/dev/null || ui_notice "无法获取 UFW 状态（命令失败），不要当成防火墙已关闭或已开启。"
 }
 
@@ -1407,6 +1411,7 @@ vpscmd_sys_memory() {
 
 vpscmd_sys_swap() {
   ui_section "Swap 使用情况"
+  if declare -F tool_term_explain_once >/dev/null 2>&1; then tool_term_explain_once swap || true; fi
   local f
   f=$(vpscmd_sys_path /proc/swaps)
   if [ -f "$f" ]; then
@@ -2182,6 +2187,35 @@ vpscmd_log_oom() {
 }
 
 # ---------- 07 SSH、安全与时间 ----------
+# Fail2ban 白名单展示：以实际生效值为准。运行中读
+# fail2ban-client get sshd ignoreip（它逐行/空格列出地址），
+# 没运行读搭子 jail 配置的 ignoreip 行并标明是配置值。
+# 解析逐个提取 IP/CIDR 再用空格拼接，绝不把两项粘成
+# 「127.0.0.1/8::1」这种不存在的地址（源文本粘连也能拆开）。
+vpscmd_f2b_ignoreip_parse() { # stdin -> 空格分隔白名单，无则空
+  grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?|::1(/[0-9]{1,3})?|[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){2,7}(/[0-9]{1,3})?' \
+    | awk '!seen[$0]++' | paste -sd' ' -
+}
+vpscmd_f2b_whitelist_display() {
+  local _ig="" _jail
+  if vpscmd_have fail2ban-client; then
+    _ig=$(fail2ban-client get sshd ignoreip 2>/dev/null | grep -v '^The jail' | vpscmd_f2b_ignoreip_parse)
+  fi
+  if [ -n "$_ig" ]; then
+    echo "Fail2ban 白名单（实际生效，不会被封）：$_ig"
+    return 0
+  fi
+  _jail=$(vpscmd_sys_path /etc/fail2ban/jail.d/vpsdazi-sshd.local)
+  if [ -f "$_jail" ]; then
+    _ig=$(sed -n 's/^[[:space:]]*ignoreip[[:space:]]*=[[:space:]]*//p' "$_jail" | head -n1 | vpscmd_f2b_ignoreip_parse)
+    if [ -n "$_ig" ]; then
+      echo "Fail2ban 白名单（配置值，服务未运行不算生效）：$_ig"
+      return 0
+    fi
+  fi
+  echo "Fail2ban 白名单：无法确认（没读到实际生效值，也没有搭子 jail 配置）。"
+}
+
 vpscmd_ssh_status() {
   ui_section "SSH 服务状态"
   if ! vpscmd_systemd_ok; then
@@ -2200,6 +2234,19 @@ vpscmd_ssh_status() {
   fi
   vpscmd_ssh_evidence
   vpscmd_ssh_port_display
+  if declare -F detect_ssh_effective >/dev/null 2>&1; then
+    detect_ssh_effective >/dev/null 2>&1 || true
+    case "${D_SSH_EFF_PASSWORD_LOGIN:-unknown}" in
+      yes) echo "密码登录（最终生效，以 sshd -T 为准）：已开" ;;
+      no) echo "密码登录（最终生效，以 sshd -T 为准）：已关" ;;
+      *) echo "密码登录（最终生效）：无法确认（sshd -T 读不到，或 Match 块按连接改了认证项）" ;;
+    esac
+    if [ "${D_SSH_EFF_SOCKET:-unknown}" = "yes" ]; then
+      echo "SSH 由 socket 激活：监听端口以 socket 的 Listen 为准，sshd 配置里的 Port 不作数。"
+    fi
+  fi
+  if declare -F tool_term_explain_once >/dev/null 2>&1; then tool_term_explain_once fail2ban || true; fi
+  vpscmd_f2b_whitelist_display
 }
 
 vpscmd_ssh_ports() {

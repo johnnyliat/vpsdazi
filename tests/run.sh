@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # vpsdazi 测试总入口：可重复运行。
 # 覆盖语法、目录、CLI、场景、菜单、搜索、只读保证、README 一致性，
-# 并串联检测/执行/安装器/工具箱四个子测试。全部在临时目录和假命令下跑，
-# 不改真实系统、不联网下载第三方脚本。
+# 并串联检测/执行/安装器/工具箱/命令/黄金屏/故障注入/兼容矩阵子测试。
+# 全部在临时目录和假命令下跑，不改真实系统、不联网下载第三方脚本。
+#
+# 测试统计口径（避免数字混淆，汇报时按此引用）：
+# - 「总入口通过 N」只数本文件自己的断言，子测试整体各计 1 项
+#   （子测试全过记 1 通过、任一失败记 1 失败）；
+# - 每个子测试另有自己的「通过 M」内部计数，只在该子测试段内有效；
+# - 两者不能相加冒充总断言数，也不能只报总入口数掩盖子测试内部失败：
+#   汇报须同时给总入口数与失败子测试的内部数（如总入口 549/7 时
+#   须说明 7 里含哪几个子测试整体失败、其内部各失败几项）。
 set -u
 # BASH_ENV/ENV 会被每个子 bash 启动时自动 source，污染被测程序与
 # 子测试的环境（甚至改函数/变量）；入口先清掉，不向子进程传播。
@@ -27,7 +35,7 @@ assert_exit() { # name expected actual
 }
 
 # 1 语法与静态检查全部脚本
-SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh)
+SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh scripts/check-upstreams.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh tests/test-golden.sh tests/test-fault.sh tests/test-compat.sh)
 for f in "${SCRIPTS[@]}"; do
   if bash -n "$f" 2>/dev/null; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
@@ -114,7 +122,7 @@ assert_contains "check --plan 建议时区" "$out" "Asia/Shanghai"
 assert_contains "check --plan 只读预览" "$out" "只读预览，未执行系统修改"
 assert_contains "check --plan 防火墙新机默认" "$out" "新机默认"
 assert_contains "check --plan 防火墙默认SSH+80/443" "$out" "SSH+80/443"
-assert_contains "check --plan 防火墙有业务默认保留全部" "$out" "有业务默认保留全部已开端口"
+assert_contains "check --plan 防火墙有业务默认保留全部" "$out" "已有业务默认保留现有全部端口"
 assert_not_contains "check --plan 无只放行SSH旧口径" "$out" "只放行 SSH 实际端口"
 assert_contains "check --plan 极简基础包" "$out" "极简基础包缺：curl wget ufw"
 out=$(printf '' | "${BIN[@]}" check); assert_contains "check 管道只给方案不执行" "$out" "没有交互终端"
@@ -134,7 +142,8 @@ out=$("${BIN[@]}" diagnose oom); assert_contains "排查OOM" "$out" "OOM"
 # 6 场景：未知业务保护模式
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/unknown-business"
 out=$("${BIN[@]}" check --plan)
-assert_contains "已有业务谨慎修改" "$out" "谨慎修改"
+assert_contains "已有业务判定依据与模式" "$out" "当前推荐模式：已有业务"
+assert_contains "已有业务判定依据列明" "$out" "判定依据：检测到已有业务迹象"
 assert_contains "SSH端口不猜" "$out" "猜"
 assert_contains "已有Swap保留" "$out" "2048"
 
@@ -332,7 +341,7 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（5.1.0：官方最新版原生运行、菜单去重、s-ui、四选一、日志可清理）
+# 13 README 正式版一致（5.2.0：默认最佳调优推荐[1]跳过最后、模式判定切换、交接单/续跑/恢复、两层防火墙、自更新提示）
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi commands" "vpsdazi run" "vpsdazi wizard" "vpsdazi diagnose" "vpsdazi history" "vpsdazi doctor" "vpsdazi uninstall" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
@@ -345,7 +354,10 @@ done
 for name in "让新手像有个老手在旁边一样" "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "**1/9**" "**8/9**" "**9/9**" "01 服务管理" "07 SSH、安全与时间" "必须 root" "3x-ui" "Speedtest CLI" "acme.sh" "常用精选里的工具只在常用精选出现，分类页不再重复列" "官方最新版原生运行" "不锁版本、不额外加参数" "[输入 y 才执行，回车=取消]" "放行四选一" "可选清理到上限内" "s-ui" "不另存输出日志" "危险操作" "单独确认" "Fork"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
-for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明" "在分类里也会重复出现" "锁定审核版本" "隐私模式不生成" "只放行 SSH 实际端口"; do
+for name in "当前版本 \`5.2.0\`" "默认最佳调优，跳过在最后" "跳过这步，不设置" "按 \`s\` 切换推荐模式" "证据不完整时默认按已有业务保守推荐" "交接单" "恢复本次优化配置" "续跑" "先讲清两层" "默认设置密钥登录并关闭密码" "不直接关密码" "默认改到随机高位端口" "只问一次" "每天最多联网查一次" "不会自动更新" "首次打开" "只补极简包缺失" "保留现有全部端口"; do
+  if grep -qF "$name" README.md; then ok "README 5.2.0含 $name"; else bad "README 5.2.0含 $name"; fi
+done
+for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明" "在分类里也会重复出现" "锁定审核版本" "隐私模式不生成" "只放行 SSH 实际端口" "默认暂不设置" "SSH 端口**默认不改**" "先讲清三层" "已有业务默认保持" "暂不启用"; do
   if grep -qF "$absent" README.md; then bad "README无旧入口 $absent"; else ok "README无旧入口 $absent"; fi
 done
 # README 结构：一键运行在怎么用之前，常用命令在说明之前
@@ -376,7 +388,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "5.1.1" ]; then ok "正式版版本 5.1.1"; else bad "正式版版本 5.1.1（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "5.2.0" ]; then ok "正式版版本 5.2.0"; else bad "正式版版本 5.2.0（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 
@@ -402,6 +414,61 @@ case "$out" in *"用得更省心  ·  v$bin_ver"$'\n  ─'*) ok "副标题紧跟
 case "$out" in *$'\n\n  ─'*) bad "副标题与分隔线间无旧空行" ;; *) ok "副标题与分隔线间无旧空行" ;; esac
 if grep -q '48;2;0;70;45' core/ui.sh bin/vpsdazi; then bad "菜单编号无方框背景"; else ok "菜单编号无方框背景"; fi
 if grep -q '1;38;2;255;210;40' core/ui.sh; then ok "菜单编号黄色无背景"; else bad "菜单编号黄色无背景"; fi
+# 5.2.0 选项模型统一（黄金屏基准的选项段，协调人可按此结构扩屏）：
+# 用例维度 = 宽度(80/40) × 类型(recommended/普通/danger) ×
+# 格式([编号]/plain) × 颜色(truecolor/16色/NO_COLOR)；每例只断言
+# 纯文本、续行缩进、颜色码与不溢出，整屏 diff 在此段后另加。
+# 渲染唯一实现是 ui.sh 的 ui_option：commands 经 ui_menu_item、
+# toolbox 经 _tool_option、exec 经 _exec_print_option 委托到它。
+_opt_long='全能包 + 整体升级（多装 nano/vim/git/htop/tmux/screen/unzip/tar/lsof/jq/python3/mtr-tiny/gnupg 等常用工具，占盘更多）'
+for w in 80 40; do
+  out=$(COLUMNS=$w NO_COLOR=1 bash -c 'source core/ui.sh; ui_option 2 "$1"' _ "$_opt_long")
+  case "$out" in *$'\033'*) bad "ui_option NO_COLOR ${w}列无转义" ;; *) ok "ui_option NO_COLOR ${w}列无转义" ;; esac
+  # 续行对齐文本起始列（6 空格），不再顶格续排包名
+  if printf '%s\n' "$out" | sed -n '2p' | grep -q '^      [^ ]'; then ok "ui_option ${w}列续行悬挂缩进"; else bad "ui_option ${w}列续行悬挂缩进"; fi
+  over=$(printf '%s\n' "$out" | perl -CS -e '$w=$ARGV[0]; $n=0; while(<STDIN>){chomp; $d=0; for $c (split //){ $d += ($c =~ /[\x{1100}-\x{115F}\x{2E80}-\x{A4CF}\x{AC00}-\x{D7A3}\x{F900}-\x{FAFF}\x{FE30}-\x{FE6F}\x{FF00}-\x{FF60}\x{20000}-\x{3FFFD}]/) ? 2 : 1 } $n++ if $d>$w } print $n' "$w")
+  if [ "$over" = "0" ]; then ok "ui_option ${w}列不溢出"; else bad "ui_option ${w}列不溢出（$over 行）"; fi
+done
+out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_option 1 "安装" "" plain; ui_menu_item 11 "分类标题" "分类说明"')
+assert_contains "ui_option plain 格式文本不变" "$out" "  1 安装"
+assert_contains "ui_menu_item 两位编号说明对齐" "$out" "$(printf '\n       分类说明')"
+# 上色路径：强制 ui_color_ok 只验渲染码（TTY/NO_COLOR 门禁另测）
+out=$(COLUMNS=80 COLORTERM=truecolor bash -c '
+  source core/ui.sh; ui_color_ok() { return 0; }
+  ui_option 1 "推荐项（推荐，回车选它）" recommended
+  ui_option 2 "$1"
+  ui_option 3 "停止服务（站点会打不开）" danger' _ "$_opt_long")
+assert_contains "ui_option 编号黄色" "$out" "$(printf '\033[1;38;2;255;210;40m[1]\033[0m')"
+assert_contains "ui_option 推荐白色加粗" "$out" "$(printf '\033[1;38;2;240;248;255m推荐项')"
+assert_contains "ui_option 普通绿色" "$out" "$(printf '\033[38;2;84;212;148m全能包')"
+assert_contains "ui_option 危险红色" "$out" "$(printf '\033[38;2;238;99;108m停止服务')"
+# 续行颜色延续：普通项续行以绿色码开头且带悬挂缩进
+if printf '%s\n' "$out" | sed -n '3p' | grep -q "$(printf '^\033\\[38;2;84;212;148m      ')"; then ok "ui_option 续行同色悬挂"; else bad "ui_option 续行同色悬挂"; fi
+out=$(COLUMNS=80 COLORTERM= TERM=xterm bash -c '
+  source core/ui.sh; ui_color_ok() { return 0; }
+  ui_option 1 "推荐项" recommended; ui_option 2 "普通项"; ui_option 3 "危险项" danger')
+assert_contains "ui_option 16色编号黄" "$out" "$(printf '\033[1;33m[1]\033[0m')"
+assert_contains "ui_option 16色推荐白粗" "$out" "$(printf '\033[1;37m推荐项')"
+assert_contains "ui_option 16色普通绿" "$out" "$(printf '\033[32m普通项')"
+assert_contains "ui_option 16色危险红" "$out" "$(printf '\033[31m危险项')"
+# NO_COLOR 在真 TTY 下也无转义、文本不变（script 提供 pty）
+if command -v script >/dev/null 2>&1; then
+  out=$(NO_COLOR=1 COLUMNS=80 script -qec "bash -c 'source core/ui.sh; ui_option 1 \"推荐项\" recommended'" /dev/null 2>&1 | tr -d '\r')
+  case "$out" in *$'\033'*) bad "ui_option NO_COLOR TTY 无转义" ;; *) ok "ui_option NO_COLOR TTY 无转义" ;; esac
+  assert_contains "ui_option NO_COLOR TTY 文本不变" "$out" "  [1] 推荐项"
+fi
+# 委托守卫：commands/toolbox 不再自绘编号选项，exec 选项入口走 ui_option
+if grep -Eq '(echo|printf) +"  (\[[0-9A-Za-z]+\]|[0-9]+ )' core/commands.sh core/toolbox.sh; then
+  bad "commands/toolbox 无自绘编号选项"
+else
+  ok "commands/toolbox 无自绘编号选项"
+fi
+if grep -q 'ui_option "\$1" "\$2"' core/exec.sh && grep -q 'ui_option "\$@"' core/toolbox.sh \
+   && grep -q 'ui_option "\$n" "\$label"' core/ui.sh; then
+  ok "exec/toolbox/commands 选项委托 ui_option"
+else
+  bad "exec/toolbox/commands 选项委托 ui_option"
+fi
 
 rm -rf "$TMP"
 unset VPSDAZI_STATE_DIR
@@ -490,9 +557,9 @@ if grep -q 'Fail2ban jail 端口已同步' core/exec.sh; then ok "改端口同�
 if grep -q 'gai.conf' core/diagnostics.sh && grep -q 'D_GAI_IPV4_PREF' core/detect.sh; then ok "双栈IPv6线索"; else bad "gai线索"; fi
 if grep -q '选编号直接运行' core/ui.sh; then ok "首页工具箱直达文案"; else bad "场景直达"; fi
 if grep -q 'tool_interpret' core/toolbox.sh; then ok "工具判读模板"; else bad "判读模板"; fi
-if grep -q 'curl -fsI' .github/workflows/upstream-check.yml; then ok "upstream官方入口URL可达"; else bad "upstream URL"; fi
+if grep -q 'scripts/check-upstreams.sh' .github/workflows/upstream-check.yml && grep -q 'schedule:' .github/workflows/upstream-check.yml; then ok "upstream定期巡检走check-upstreams脚本"; else bad "upstream URL"; fi
 if grep -q 'ssh-keygen -t ed25519' core/exec.sh; then ok "公钥电脑端命令"; else bad "公钥命令"; fi
-if grep -q '暂不启用，保持现状' core/exec.sh && grep -q '新机推荐，回车选它' core/exec.sh && grep -q '已有业务推荐，回车选它' core/exec.sh && grep -q '_exec_ufw_layers_text' core/exec.sh && grep -q '_exec_ufw_prompt_choice' core/exec.sh; then ok "UFW三层+四选一（新机/有业务默认）"; else bad "UFW三层四选一"; fi
+if grep -q '防火墙分两层，先分清再选' core/exec.sh && grep -q '开启防火墙，放行 SSH + 80/443' core/exec.sh && grep -q '开启防火墙，保留现有全部端口' core/exec.sh && grep -q '_exec_ufw_layers_text' core/exec.sh && grep -q '跳过这步，不设置' core/exec.sh; then ok "UFW两层+四选一（推荐[1]、跳过最后）"; else bad "UFW两层四选一"; fi
 # swap 在 apt-upgrade 前（plan_actions 顺序）
 swap_line=$(grep -n '内存兜底' core/rules.sh | tail -1 | cut -d: -f1)
 apt_line=$(grep -n 'apt-upgrade|' core/rules.sh | head -1 | cut -d: -f1)
@@ -524,7 +591,7 @@ if bash -c '. core/toolbox.sh; tool_dep_spec netquality' | grep -q flock; then b
 if grep -q '泛域名只能用 Cloudflare DNS' core/toolbox.sh && grep -q '不会默认独立模式' core/toolbox.sh; then ok "acme泛域名/无效重问"; else bad "acme泛域名"; fi
 if grep -q '覆盖替换吗？回车=不覆盖' core/toolbox.sh; then ok "archive默认不覆盖"; else bad "archive覆盖"; fi
 # shellcheck disable=SC2016 # 字面匹配脚本源码
-if grep -q 'raw.githubusercontent.com/$repo/$version/$path_or_url' scripts/check-upstreams.sh && ! grep -q 'echo 000)' scripts/check-upstreams.sh; then ok "check-upstreams脚本记录+000"; else bad "check-upstreams"; fi
+if grep -q 'catalog/locks.tsv' scripts/check-upstreams.sh && grep -q 'catalog/tools.tsv' scripts/check-upstreams.sh && grep -q '{tag}' scripts/check-upstreams.sh; then ok "check-upstreams覆盖locks+tools全目录"; else bad "check-upstreams"; fi
 # shellcheck disable=SC2016 # 字面匹配源码
 if grep -q 'case "$key" in ssh-key-optional|ufw|ssh-port|fail2ban) ;; \*) return 0 ;; esac' core/exec.sh; then ok "tcpfit不触发danger_stop"; else bad "danger_stop"; fi
 if grep -q 'sshd-session' core/detect.sh; then ok "sshd-session进程匹配"; else bad "sshd-session"; fi
@@ -566,8 +633,37 @@ if grep -q 'cmd_uninstall()' bin/vpsdazi && awk '/^cmd_uninstall\(\)/,/^}/' bin/
 if grep -qF 'git show "$pin:$path"' scripts/check-release.sh && grep -q 'sha256sum' scripts/check-release.sh; then ok "check-release比MANIFEST哈希与PIN树"; else bad "check-release哈希比对"; fi
 if grep -q '普通用户装到' core/ui.sh; then bad "ui_home_detail无过时普通用户PATH文案"; else ok "ui_home_detail无过时普通用户PATH文案"; fi
 
-# 14 子测试串联：检测 / 执行 / 安装器 / 工具箱
-for sub in test-detect test-exec test-install test-toolbox test-commands; do
+# 13d 上游巡检脚本：--list 覆盖 catalog 全部官方链接（不联网），
+# 假 curl 验证模板解析/失效报告/退出码，只查不改 catalog。
+_up_list=$(bash scripts/check-upstreams.sh . --list 2>&1)
+for _id in xui sui ipquality tcpquality nodequality tcpfit warp unlock-media acme yabs ecs caddy nezha ddns restic rclone docker nexttrace speedtest netquality hardwarequality; do
+  assert_contains "巡检清单含 $_id" "$_up_list" "$_id("
+done
+assert_contains "巡检清单含模板资产" "$_up_list" "{tag}"
+_up_tmp=$(mktemp -d)
+mkdir -p "$_up_tmp/repo/catalog" "$_up_tmp/bin"
+printf 'good\tscript\towner/good\tlatest\thttps://example.com/good.sh\t\t\t\timpact\tany\nbad\tscript\towner/bad\tlatest\thttps://bad.example.com/bad.sh\t\t\t\timpact\tany\ntempl\tbinary\towner/templ\tlatest\thttps://example.com/releases/download/{tag}/templ_{version}_linux_amd64.tar.gz\t\t\t\timpact\tx86_64\ndocker\tscript\tdocker\tlatest\tinstall.sh\t\t\t\timpact\tany\n' > "$_up_tmp/repo/catalog/locks.tsv"
+printf 'good\t01\tGood\thttps://github.com/owner/good\tA\tx\td\tc\tk\tb\td\ts\tn\te\texternal\treviewed\t低\t2026-01-01\t10\tbasis\tx\tx\ninner\t01\tInner\t内置\tA\tx\td\tc\tk\tb\td\ts\tn\te\tinternal\tenabled\t低\t2026-01-01\t10\tbasis\tx\tx\n' > "$_up_tmp/repo/catalog/tools.tsv"
+cat > "$_up_tmp/bin/curl" <<'CURL_EOF'
+#!/bin/sh
+for a in "$@"; do last="$a"; done
+case "$last" in
+  *releases/latest) printf 'HTTP/2 302\r\nlocation: https://github.com/owner/templ/releases/tag/v1.2.3\r\n\r\n' ;;
+  *bad.example.com*) printf '404' ;;
+  *) printf '200' ;;
+esac
+CURL_EOF
+chmod +x "$_up_tmp/bin/curl"
+_up_out=$(PATH="$_up_tmp/bin:$PATH" bash scripts/check-upstreams.sh "$_up_tmp/repo" 2>&1); _up_rc=$?
+assert_exit "巡检有失效链接退出码1" 1 "$_up_rc"
+assert_contains "巡检报告失效链接" "$_up_out" "FAIL bad(locks) HTTP 404"
+assert_contains "巡检模板解析最新版" "$_up_out" "templ_1.2.3_linux_amd64.tar.gz"
+assert_contains "巡检跳过docker apt源并说明" "$_up_out" "跳过 docker"
+assert_contains "巡检只报告不自动改" "$_up_out" "只报告不自动改"
+rm -rf "$_up_tmp"
+
+# 14 子测试串联：检测 / 执行 / 安装器 / 工具箱 / 黄金屏 / 故障注入 / 兼容矩阵
+for sub in test-detect test-exec test-install test-toolbox test-commands test-golden test-fault test-compat; do
   echo ""
   echo "== 子测试 $sub =="
   if bash "tests/$sub.sh"; then ok "子测试 $sub"; else bad "子测试 $sub"; fi
@@ -582,5 +678,5 @@ else
 fi
 
 echo ""
-echo "总入口通过 $PASS，失败 $FAIL（子测试数字见上方各段）"
+echo "总入口通过 $PASS，失败 $FAIL（口径：只数本文件断言，子测试整体各计 1 项；子测试内部通过/失败数见上方各段，两者不相加）"
 [ "$FAIL" -eq 0 ]

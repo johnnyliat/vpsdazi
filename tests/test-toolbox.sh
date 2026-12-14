@@ -1086,11 +1086,268 @@ out=$(
 case "$out" in *"confirmed=yes"*"after="*) ok "C6 工具箱Fail2ban显式复核传confirmed且用后清" ;; *) bad "C6 工具箱Fail2ban显式复核传confirmed且用后清（$out）" ;; esac
 
 # C7 xui 备份缺 sqlite3 自动补装（不挡用户）
-if sed -n '/^tool_xui_backup_internal()/,/^tool_xui_backup()/p' "$ROOT/core/toolbox.sh" | grep -q 'tool_apt_install_silent sqlite3'; then ok "C7 xui备份缺sqlite3自动补装"; else bad "C7 xui备份缺sqlite3自动补装"; fi
+if sed -n '/^tool_xui_backup_internal()/,/^tool_xui_backup()/p' "$ROOT/core/toolbox.sh" | grep -q 'tool_xui_ensure_sqlite3' \
+   && sed -n '/^tool_xui_ensure_sqlite3()/,/^}/p' "$ROOT/core/toolbox.sh" | grep -q 'tool_apt_install_silent sqlite3'; then ok "C7 xui备份缺sqlite3自动补装"; else bad "C7 xui备份缺sqlite3自动补装"; fi
 
 # C8 restic/rclone 已装不重复下载；restic 版本参数为 version 子命令
 if sed -n '/^tool_run_archive()/,/^# apt 模拟安装/p' "$ROOT/core/toolbox.sh" | grep -q 'skip_dl=1'; then ok "C8 restic/rclone已装跳过重复下载"; else bad "C8 restic/rclone已装跳过重复下载"; fi
 out=$(tool_archive_ver_arg restic); [ "$out" = "version" ] && ok "C8 restic版本参数version" || bad "C8 restic版本参数version（$out）"
+
+
+# ---------- 5.2.0 首次三句话 / 术语一次 / 自更新 / 日志封顶 ----------
+# state.sh 未 source 时 toolbox 按同一约定推导状态目录（测试目录）
+. "$ROOT/core/detect.sh"
+B_TMP=$(mktemp -d)
+export VPSDAZI_TEST_MODE=1 VPSDAZI_STATE_DIR="$B_TMP/state" VPSDAZI_VERSION="5.1.1"
+unset VPSDAZI_NO_UPDATE_CHECK VPSDAZI_UPDATE_FIXTURE_FILE VPSDAZI_UPDATE_FIXTURE_FAIL VPSDAZI_TEST_TODAY
+out=$(tool_first_use_intro)
+case "$out" in *"回车等于选推荐项"*"跳过这步，不设置"*) ok "首次三句话内容齐" ;; *) bad "首次三句话内容齐（$out）" ;; esac
+out=$(tool_first_use_intro)
+[ -z "$out" ] && ok "首次三句话只显示一次" || bad "首次三句话只显示一次（$out）"
+# 老用户：已有 history 记录、没有标记，升级后不重复显示
+rm -rf "$B_TMP/state"; mkdir -p "$B_TMP/state"
+printf '2026-12-01|exec|step|done\n' > "$B_TMP/state/history.log"
+out=$(tool_first_use_intro)
+[ -z "$out" ] && ok "老用户不重复首次三句话" || bad "老用户不重复首次三句话（$out）"
+# 术语每词只解释一次
+out=$(tool_term_explain_once ufw)
+case "$out" in *防火墙*) ok "术语首次解释" ;; *) bad "术语首次解释（$out）" ;; esac
+out=$(tool_term_explain_once ufw || true)
+[ -z "$out" ] && ok "术语不重复刷屏" || bad "术语不重复刷屏（$out）"
+out=$(tool_term_explain_once swap)
+case "$out" in *应急内存*) ok "术语不同词各解释一次" ;; *) bad "术语不同词各解释一次（$out）" ;; esac
+# 自更新：fixture 假 install.sh，不真联网；有新版一行提示含联网说明
+printf 'VPSDAZI_RELEASE_VERSION="5.2.0"\n' > "$B_TMP/install-new.sh"
+printf 'VPSDAZI_RELEASE_VERSION="5.1.1"\n' > "$B_TMP/install-same.sh"
+rm -rf "$B_TMP/state"
+out=$(VPSDAZI_TEST_TODAY=2026-12-15 VPSDAZI_UPDATE_FIXTURE_FILE="$B_TMP/install-new.sh" tool_self_update_notice)
+case "$out" in *"联网查版本发现新版 v5.2.0"*"不会自动更新"*) ok "自更新有新版一行提示" ;; *) bad "自更新有新版一行提示（$out）" ;; esac
+# 同一天不重复请求：fixture 换成同版本，仍读缓存提示新版
+out=$(VPSDAZI_TEST_TODAY=2026-12-15 VPSDAZI_UPDATE_FIXTURE_FILE="$B_TMP/install-same.sh" tool_self_update_notice)
+case "$out" in *"新版 v5.2.0"*) ok "自更新当天不重复请求读缓存" ;; *) bad "自更新当天不重复请求读缓存（$out）" ;; esac
+# 第二天重新查：同版本静默
+out=$(VPSDAZI_TEST_TODAY=2026-12-16 VPSDAZI_UPDATE_FIXTURE_FILE="$B_TMP/install-same.sh" tool_self_update_notice)
+[ -z "$out" ] && ok "自更新无新版静默" || bad "自更新无新版静默（$out）"
+# 失败静默且当天不重试
+out=$(VPSDAZI_TEST_TODAY=2026-12-17 VPSDAZI_UPDATE_FIXTURE_FAIL=1 tool_self_update_notice)
+[ -z "$out" ] && ok "自更新失败静默" || bad "自更新失败静默（$out）"
+out=$(VPSDAZI_TEST_TODAY=2026-12-17 VPSDAZI_UPDATE_FIXTURE_FILE="$B_TMP/install-new.sh" tool_self_update_notice)
+[ -z "$out" ] && ok "自更新失败当天不重试" || bad "自更新失败当天不重试（$out）"
+# 关掉开关不查
+rm -rf "$B_TMP/state"
+out=$(VPSDAZI_NO_UPDATE_CHECK=1 VPSDAZI_TEST_TODAY=2026-12-18 VPSDAZI_UPDATE_FIXTURE_FILE="$B_TMP/install-new.sh" tool_self_update_notice)
+[ -z "$out" ] && [ ! -e "$B_TMP/state/update-check.txt" ] && ok "自更新可关且不写缓存" || bad "自更新可关且不写缓存（$out）"
+# 版本比较
+if tool_version_newer 5.2.0 5.1.1 && ! tool_version_newer 5.1.1 5.1.1 && ! tool_version_newer 5.1.0 5.1.1; then ok "版本比较"; else bad "版本比较"; fi
+# 日志封顶：history/apt 日志超限保留最近一段，备份不碰，软链接不碰
+rm -rf "$B_TMP/state"; mkdir -p "$B_TMP/state/logs" "$B_TMP/state/backups/keep"
+awk 'BEGIN{for(i=1;i<=200;i++) printf "line-%04d-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", i}' > "$B_TMP/state/history.log"
+cp "$B_TMP/state/history.log" "$B_TMP/state/logs/apt-test.log"
+printf 'backup-data\n' > "$B_TMP/state/backups/keep/manifest.tsv"
+printf 'outside\n' > "$B_TMP/outside.log"
+ln -s "$B_TMP/outside.log" "$B_TMP/state/logs/link.log"
+VPSDAZI_TEST_LOG_CAP_BYTES=2048 tool_state_logs_trim
+_hsize=$(stat -c %s "$B_TMP/state/history.log")
+[ "$_hsize" -le 2048 ] && ok "history 超限封顶（$_hsize）" || bad "history 超限封顶（$_hsize）"
+case "$(tail -n1 "$B_TMP/state/history.log")" in *line-0200*) ok "history 保留最近记录" ;; *) bad "history 保留最近记录" ;; esac
+case "$(head -n1 "$B_TMP/state/history.log")" in line-*) ok "history 截断按行对齐" ;; *) bad "history 截断按行对齐" ;; esac
+_lsize=$(stat -c %s "$B_TMP/state/logs/apt-test.log")
+[ "$_lsize" -le 2048 ] && ok "apt 日志超限封顶（$_lsize）" || bad "apt 日志超限封顶（$_lsize）"
+[ "$(cat "$B_TMP/state/backups/keep/manifest.tsv")" = "backup-data" ] && ok "日志封顶不碰配置备份" || bad "日志封顶不碰配置备份"
+[ "$(cat "$B_TMP/outside.log")" = "outside" ] && [ -L "$B_TMP/state/logs/link.log" ] && ok "日志封顶不碰软链接" || bad "日志封顶不碰软链接"
+# logs 文件数封顶：25 个留最新 20 个
+for i in $(seq 1 25); do printf 'x\n' > "$B_TMP/state/logs/f$i.log"; touch -d "@$((1700000000 + i))" "$B_TMP/state/logs/f$i.log"; done
+tool_state_logs_trim
+_n=$(ls "$B_TMP/state/logs"/f*.log 2>/dev/null | wc -l)
+[ "$_n" -le 20 ] && ok "logs 文件数封顶 20（实际 $_n）" || bad "logs 文件数封顶 20（实际 $_n）"
+[ -f "$B_TMP/state/logs/f25.log" ] && ok "logs 保留最新文件" || bad "logs 保留最新文件"
+rm -rf "$B_TMP"
+unset VPSDAZI_STATE_DIR
+
+# ---------- 5.2.0 C2 外部审计回归（P1-03/04/06/08、分类双列配色） ----------
+C2_TMP=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-c2-test.XXXXXX")
+if command -v sqlite3 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then
+  # P1-04：带 WAL 的备份验证后原文件逐字节不变（验证走临时副本）
+  mkdir -p "$C2_TMP/wal-src" "$C2_TMP/backup/etc-x-ui"
+  mkfifo "$C2_TMP/wal.fifo"
+  sqlite3 "$C2_TMP/wal-src/x-ui.db" < "$C2_TMP/wal.fifo" &
+  _wal_pid=$!
+  exec 3>"$C2_TMP/wal.fifo"
+  printf 'PRAGMA journal_mode=WAL;\nCREATE TABLE t(x);\nINSERT INTO t VALUES(1);\n' >&3
+  for _i in $(seq 1 50); do [ -s "$C2_TMP/wal-src/x-ui.db-wal" ] && break; sleep 0.1; done
+  cp "$C2_TMP/wal-src/x-ui.db" "$C2_TMP/backup/etc-x-ui/x-ui.db"
+  cp "$C2_TMP/wal-src/x-ui.db-wal" "$C2_TMP/backup/etc-x-ui/x-ui.db-wal"
+  [ -f "$C2_TMP/wal-src/x-ui.db-shm" ] && cp "$C2_TMP/wal-src/x-ui.db-shm" "$C2_TMP/backup/etc-x-ui/x-ui.db-shm"
+  exec 3>&-
+  kill "$_wal_pid" 2>/dev/null; wait "$_wal_pid" 2>/dev/null
+  printf 'xui_version=v9.9.9\n' > "$C2_TMP/backup/backup-info.txt"
+  (cd "$C2_TMP/backup" && sha256sum etc-x-ui/* > manifest.sha256)
+  _c2_before=$(cd "$C2_TMP/backup" && sha256sum etc-x-ui/*)
+  out=$(
+    # shellcheck disable=SC2329
+    tool_xui_version() { echo v9.9.9; }
+    tool_xui_verify_backup "$C2_TMP/backup" 2>&1; echo "rc=$?"
+  )
+  _c2_after=$(cd "$C2_TMP/backup" && sha256sum etc-x-ui/*)
+  case "$out" in *"完整性检查：ok"*"rc=0"*) ok "P1-04 WAL备份验证通过" ;; *) bad "P1-04 WAL备份验证通过（$out）" ;; esac
+  if [ "$_c2_before" = "$_c2_after" ] && [ -s "$C2_TMP/backup/etc-x-ui/x-ui.db-wal" ]; then
+    ok "P1-04 验证不改原备份文件（含WAL）"
+  else
+    bad "P1-04 验证不改原备份文件（含WAL）"
+  fi
+
+  # P1-03：恢复入口缺 sqlite3 先补装再验证，不直接挡回
+  mkdir -p "$C2_TMP/backup2/etc-x-ui"
+  sqlite3 "$C2_TMP/backup2/etc-x-ui/x-ui.db" 'CREATE TABLE t(x); INSERT INTO t VALUES(1);'
+  printf 'xui_version=v9.9.9\n' > "$C2_TMP/backup2/backup-info.txt"
+  (cd "$C2_TMP/backup2" && sha256sum etc-x-ui/x-ui.db > manifest.sha256)
+  out=$(
+    unset VPSDAZI_TEST_MODE
+    # shellcheck disable=SC2329
+    command() { if [ "$*" = "-v sqlite3" ] && [ ! -f "$C2_TMP/sqlite-installed" ]; then return 1; else builtin command "$@"; fi; }
+    # shellcheck disable=SC2329
+    tool_apt_install_silent() { echo "APT_INSTALL:$*"; : > "$C2_TMP/sqlite-installed"; return 0; }
+    # shellcheck disable=SC2329
+    tool_xui_version() { echo v9.9.9; }
+    # shellcheck disable=SC2329
+    tool_history() { :; }
+    # shellcheck disable=SC2329
+    tool_require_fn() { return 0; }
+    # shellcheck disable=SC2329
+    confirm_danger() { return 1; }
+    tool_xui_restore_dir "$C2_TMP/backup2" 2>&1; echo "rc=$?"
+  )
+  case "$out" in *"APT_INSTALL:sqlite3"*"验证通过"*"已取消"*) ok "P1-03 恢复入口缺sqlite3先补装" ;; *) bad "P1-03 恢复入口缺sqlite3先补装（$out）" ;; esac
+else
+  bad "P1-03/04 需要 sqlite3+sha256sum 才能测（本机缺失）"
+fi
+
+# P1-06：acme 覆盖确认前不改证书目录权限；拒绝=原样，确认后才收紧
+mkdir -p "$C2_TMP/sysroot/root/.acme.sh" "$C2_TMP/sysroot/etc/ssl/example.com"
+cat > "$C2_TMP/sysroot/root/.acme.sh/acme.sh" <<'FAKEACME2'
+#!/bin/sh
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --key-file) echo new-key > "$a" ;;
+    --fullchain-file) echo new-chain > "$a" ;;
+  esac
+  case "$a" in
+    --issue) echo issued; exit 0 ;;
+    --list) echo "cert list"; exit 0 ;;
+  esac
+  prev="$a"
+done
+exit 0
+FAKEACME2
+chmod +x "$C2_TMP/sysroot/root/.acme.sh/acme.sh"
+printf 'old-chain\n' > "$C2_TMP/sysroot/etc/ssl/example.com/fullchain.pem"
+printf 'old-key\n' > "$C2_TMP/sysroot/etc/ssl/example.com/key.pem"
+chmod 755 "$C2_TMP/sysroot/etc/ssl/example.com"
+out=$(
+  # shellcheck disable=SC2329
+  tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329
+  id() { echo 0; }
+  # shellcheck disable=SC2329
+  systemctl() { return 1; }
+  VPSDAZI_SYSROOT="$C2_TMP/sysroot" tool_acme <<'INPUT'
+1
+example.com
+
+1
+
+0
+INPUT
+)
+_c2_mode=$(stat -c %a "$C2_TMP/sysroot/etc/ssl/example.com")
+if [ "$_c2_mode" = "755" ] && [ "$(cat "$C2_TMP/sysroot/etc/ssl/example.com/fullchain.pem")" = "old-chain" ]; then
+  ok "P1-06 拒绝覆盖时目录权限与证书原样"
+else
+  bad "P1-06 拒绝覆盖时目录权限与证书原样（mode=$_c2_mode）"
+fi
+case "$out" in *"不覆盖"*) ok "P1-06 拒绝覆盖有说明" ;; *) bad "P1-06 拒绝覆盖有说明" ;; esac
+out=$(
+  # shellcheck disable=SC2329
+  tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329
+  id() { echo 0; }
+  # shellcheck disable=SC2329
+  systemctl() { return 1; }
+  VPSDAZI_SYSROOT="$C2_TMP/sysroot" tool_acme <<'INPUT'
+1
+example.com
+
+1
+y
+0
+INPUT
+)
+_c2_mode=$(stat -c %a "$C2_TMP/sysroot/etc/ssl/example.com")
+if [ "$_c2_mode" = "700" ] && [ "$(cat "$C2_TMP/sysroot/etc/ssl/example.com/fullchain.pem")" = "new-chain" ]; then
+  ok "P1-06 确认覆盖后部署并收紧权限"
+else
+  bad "P1-06 确认覆盖后部署并收紧权限（mode=$_c2_mode）"
+fi
+
+# P1-08：Docker 仅客户端（无服务单元）落入完整安装确认，不再死循环提示重跑
+out=$(
+  unset VPSDAZI_TEST_MODE
+  # shellcheck disable=SC2329
+  tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329
+  docker() { case "${1:-}" in --version) echo "Docker version fake" ;; ps) return 1 ;; esac; }
+  # shellcheck disable=SC2329
+  tool_systemctl() { return 1; }
+  # shellcheck disable=SC2329
+  service() { return 1; }
+  # shellcheck disable=SC2329
+  systemctl() { return 1; }
+  # shellcheck disable=SC2329
+  id() { echo 0; }
+  # shellcheck disable=SC2329
+  tool_history() { :; }
+  # shellcheck disable=SC2329
+  tool_require_fn() { return 0; }
+  # shellcheck disable=SC2329
+  confirm_danger() { echo "DOCKER_INSTALL_CONFIRM"; return 1; }
+  tool_docker 2>&1; echo "rc=$?"
+)
+case "$out" in *"只装了"*"客户端"*"DOCKER_INSTALL_CONFIRM"*"rc=2"*) ok "P1-08 Docker仅客户端补装完整版" ;; *) bad "P1-08 Docker仅客户端补装完整版（$out）" ;; esac
+out=$(
+  unset VPSDAZI_TEST_MODE
+  # shellcheck disable=SC2329
+  tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329
+  docker() { case "${1:-}" in --version) echo "Docker version fake" ;; ps) return 1 ;; esac; }
+  # shellcheck disable=SC2329
+  tool_systemctl() { return 1; }
+  # shellcheck disable=SC2329
+  service() { return 1; }
+  # shellcheck disable=SC2329
+  systemctl() { [ "${1:-}" = "cat" ] && return 0; return 1; }
+  # shellcheck disable=SC2329
+  id() { echo 0; }
+  # shellcheck disable=SC2329
+  tool_history() { :; }
+  # shellcheck disable=SC2329
+  tool_require_fn() { return 0; }
+  # shellcheck disable=SC2329
+  confirm_danger() { echo "DOCKER_INSTALL_CONFIRM"; return 1; }
+  tool_docker 2>&1; echo "rc=$?"
+)
+case "$out" in *"启动失败"*"rc=1"*) ok "P1-08 Docker服务起不来不误装" ;; *) bad "P1-08 Docker服务起不来不误装（$out）" ;; esac
+case "$out" in *DOCKER_INSTALL_CONFIRM*) bad "P1-08 服务存在时不进安装确认" ;; *) ok "P1-08 服务存在时不进安装确认" ;; esac
+
+# 分类双列配色走 ui_option 同色逻辑，不硬编码 truecolor
+_c2_home=$(sed -n '/^menu_toolbox_home()/,/^}/p' "$ROOT/bin/vpsdazi")
+if printf '%s' "$_c2_home" | grep -q '_ui_option_styles' \
+   && ! printf '%s' "$_c2_home" | grep -q '38;2;'; then
+  ok "分类双列配色走_ui_option_styles无硬编码"
+else
+  bad "分类双列配色走_ui_option_styles无硬编码"
+fi
+rm -rf "$C2_TMP"
 
 echo ""
 echo "test-toolbox：通过 $PASS，失败 $FAIL"

@@ -1,13 +1,17 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 5.1.1 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 5.2.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
-# 做什么：下载固定版本、逐文件校验、装到版本目录、原子切换、打开中文菜单。
+# 做什么：下载固定版本、逐文件校验、装到独立版本目录、原子切换 current、
+#       切换后自检（--version + doctor），打开中文菜单。
 # 好处：不用懂 git 和目录结构。首次安装敲这一行；日常打开只敲 vpsdazi；
 #       更新重跑这一行安装命令，日常使用不用重跑；vpsdazi update --check 只查看发行入口。
+#       旧版保留为 previous 并登记其校验清单：新版自检失败自动切回旧版并报告；
+#       也可手动 bash install.sh --rollback 回滚（回滚前按登记清单校验旧版）。
 # 代价：需要联网下载；默认安装必须以 root 运行，装到 /usr/local。
-#       只装搭子本身，不改服务器配置；不提供自动回退，修复/更新重跑一行安装重新安装。
+#       只装搭子本身，不改服务器配置。
 #       同版本重跑且校验一致直接报已是当前版本，不重装、不留 .old 副本；
-#       同版本内容不一致时备份旧目录并重装修复，如实提示。
+#       同版本内容不一致时装入独立修复目录再原子切换，旧目录保留为
+#       previous 可回滚，不原地覆盖正在用的目录。
 #
 # 信任模型（说清楚，不夸大）：
 #   - 下载地址写死为某个固定 commit 的 tarball。git commit 的内容不可变，
@@ -23,7 +27,7 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="5.1.1"
+VPSDAZI_RELEASE_VERSION="5.2.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
 VPSDAZI_PIN_COMMIT="aeb0068fb38e8b5f14a13155f7732f2e83aae1ac"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
@@ -82,7 +86,9 @@ for arg in "$@"; do
       echo "  默认下载固定版本 $VPSDAZI_RELEASE_VERSION、校验、安装后直接打开菜单。"
       echo "  --no-run    只安装不打开菜单。"
       echo "  --local     使用已核验的本地发行包，不联网。"
-      echo "  --rollback  不提供自动回退：请重跑一行安装命令重新安装修复。"
+      echo "  --rollback  回滚到上一版本（previous）：先按登记的校验清单核对旧版完整性，"
+      echo "              校验或自检不过拒绝切换；切换后自检失败自动切回。旧版没有登记"
+      echo "              清单（本功能之前的安装）时拒绝自动回滚，请重跑一行安装修复。"
       echo "安装位置：/usr/local。默认安装必须以 root 运行，请先执行 sudo -i。"
       echo "首次安装：解包并核验来源后 bash install.sh --local。日常启动：vpsdazi。"
       echo "更新方式：重跑一行安装命令，就是你主动更新到固定版本；vpsdazi update --check 只查看发行入口，不会更新。"
@@ -118,8 +124,9 @@ VERSION_DIR="$LIB_DIR/versions/$VPSDAZI_RELEASE_VERSION"
 
 # ---- 清理与失败恢复 ----
 # 任何一步失败都保持旧 current 可用：新版本先在临时目录校验通过才进
-# 版本目录；同版本目录已存在时不挪、不覆盖——内容与校验清单一致就
-# 直接报已是当前版本（不生成 .old 副本），不一致就报错拒绝悄悄覆盖。
+# 独立版本目录，再原子切换 current；切换后自检失败自动切回旧版。
+# 同版本目录内容不一致时不原地覆盖正在用的目录，装入独立修复目录
+# （versions/<版本>.repair-<清单摘要>）切换，旧目录保留为 previous。
 TMP=""
 STAGING=""
 cleanup() {
@@ -164,10 +171,336 @@ normalize_version_target() {
   printf '%s\n' "$rel"
 }
 
-# 读某个版本目录的版本显示（跑它的 --version），跑不起来就退回目录名。
-version_label_of() { local b; b=$(basename "$1"); case "$b" in [0-9]*.[0-9]*.[0-9]*) printf 'vpsdazi %s\n' "$b" ;; *) printf '%s\n' "$b" ;; esac; }
+# 版本目录名 -> 版本号（修复/备份目录带后缀，剥掉后缀才是版本号）。
+version_of_rel() {
+  local b
+  b=$(basename "$1")
+  b=${b%%.repair-*}
+  b=${b%%.bak-*}
+  printf '%s\n' "$b"
+}
+version_label_of() {
+  local v
+  v=$(version_of_rel "$1")
+  case "$v" in
+    [0-9]*.[0-9]*.[0-9]*) printf 'vpsdazi %s\n' "$v" ;;
+    *) printf '%s\n' "$(basename "$1")" ;;
+  esac
+}
 
-# ---- --rollback：current 与 previous 互换，不下载、不校验 MANIFEST ----
+# ---- 每版本校验清单登记与安装状态（安装器侧格式，版本化） ----
+# 安装成功（或已是当前版本）时把该版本的 MANIFEST 登记到
+# $LIB_DIR/manifests/<版本目录名>.manifest，之后 --rollback 靠它
+# 核对旧版完整性；没有登记清单的旧版拒绝自动回滚，不假装可信。
+# $LIB_DIR/install-state 记录 format=1 的 current/previous 快照，
+# 只作记录与诊断，切换决策以 current/previous 软链接为准。
+MANIFEST_DIR="$LIB_DIR/manifests"
+manifest_path_for_rel() { printf '%s/%s.manifest\n' "$MANIFEST_DIR" "$(basename "$1")"; }
+
+ensure_manifest_dir() {
+  if [ -L "$MANIFEST_DIR" ]; then
+    die "$MANIFEST_DIR 是软链接，布局不认识，停止安装，没有改动现有安装。"
+  fi
+  (umask 022; mkdir -p "$MANIFEST_DIR") || die "无法创建清单登记目录 $MANIFEST_DIR，停止安装，现有安装未改动。"
+  if [ "$(id -u)" -eq 0 ] && [ "$(stat -c %u "$MANIFEST_DIR")" != 0 ]; then
+    die "清单登记目录属主不是 root（$MANIFEST_DIR），停止安装，现有安装未改动。"
+  fi
+}
+
+store_manifest_for_rel() {
+  # $1 版本相对路径 $2 清单文件；原子登记，失败返回 1
+  local dest tmp_m
+  ensure_manifest_dir
+  dest=$(manifest_path_for_rel "$1")
+  tmp_m=$(mktemp "$MANIFEST_DIR/.manifest.XXXXXX") || return 1
+  if ! cat "$2" > "$tmp_m"; then rm -f "$tmp_m"; return 1; fi
+  chmod 644 "$tmp_m" 2>/dev/null || { rm -f "$tmp_m"; return 1; }
+  mv -T "$tmp_m" "$dest" || { rm -f "$tmp_m"; return 1; }
+}
+
+write_install_state() {
+  # $1 current 相对路径 $2 previous 相对路径（可空）；写失败只警告，
+  # 软链接才是切换的真实状态，不因记录文件失败回滚已成功的切换。
+  local tmp_s
+  tmp_s=$(mktemp "$LIB_DIR/.install-state.XXXXXX" 2>/dev/null) || {
+    echo "警告：安装状态记录没写成（$LIB_DIR/install-state），current/previous 链接不受影响。" >&2
+    return 0
+  }
+  {
+    printf 'format=1\n'
+    printf 'current=%s\n' "$1"
+    printf 'previous=%s\n' "$2"
+    printf 'version=%s\n' "$(version_of_rel "$1")"
+    printf 'updated=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || echo unknown)"
+  } > "$tmp_s" || { rm -f "$tmp_s"; echo "警告：安装状态记录没写成，current/previous 链接不受影响。" >&2; return 0; }
+  chmod 644 "$tmp_s" 2>/dev/null
+  mv -T "$tmp_s" "$LIB_DIR/install-state" 2>/dev/null || {
+    rm -f "$tmp_s"
+    echo "警告：安装状态记录没写成，current/previous 链接不受影响。" >&2
+  }
+  return 0
+}
+
+# ---- 状态格式协调（与 core/state.sh 的进度格式版本对齐） ----
+# 一条龙进度文件 oneclick-progress.txt 格式版本：v1（无 version 行）
+# 与 v2（version=2）本安装器目标版本都认；更高版本是更新的程序写的，
+# 切到不认它的版本会让续跑状态被隔离/误读。协调规则：
+# - 切换前查进度格式：目标版本不支持就拒绝切换、留在旧版，
+#   进度文件原样不动（不丢、不隔离、不改写）；
+# - 切换前给进度文件拍快照存 $LIB_DIR/state-snapshots/，自检失败
+#   自动切回时若进度被改动过，从快照恢复；
+# - 每版本登记它支持的最高格式（manifests/<目录>.state-format），
+#   回滚时按上一版本的登记值判断，老登记缺失按只认 v1 保守处理。
+STATE_FORMAT_MAX=2
+STATE_SNAPSHOT_FILE=""
+installer_state_dir() {
+  if [ "$TEST_MODE" -eq 1 ] && [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+    printf '%s\n' "$VPSDAZI_STATE_DIR"
+  elif [ "$(id -u)" -eq 0 ]; then
+    printf '%s\n' "/var/lib/vpsdazi"
+  elif [ -n "${XDG_STATE_HOME:-}" ]; then
+    printf '%s\n' "$XDG_STATE_HOME/vpsdazi"
+  else
+    printf '%s\n' "${HOME:-/nonexistent-home}/.local/state/vpsdazi"
+  fi
+}
+progress_format_version() {
+  # 打印进度格式版本：无文件/无 version 行按 1（v1），读不到打印空
+  local f v
+  f="$(installer_state_dir)/oneclick-progress.txt"
+  [ -f "$f" ] && [ ! -L "$f" ] || { printf '1\n'; return 0; }
+  v=$(sed -n 's/^version=//p' "$f" | head -n 1)
+  case "$v" in
+    '') printf '1\n' ;;
+    *[!0-9]*) printf '%s\n' "$v" ;;
+    *) printf '%s\n' "$v" ;;
+  esac
+}
+check_state_format_compatible() {
+  # $1 目标版本支持的最高格式 $2 目标说明；不兼容返回 1 并说明
+  local max="$1" label="$2" cur
+  cur=$(progress_format_version)
+  case "$cur" in
+    ''|*[!0-9]*)
+      echo "状态格式无法确认（oneclick-progress.txt 的 version=$cur），拒绝切换到$label，留在当前版本，进度文件原样保留未动。" >&2
+      return 1 ;;
+  esac
+  if [ "$cur" -gt "$max" ]; then
+    echo "状态格式不兼容：现有续跑进度是格式 v$cur，$label 只支持到 v$max。拒绝切换，留在当前版本，进度文件原样保留未动（不丢续跑状态）。请用支持 v$cur 的版本继续，或先在当前版本跑完/清理续跑进度再切换。" >&2
+    return 1
+  fi
+  return 0
+}
+snapshot_state_progress() {
+  # 切换前快照进度文件；无进度文件则无事可做。失败返回 1（调用方停手）
+  local src dir
+  STATE_SNAPSHOT_FILE=""
+  src="$(installer_state_dir)/oneclick-progress.txt"
+  [ -f "$src" ] || return 0
+  [ ! -L "$src" ] || { echo "续跑进度文件是软链接，拒绝切换，留在当前版本。" >&2; return 1; }
+  dir="$LIB_DIR/state-snapshots/$(date '+%Y%m%d-%H%M%S')-$$"
+  (umask 022; mkdir -p "$dir") || return 1
+  cp -a "$src" "$dir/oneclick-progress.txt" || return 1
+  STATE_SNAPSHOT_FILE="$dir/oneclick-progress.txt"
+  return 0
+}
+restore_state_progress_snapshot() {
+  # 自动切回旧版时恢复切换前进度（被改动才恢复）；无快照无事可做
+  local dest tmp
+  [ -n "$STATE_SNAPSHOT_FILE" ] && [ -f "$STATE_SNAPSHOT_FILE" ] || return 0
+  dest="$(installer_state_dir)/oneclick-progress.txt"
+  if [ -f "$dest" ] && cmp -s "$STATE_SNAPSHOT_FILE" "$dest"; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$dest")" || return 1
+  tmp=$(mktemp "$(dirname "$dest")/.progress-restore.XXXXXX") || return 1
+  if ! cat "$STATE_SNAPSHOT_FILE" > "$tmp"; then rm -f "$tmp"; return 1; fi
+  chmod 600 "$tmp" 2>/dev/null
+  mv -T "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
+  echo "续跑进度已从切换前快照恢复（$STATE_SNAPSHOT_FILE）。" >&2
+  return 0
+}
+store_state_format_for_rel() {
+  # $1 版本相对路径；登记该版本支持的最高状态格式，失败返回 1
+  local dest tmp_m
+  ensure_manifest_dir
+  dest="$MANIFEST_DIR/$(basename "$1").state-format"
+  tmp_m=$(mktemp "$MANIFEST_DIR/.state-format.XXXXXX") || return 1
+  printf 'state_format_max=%s\n' "$STATE_FORMAT_MAX" > "$tmp_m" || { rm -f "$tmp_m"; return 1; }
+  chmod 644 "$tmp_m" 2>/dev/null
+  mv -T "$tmp_m" "$dest" || { rm -f "$tmp_m"; return 1; }
+}
+state_format_max_for_rel() {
+  # $1 版本相对路径；无登记按只认 v1 保守返回 1
+  local f v
+  f="$MANIFEST_DIR/$(basename "$1").state-format"
+  if [ -f "$f" ]; then
+    v=$(sed -n 's/^state_format_max=//p' "$f" | head -n 1)
+    case "$v" in ''|*[!0-9]*) printf '1\n' ;; *) printf '%s\n' "$v" ;; esac
+  else
+    printf '1\n'
+  fi
+}
+
+# ---- 校验一个目录树与一份清单完全一致 ----
+# 逐文件 sha256、文件集合不多不少、无软链接、全部脚本 bash -n、
+# bin/vpsdazi --version 含期望版本。任一失败返回 1 且不切换。
+verify_tree() {
+  # $1 目录 $2 清单文件 $3 期望版本号
+  local vdir="$1" manifest_file="$2" expect_ver="$3"
+  local expected="$TMP/expected.txt" actual_list="$TMP/actual.txt"
+  local rel hash extra vfile actual_hash version_out script
+  : > "$expected" || return 1
+  while IFS=' ' read -r rel hash extra; do
+    case "$rel" in
+      ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
+    esac
+    vfile="$vdir/$rel"
+    if [ -L "$vfile" ] || [ ! -f "$vfile" ]; then
+      echo "校验失败：缺少文件 $rel，没有切换现有版本。" >&2
+      return 1
+    fi
+    actual_hash=$(sha256sum -- "$vfile" | cut -d' ' -f1)
+    if [ "$actual_hash" != "$hash" ]; then
+      echo "校验失败：$rel 的 sha256 对不上（期望 $hash，实际 $actual_hash），没有切换现有版本。" >&2
+      return 1
+    fi
+    printf '%s\n' "$rel" >> "$expected"
+  done < "$manifest_file"
+  if [ -n "$(find "$vdir" -type l -print -quit)" ]; then
+    echo "校验失败：安装内容里有软链接，拒绝切换，没有改动现有安装。" >&2
+    return 1
+  fi
+  (cd "$vdir" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$actual_list"
+  LC_ALL=C sort -o "$expected" "$expected"
+  if ! cmp -s "$expected" "$actual_list"; then
+    echo "校验失败：文件集合与校验清单不一致（多出或缺少未登记文件），没有切换现有版本。" >&2
+    if command -v diff >/dev/null 2>&1; then
+      diff "$expected" "$actual_list" >&2 || true
+    fi
+    return 1
+  fi
+  while IFS= read -r -d '' script; do
+    if ! bash -n "$script"; then
+      echo "校验失败：脚本语法检查没过：${script#"$vdir"/}，没有切换现有版本。" >&2
+      return 1
+    fi
+  done < <(find "$vdir" -type f \( -name '*.sh' -o -path '*/bin/vpsdazi' \) -print0)
+  if [ ! -f "$vdir/bin/vpsdazi" ]; then
+    echo "校验失败：缺少 bin/vpsdazi，没有切换现有版本。" >&2
+    return 1
+  fi
+  version_out=$(bash "$vdir/bin/vpsdazi" --version 2>/dev/null) || {
+    echo "校验失败：bin/vpsdazi --version 运行失败，没有切换现有版本。" >&2
+    return 1
+  }
+  case "$version_out" in
+    *"$expect_ver"*) ;;
+    *)
+      echo "校验失败：bin/vpsdazi --version 输出「$version_out」不含 $expect_ver，没有切换现有版本。" >&2
+      return 1 ;;
+  esac
+  return 0
+}
+
+# 静默判断一个已存在的版本目录是否与清单完全一致（只判断不报错）。
+tree_matches_manifest() {
+  # $1 目录 $2 清单文件
+  local tdir="$1" manifest_file="$2"
+  local texpected="$TMP/existing-expected.txt" tactual="$TMP/existing-actual.txt"
+  local rel hash extra
+  [ -d "$tdir" ] || return 1
+  [ -n "$(find "$tdir" -type l -print -quit)" ] && return 1
+  : > "$texpected" || return 1
+  while IFS=' ' read -r rel hash extra; do
+    case "$rel" in
+      ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
+    esac
+    [ -f "$tdir/$rel" ] || return 1
+    [ "$(sha256sum -- "$tdir/$rel" | cut -d' ' -f1)" = "$hash" ] || return 1
+    printf '%s\n' "$rel" >> "$texpected"
+  done < "$manifest_file"
+  (cd "$tdir" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$tactual"
+  LC_ALL=C sort -o "$texpected" "$texpected"
+  cmp -s "$texpected" "$tactual"
+}
+
+# 切换后自检：--version 报对版本且 doctor 跑完无缺失文件。
+# doctor 退出码恒为 0（只读报告），必须查输出内容，不能只查退出码。
+self_check_dir() {
+  # $1 版本目录 $2 期望版本号；失败时把原因打到 stderr 并返回 1
+  local dir="$1" expect_ver="$2" version_out doctor_out doctor_rc
+  version_out=$(bash "$dir/bin/vpsdazi" --version 2>/dev/null) || {
+    echo "自检失败：$dir/bin/vpsdazi --version 运行失败。" >&2
+    return 1
+  }
+  case "$version_out" in
+    *"$expect_ver"*) ;;
+    *) echo "自检失败：--version 输出「$version_out」不含 $expect_ver。" >&2; return 1 ;;
+  esac
+  doctor_out=$(bash "$dir/bin/vpsdazi" doctor 2>&1)
+  doctor_rc=$?
+  if [ "$doctor_rc" -ne 0 ]; then
+    echo "自检失败：doctor 退出码 $doctor_rc。doctor 输出：" >&2
+    printf '%s\n' "$doctor_out" >&2
+    return 1
+  fi
+  case "$doctor_out" in
+    *"自检完成"*) ;;
+    *) echo "自检失败：doctor 没有跑完（输出无「自检完成」）。doctor 输出：" >&2
+       printf '%s\n' "$doctor_out" >&2; return 1 ;;
+  esac
+  case "$doctor_out" in
+    *"缺失"*) echo "自检失败：doctor 报告有文件缺失。doctor 输出：" >&2
+              printf '%s\n' "$doctor_out" >&2; return 1 ;;
+  esac
+  return 0
+}
+
+# 原子切换到新版本：current 是提交点，先切 current，再记 previous，
+# 最后确保命令链接。任一步失败返回 1，调用方负责 restore_links。
+switch_current() {
+  # $1 新 current 相对路径 $2 新 previous 相对路径（可空=无上一版本）
+  atomic_link "$1" "$LIB_DIR/current" || return 1
+  if [ -n "$2" ]; then
+    atomic_link "$2" "$LIB_DIR/previous" || return 1
+  else
+    rm -f "$LIB_DIR/previous" || return 1
+  fi
+  atomic_link "../lib/vpsdazi/current/bin/vpsdazi" "$BIN_LINK" || return 1
+  return 0
+}
+
+# 把链接恢复到切换前状态（自检/切换失败时自动切回旧版）。
+# $1 旧 current（可空=首次安装，恢复为无 current/无命令链接）
+# $2 旧 previous（可空）
+restore_links() {
+  local rc=0
+  if [ -z "$1" ]; then
+    rm -f "$LIB_DIR/current" "$BIN_LINK" || rc=1
+  else
+    atomic_link "$1" "$LIB_DIR/current" || rc=1
+    atomic_link "../lib/vpsdazi/current/bin/vpsdazi" "$BIN_LINK" || rc=1
+  fi
+  if [ -n "$2" ]; then
+    atomic_link "$2" "$LIB_DIR/previous" || rc=1
+  else
+    rm -f "$LIB_DIR/previous" || rc=1
+  fi
+  return "$rc"
+}
+
+# 安装锁全程持有：防两个安装器/回滚并发改 current/previous。
+# 打开菜单前释放（菜单不是安装）。
+acquire_install_lock() {
+  command -v flock >/dev/null || die "缺少 flock，停止安装"
+  (umask 022; mkdir -p "$LIB_DIR") || die "无法创建安装目录"
+  [ ! -L "$LIB_DIR/.install.lock" ] || die "安装锁路径异常"
+  exec 9>"$LIB_DIR/.install.lock"
+  flock -n 9 || die "另一安装正在进行，请等它完成再重跑"
+}
+
+# ---- --rollback：校验旧版完整性后与 current 互换，不下载 ----
 do_rollback() {
   if [ ! -L "$LIB_DIR/previous" ]; then
     die "没有可回滚的上一版本（$LIB_DIR/previous 不存在）。先正常安装一次，之后更新才有上一版本可回。"
@@ -175,6 +508,11 @@ do_rollback() {
   if [ ! -L "$LIB_DIR/current" ]; then
     die "当前版本链接不存在（$LIB_DIR/current），无法互换回滚。没有改动任何文件。"
   fi
+  command -v sha256sum >/dev/null 2>&1 || die "缺少 sha256sum，无法校验上一版本，拒绝回滚，没有改动任何文件。"
+  TMP=$(mktemp -d) || die "无法创建临时目录，拒绝回滚，没有改动任何文件。"
+  chmod 755 "$TMP"
+  acquire_install_lock
+  # 抢到锁后重读链接（等锁期间状态可能已变，以锁内读到的为准）
   prev_raw=$(readlink "$LIB_DIR/previous")
   cur_raw=$(readlink "$LIB_DIR/current")
   prev_rel=$(normalize_version_target "$prev_raw") || die "previous 指向不认识的位置（$prev_raw），拒绝回滚，没有改动任何文件。"
@@ -182,26 +520,46 @@ do_rollback() {
   if [ ! -f "$LIB_DIR/$prev_rel/bin/vpsdazi" ]; then
     die "上一版本目录不完整（缺 $prev_rel/bin/vpsdazi），拒绝回滚，没有改动任何文件。"
   fi
-  # 先确认上一版本能跑，再切换；跑不起来就不动现有安装。
-  if ! bash "$LIB_DIR/$prev_rel/bin/vpsdazi" --version >/dev/null 2>&1; then
-    die "上一版本（$prev_rel）运行 --version 失败，拒绝回滚，没有改动任何文件。"
+  prev_manifest=$(manifest_path_for_rel "$prev_rel")
+  if [ ! -f "$prev_manifest" ]; then
+    die "上一版本（$prev_rel）没有登记的校验清单（可能是本功能之前的旧安装），无法核对完整性，拒绝自动回滚，没有改动任何文件。请重跑一行安装命令重新安装修复，或用可信的旧发行包安装。"
   fi
+  prev_ver=$(version_of_rel "$prev_rel")
+  if ! verify_tree "$LIB_DIR/$prev_rel" "$prev_manifest" "$prev_ver"; then
+    die "上一版本（$prev_rel）完整性校验没过（可能被外部改动），拒绝回滚，current 保持 $(version_label_of "$LIB_DIR/$cur_rel") 不变。"
+  fi
+  if ! self_check_dir "$LIB_DIR/$prev_rel" "$prev_ver"; then
+    die "上一版本（$prev_rel）自检没过，拒绝回滚，current 保持 $(version_label_of "$LIB_DIR/$cur_rel") 不变。"
+  fi
+  if ! check_state_format_compatible "$(state_format_max_for_rel "$prev_rel")" "上一版本（$prev_rel）"; then
+    die "回滚已取消，current 保持 $(version_label_of "$LIB_DIR/$cur_rel") 不变。"
+  fi
+  snapshot_state_progress || die "切换前状态快照失败，拒绝回滚，没有改动任何文件。"
   old_label=$(version_label_of "$LIB_DIR/$cur_rel")
   new_label=$(version_label_of "$LIB_DIR/$prev_rel")
-  mkdir -p "$BIN_DIR"
-  atomic_link "$prev_rel" "$LIB_DIR/current" || die "回滚切换 current 失败，现有安装未改动。"
-  if ! atomic_link "$cur_rel" "$LIB_DIR/previous"; then
-    # current 已切过去，尽力把 previous 也补上；补不上要明说。
-    echo "警告：已切回 $new_label，但 previous 链接更新失败，再次 --rollback 可能不可用。" >&2
+  mkdir -p "$BIN_DIR" || die "无法创建命令目录 $BIN_DIR，拒绝回滚，没有改动任何文件。"
+  if ! switch_current "$prev_rel" "$cur_rel"; then
+    restore_state_progress_snapshot || true
+    if restore_links "$cur_rel" "$prev_rel"; then
+      die "回滚切换失败，已恢复 $old_label，没有改动现有安装。"
+    fi
+    die "回滚切换失败且恢复链接也失败，请手动检查 $LIB_DIR/current 与 $BIN_LINK。"
   fi
-  atomic_link "../lib/vpsdazi/current/bin/vpsdazi" "$BIN_LINK" || die "已切回 $new_label，但命令链接 $BIN_LINK 更新失败，请手动检查。"
-  echo "已回滚：$old_label → $new_label"
+  if ! self_check_dir "$LIB_DIR/$prev_rel" "$prev_ver"; then
+    restore_state_progress_snapshot || true
+    if restore_links "$cur_rel" "$prev_rel"; then
+      die "回滚后自检失败，已自动切回 $old_label。"
+    fi
+    die "回滚后自检失败且切回 $old_label 也失败，请手动检查 $LIB_DIR/current 与 $BIN_LINK。"
+  fi
+  write_install_state "$prev_rel" "$cur_rel"
+  echo "已回滚：$old_label → $new_label（完整性校验与自检均通过）"
   echo "命令入口：$BIN_LINK（再跑一次 --rollback 可切回 $old_label）"
 }
 
 if [ "$ROLLBACK" -eq 1 ]; then
-  if [ "$TEST_MODE" -eq 1 ]; then do_rollback; exit 0; fi
-  die "旧版本尚无独立完整性清单，不自动切换；请使用可信的旧发行包重新安装。"
+  do_rollback
+  exit 0
 fi
 
 # ---- 校验清单与固定 commit 先行检查（在动任何安装文件之前） ----
@@ -289,11 +647,7 @@ check_root_install_dirs() {
 }
 # 安装锁全程持有：先建最小 LIB_DIR 抢锁，再做目录检查/下载/切换，
 # 防两个安装器并发改 current/previous；打开菜单前释放（菜单不是安装）。
-command -v flock >/dev/null || die "缺少 flock，停止安装"
-(umask 022; mkdir -p "$LIB_DIR") || die "无法创建安装目录"
-[ ! -L "$LIB_DIR/.install.lock" ] || die "安装锁路径异常"
-exec 9>"$LIB_DIR/.install.lock"
-flock -n 9 || die "另一安装正在进行，请等它完成再重跑"
+acquire_install_lock
 if [ "$TEST_MODE" -eq 0 ] && [ "$(id -u)" -eq 0 ]; then
   check_root_install_dirs existing
   (umask 022; mkdir -p "$LIB_DIR/versions" "$BIN_DIR") || die "无法创建安装目录"
@@ -366,72 +720,6 @@ fi
 [ -n "$SRC" ] || die "下载包结构不对（找不到 bin/vpsdazi），停止安装，没有改动现有安装。"
 fi
 
-# ---- 校验一个目录树与 MANIFEST 完全一致 ----
-# 逐文件 sha256、文件集合不多不少、无软链接、全部脚本 bash -n、
-# bin/vpsdazi --version 含目标版本。任一失败返回 1，调用方中止，
-# 现有安装不动。
-verify_tree() {
-  vdir="$1"
-  expected="$TMP/expected.txt"
-  actual_list="$TMP/actual.txt"
-  : > "$expected"
-  while IFS=' ' read -r rel hash extra; do
-    case "$rel" in
-      ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
-    esac
-    vfile="$vdir/$rel"
-    if [ -L "$vfile" ] || [ ! -f "$vfile" ]; then
-      echo "校验失败：缺少文件 $rel，停止安装，没有改动现有安装。" >&2
-      return 1
-    fi
-    actual_hash=$(sha256sum -- "$vfile" | cut -d' ' -f1)
-    if [ "$actual_hash" != "$hash" ]; then
-      echo "校验失败：$rel 的 sha256 对不上（期望 $hash，实际 $actual_hash），停止安装，没有改动现有安装。" >&2
-      return 1
-    fi
-    printf '%s\n' "$rel" >> "$expected"
-  done <<EOF
-$MANIFEST_TEXT
-EOF
-  # 文件集合必须与清单完全一致：多出未登记文件同样拒绝。
-  if [ -n "$(find "$vdir" -type l -print -quit)" ]; then
-    echo "校验失败：安装内容里有软链接，拒绝安装，没有改动现有安装。" >&2
-    return 1
-  fi
-  (cd "$vdir" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$actual_list"
-  LC_ALL=C sort -o "$expected" "$expected"
-  if ! cmp -s "$expected" "$actual_list"; then
-    echo "校验失败：文件集合与校验清单不一致（多出或缺少未登记文件），停止安装，没有改动现有安装。" >&2
-    if command -v diff >/dev/null 2>&1; then
-      diff "$expected" "$actual_list" >&2 || true
-    fi
-    return 1
-  fi
-  # 全部脚本语法检查
-  while IFS= read -r -d '' script; do
-    if ! bash -n "$script"; then
-      echo "校验失败：脚本语法检查没过：${script#"$vdir"/}，停止安装，没有改动现有安装。" >&2
-      return 1
-    fi
-  done < <(find "$vdir" -type f \( -name '*.sh' -o -path '*/bin/vpsdazi' \) -print0)
-  # 版本自检：必须能跑且报出目标版本
-  if [ ! -f "$vdir/bin/vpsdazi" ]; then
-    echo "校验失败：缺少 bin/vpsdazi，停止安装，没有改动现有安装。" >&2
-    return 1
-  fi
-  version_out=$(bash "$vdir/bin/vpsdazi" --version 2>/dev/null) || {
-    echo "校验失败：bin/vpsdazi --version 运行失败，停止安装，没有改动现有安装。" >&2
-    return 1
-  }
-  case "$version_out" in
-    *"$VPSDAZI_RELEASE_VERSION"*) ;;
-    *)
-      echo "校验失败：bin/vpsdazi --version 输出「$version_out」不含 $VPSDAZI_RELEASE_VERSION，停止安装，没有改动现有安装。" >&2
-      return 1 ;;
-  esac
-  return 0
-}
-
 # 复制清单覆盖范围到版本目录下的临时 staging 再验：staging 与
 # current 完全隔离，校验失败只删 staging，旧版不受影响；
 # 验过才进入版本目录并切换。来源目录里的 tests/ 等未登记
@@ -443,12 +731,12 @@ chmod 755 "$STAGING"  # mktemp 默认 700，非 root 后续友好提示不 Permi
 # tests/、.github/ 和 install.sh 自身。
 for d in bin core catalog docs scripts; do
   if [ -d "$SRC/$d" ]; then
-    cp -a "$SRC/$d" "$STAGING/"
+    cp -a "$SRC/$d" "$STAGING/" || die "复制安装内容失败（磁盘空间不足或来源不可读），停止安装，现有安装未改动。"
   fi
 done
 for f in README.md LICENSE; do
   if [ -f "$SRC/$f" ]; then
-    cp -a "$SRC/$f" "$STAGING/"
+    cp -a "$SRC/$f" "$STAGING/" || die "复制安装内容失败（磁盘空间不足或来源不可读），停止安装，现有安装未改动。"
   fi
 done
 if [ -f "$STAGING/bin/vpsdazi" ]; then
@@ -463,31 +751,6 @@ done
 find "$STAGING" -type d -exec chmod 755 {} +
 find "$STAGING" -type f -exec chmod a+r {} +
 
-
-# 静默判断一个已存在的版本目录是否与 MANIFEST 完全一致
-# （逐文件 sha256 + 文件集合不多不少 + 无软链接）。只判断不报错，
-# 调用方决定报「已是当前版本」还是拒绝覆盖。
-tree_matches_manifest() {
-  tdir="$1"
-  [ -d "$tdir" ] || return 1
-  [ -n "$(find "$tdir" -type l -print -quit)" ] && return 1
-  texpected="$TMP/existing-expected.txt"
-  tactual="$TMP/existing-actual.txt"
-  : > "$texpected"
-  while IFS=' ' read -r rel hash extra; do
-    case "$rel" in
-      ''|__MANIFEST_BEGIN__|__MANIFEST_END__) continue ;;
-    esac
-    [ -f "$tdir/$rel" ] || return 1
-    [ "$(sha256sum -- "$tdir/$rel" | cut -d' ' -f1)" = "$hash" ] || return 1
-    printf '%s\n' "$rel" >> "$texpected"
-  done <<EOF
-$MANIFEST_TEXT
-EOF
-  (cd "$tdir" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$tactual"
-  LC_ALL=C sort -o "$texpected" "$texpected"
-  cmp -s "$texpected" "$tactual"
-}
 
 # PATH / sudo 提示：普通用户装到 ~/.local 时，当前 shell 的 PATH 和
 # sudo 的 PATH 都可能不含 ~/.local/bin，直接敲 vpsdazi / sudo vpsdazi
@@ -520,76 +783,112 @@ print_daily_command() {
 
 if [ "$(id -u)" -eq 0 ]; then chown -hR root:root "$STAGING" || die "无法设置程序属主"; fi
 chmod -R go-w "$STAGING" || die "无法设置程序权限"
-verify_tree "$STAGING" || exit 1
+MANIFEST_FILE="$TMP/manifest.txt"
+printf '%s\n' "$MANIFEST_TEXT" > "$MANIFEST_FILE" || die "无法写出校验清单临时文件，停止安装，现有安装未改动。"
+verify_tree "$STAGING" "$MANIFEST_FILE" "$VPSDAZI_RELEASE_VERSION" || exit 1
 echo "校验通过：$manifest_count 个文件 sha256 全部对上，版本 $VPSDAZI_RELEASE_VERSION。"
 
-# ---- 进入版本目录并原子切换 ----
-# 同版本目录已存在：内容与校验清单一致 -> 已是当前版本，不重装、
-# 不生成 .old 副本（current 不是它时只切链接过去，previous 记旧
-# current）；内容不一致 -> 备份旧目录后重装修复（REPAIRED），不冒充已是当前版本。
+# ---- 进入独立版本目录并原子切换 ----
+# 目标目录判定：
+# - versions/<版本> 不存在：staging 落位到它；
+# - 已存在且与清单一致：复用它（current 不是它时只切链接）；
+# - 已存在但内容不一致（同版本内容更新/被外部改动）：不原地覆盖，
+#   staging 落位到独立修复目录 versions/<版本>.repair-<清单摘要>，
+#   旧目录原样保留并记为 previous，可 --rollback 回去。
 ALREADY_CURRENT=0
 REPAIRED=0
-PREVIOUS_TARGET=""
+TARGET_REL="versions/$VPSDAZI_RELEASE_VERSION"
+TARGET_DIR="$VERSION_DIR"
 if [ -e "$VERSION_DIR" ] || [ -L "$VERSION_DIR" ]; then
   if [ -L "$VERSION_DIR" ] || [ ! -d "$VERSION_DIR" ]; then
     die "$VERSION_DIR 存在但不是普通目录，停止安装，没有改动现有安装。"
   fi
-  if ! tree_matches_manifest "$VERSION_DIR"; then
-    # 同版本内容已更新：旧目录移走备份，新 staging 顶上，可重复安装更新
-    _bak="$VERSION_DIR.bak-$(date +%Y%m%d%H%M%S)"
-    mv "$VERSION_DIR" "$_bak" || die "移走旧版本目录失败，现有安装没有改动。"
-    mv "$STAGING" "$VERSION_DIR" || { mv "$_bak" "$VERSION_DIR"; die "新版本落位失败，已恢复旧目录。"; }
-    STAGING=""
-    echo "同版本已更新覆盖，旧目录备份在 $_bak。"
-    if [ -n "$OLD_CURRENT_REL" ] && [ "$OLD_CURRENT_REL" != "versions/$VPSDAZI_RELEASE_VERSION" ]; then
-      atomic_link "$OLD_CURRENT_REL" "$LIB_DIR/previous" || true
-    fi
-    atomic_link "versions/$VPSDAZI_RELEASE_VERSION" "$LIB_DIR/current" || die "切换 current 失败。"
+  if ! tree_matches_manifest "$VERSION_DIR" "$MANIFEST_FILE"; then
+    _manifest_sha=$(sha256sum -- "$MANIFEST_FILE" | cut -c1-12)
+    TARGET_REL="versions/$VPSDAZI_RELEASE_VERSION.repair-$_manifest_sha"
+    TARGET_DIR="$LIB_DIR/$TARGET_REL"
     REPAIRED=1
-  fi
-  [ -n "$STAGING" ] && rm -rf "$STAGING"
-  STAGING=""
-  if [ "$REPAIRED" -eq 1 ]; then
-    : # 已在修复分支切过 previous/current，不再二次切换覆盖 previous
-  elif [ "$OLD_CURRENT_REL" = "versions/$VPSDAZI_RELEASE_VERSION" ]; then
-    ALREADY_CURRENT=1
-  else
-    # 版本目录已就绪且校验一致，只切链接；旧 current 记为 previous。
-    if [ -n "$OLD_CURRENT_REL" ]; then
-      PREVIOUS_TARGET="$OLD_CURRENT_REL"
-      atomic_link "$PREVIOUS_TARGET" "$LIB_DIR/previous" || die "更新 previous 链接失败，停止安装，旧版本仍可用。"
+    if [ -e "$TARGET_DIR" ] || [ -L "$TARGET_DIR" ]; then
+      if [ -L "$TARGET_DIR" ] || [ ! -d "$TARGET_DIR" ] || ! tree_matches_manifest "$TARGET_DIR" "$MANIFEST_FILE"; then
+        # 同名修复目录已被占用且内容不对：换唯一名，绝不覆盖它
+        TARGET_REL="$TARGET_REL-$$"
+        TARGET_DIR="$LIB_DIR/$TARGET_REL"
+      fi
     fi
-    atomic_link "versions/$VPSDAZI_RELEASE_VERSION" "$LIB_DIR/current" || die "切换 current 失败，旧版本仍可用。"
   fi
-else
-  mv "$STAGING" "$VERSION_DIR" || die "新版本进入版本目录失败，停止安装，现有安装未改动。"
-  STAGING=""
-  if [ -n "$OLD_CURRENT_REL" ] && [ "$OLD_CURRENT_REL" != "versions/$VPSDAZI_RELEASE_VERSION" ]; then
-    PREVIOUS_TARGET="$OLD_CURRENT_REL"
-    atomic_link "$PREVIOUS_TARGET" "$LIB_DIR/previous" || die "更新 previous 链接失败，停止安装，旧版本仍可用。"
-  fi
-  atomic_link "versions/$VPSDAZI_RELEASE_VERSION" "$LIB_DIR/current" || die "切换 current 失败，旧版本仍可用。"
 fi
-if ! atomic_link "../lib/vpsdazi/current/bin/vpsdazi" "$BIN_LINK"; then
-  die "新版本已切换到 current，但命令链接 $BIN_LINK 更新失败。请手动执行：ln -sf ../lib/vpsdazi/current/bin/vpsdazi $BIN_LINK"
+if [ -d "$TARGET_DIR" ] && tree_matches_manifest "$TARGET_DIR" "$MANIFEST_FILE"; then
+  # 目标目录已就绪且校验一致，staging 不需要了
+  rm -rf "$STAGING"
+  STAGING=""
+else
+  mv "$STAGING" "$TARGET_DIR" || die "新版本进入版本目录失败（磁盘空间不足？），停止安装，现有安装未改动。"
+  STAGING=""
+fi
+# 切换前登记本版本清单：之后它成为 previous 时靠这份清单回滚校验。
+store_manifest_for_rel "$TARGET_REL" "$MANIFEST_FILE" || die "登记校验清单失败，停止安装，现有安装未改动（新版本目录已落位但未启用：$TARGET_REL）。"
+store_state_format_for_rel "$TARGET_REL" || die "登记状态格式支持失败，停止安装，现有安装未改动（新版本目录已落位但未启用：$TARGET_REL）。"
+if ! check_state_format_compatible "$STATE_FORMAT_MAX" "新版本 vpsdazi $VPSDAZI_RELEASE_VERSION"; then
+  die "安装已取消，留在当前版本（$OLD_LABEL），新版本目录保留未启用：$TARGET_REL。"
+fi
+snapshot_state_progress || die "切换前状态快照失败，停止安装，现有安装未改动。"
+
+if [ "$OLD_CURRENT_REL" = "$TARGET_REL" ]; then
+  ALREADY_CURRENT=1
+  if ! atomic_link "../lib/vpsdazi/current/bin/vpsdazi" "$BIN_LINK"; then
+    die "已是当前版本，但命令链接 $BIN_LINK 更新失败。请手动执行：ln -sf ../lib/vpsdazi/current/bin/vpsdazi $BIN_LINK"
+  fi
+  if ! self_check_dir "$TARGET_DIR" "$VPSDAZI_RELEASE_VERSION"; then
+    die "已是当前版本（vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致）但自检失败，没有切换。previous 仍可回滚：bash install.sh --rollback。"
+  fi
+  write_install_state "$TARGET_REL" "$OLD_PREVIOUS_REL"
+else
+  if ! switch_current "$TARGET_REL" "$OLD_CURRENT_REL"; then
+    restore_state_progress_snapshot || true
+    if restore_links "$OLD_CURRENT_REL" "$OLD_PREVIOUS_REL"; then
+      die "切换到新版本失败，已恢复旧版本（$OLD_LABEL），现有安装可用。新版本目录保留未启用：$TARGET_REL。"
+    fi
+    die "切换到新版本失败且恢复旧链接也失败，请手动检查 $LIB_DIR/current 与 $BIN_LINK。"
+  fi
+  if ! self_check_dir "$TARGET_DIR" "$VPSDAZI_RELEASE_VERSION"; then
+    restore_state_progress_snapshot || true
+    if [ -n "$OLD_CURRENT_REL" ]; then
+      if restore_links "$OLD_CURRENT_REL" "$OLD_PREVIOUS_REL"; then
+        write_install_state "$OLD_CURRENT_REL" "$OLD_PREVIOUS_REL"
+        die "新版本 vpsdazi $VPSDAZI_RELEASE_VERSION 自检失败，已自动切回旧版（$OLD_LABEL）。新版本目录保留未启用：$TARGET_REL，查清原因前不要手动切换。"
+      fi
+      die "新版本自检失败且自动切回旧版也失败，请手动检查 $LIB_DIR/current 与 $BIN_LINK。"
+    else
+      restore_links "" "" || true
+      die "首次安装的新版本 vpsdazi $VPSDAZI_RELEASE_VERSION 自检失败，已撤销 current 与命令链接，没有留下半成品入口。新版本目录保留未启用：$TARGET_REL。"
+    fi
+  fi
+  write_install_state "$TARGET_REL" "$OLD_CURRENT_REL"
 fi
 
-# 成功后清理历史 .bak-* 备份目录：只保留本次修复刚备份的那一份，
-# 更旧的删除（已是当前版本时不动，避免删掉唯一恢复点）。
+# 成功后清理既不是 current 也不是 previous 的历史修复/备份目录，
+# 保留的回滚点（previous）绝不删。
 if [ "$ALREADY_CURRENT" -eq 0 ]; then
-  for _old_bak in "$LIB_DIR"/versions/*.bak-*; do
-    [ -d "$_old_bak" ] || continue
-    [ "${_bak:-}" = "$_old_bak" ] && continue
-    rm -rf "$_old_bak"
+  _cur_now=$(readlink "$LIB_DIR/current" 2>/dev/null || echo "")
+  _prev_now=$(readlink "$LIB_DIR/previous" 2>/dev/null || echo "")
+  for _old_dir in "$LIB_DIR"/versions/*.bak-* "$LIB_DIR"/versions/*.repair-*; do
+    [ -d "$_old_dir" ] || continue
+    _old_rel="versions/$(basename "$_old_dir")"
+    [ "$_old_rel" = "$_cur_now" ] && continue
+    [ "$_old_rel" = "$_prev_now" ] && continue
+    rm -rf "$_old_dir"
   done
 fi
 
-if [ "$REPAIRED" -eq 1 ]; then
-  echo "同版本内容不一致，已备份旧目录并重装修复：vpsdazi $VPSDAZI_RELEASE_VERSION。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
+if [ "$REPAIRED" -eq 1 ] && [ "$ALREADY_CURRENT" -eq 0 ]; then
+  echo "同版本内容不一致，已装入独立目录并切换修复：vpsdazi $VPSDAZI_RELEASE_VERSION（$TARGET_REL）。旧目录保留为上一版本，可用 bash install.sh --rollback 回滚。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
 elif [ "$ALREADY_CURRENT" -eq 1 ]; then
-  echo "已是当前版本：vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致，未重装、没有生成旧副本。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
+  echo "已是当前版本：vpsdazi $VPSDAZI_RELEASE_VERSION，校验一致且自检通过，未重装、没有生成旧副本。日常敲 vpsdazi 打开；查看发行入口：vpsdazi update --check。"
 else
-  echo "安装完成：vpsdazi $VPSDAZI_RELEASE_VERSION（命令 $BIN_LINK）"
+  echo "安装完成：vpsdazi $VPSDAZI_RELEASE_VERSION（命令 $BIN_LINK，自检通过）"
+  if [ -n "$OLD_CURRENT_REL" ]; then
+    echo "旧版（$OLD_LABEL）保留为上一版本；新版有问题可用 bash install.sh --rollback 回滚。"
+  fi
 fi
 
 print_path_hints

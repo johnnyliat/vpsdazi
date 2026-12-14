@@ -751,5 +751,102 @@ detect_collect
 assert_eq "B1 socket激活后仍认socket模式" "yes" "$D_SSH_SOCKET"
 assert_eq "B1 socket激活后端口以Listen/监听为准" "2222" "$D_SSH_PORTS"
 
+
+# 5.2.0 Accepted 记录解析：账户/来源/客户端端口全匹配才认，取最后一条
+assert_eq "Accepted publickey 全匹配" "publickey" "$(printf 'Dec 14 20:00:00 h sshd[1]: Accepted publickey for root from 203.0.113.7 port 51000 ssh2\n' | detect_ssh_accepted_method_parse root 203.0.113.7 51000)"
+assert_eq "Accepted 密码会话" "password" "$(printf 'Dec 14 20:00:00 h sshd[1]: Accepted password for root from 203.0.113.7 port 51000 ssh2\n' | detect_ssh_accepted_method_parse root 203.0.113.7 51000)"
+assert_eq "Accepted keyboard-interactive 按密码类" "password" "$(printf 'Dec 14 20:00:00 h sshd[1]: Accepted keyboard-interactive/pam for root from 203.0.113.7 port 51000 ssh2\n' | detect_ssh_accepted_method_parse root 203.0.113.7 51000)"
+assert_eq "Accepted 端口不匹配 unknown" "unknown" "$(printf 'Dec 14 20:00:00 h sshd[1]: Accepted publickey for root from 203.0.113.7 port 51001 ssh2\n' | detect_ssh_accepted_method_parse root 203.0.113.7 51000)"
+assert_eq "Accepted 账户不匹配 unknown" "unknown" "$(printf 'Dec 14 20:00:00 h sshd[1]: Accepted publickey for alice from 203.0.113.7 port 51000 ssh2\n' | detect_ssh_accepted_method_parse root 203.0.113.7 51000)"
+assert_eq "Accepted 来源不匹配 unknown" "unknown" "$(printf 'Dec 14 20:00:00 h sshd[1]: Accepted publickey for root from 203.0.113.8 port 51000 ssh2\n' | detect_ssh_accepted_method_parse root 203.0.113.7 51000)"
+assert_eq "Accepted 取最后一条" "password" "$(printf 'Dec 14 20:00:00 h sshd[1]: Accepted publickey for root from 203.0.113.7 port 51000 ssh2\nDec 14 20:01:00 h sshd[2]: Accepted password for root from 203.0.113.7 port 51000 ssh2\n' | detect_ssh_accepted_method_parse root 203.0.113.7 51000)"
+assert_eq "Accepted ::ffff 前缀归一" "publickey" "$(printf 'Dec 14 20:00:00 h sshd[1]: Accepted publickey for root from ::ffff:203.0.113.7 port 51000 ssh2\n' | detect_ssh_accepted_method_parse root 203.0.113.7 51000)"
+assert_eq "Accepted 无记录 unknown" "unknown" "$(printf 'Dec 14 20:00:00 h sshd[1]: Failed password for root from 203.0.113.7 port 51000 ssh2\n' | detect_ssh_accepted_method_parse root 203.0.113.7 51000)"
+
+
+# ---------- 5.2.0 云厂商识别与安全组指引 ----------
+new_scenario
+mkdir -p "$SYSROOT/sys/class/dmi/id"
+printf 'Alibaba Cloud\n' > "$SYSROOT/sys/class/dmi/id/sys_vendor"
+printf 'Alibaba Cloud ECS\n' > "$SYSROOT/sys/class/dmi/id/product_name"
+assert_eq "云厂商 阿里云 DMI" "aliyun" "$(detect_cloud_provider)"
+printf 'Tencent Cloud\n' > "$SYSROOT/sys/class/dmi/id/sys_vendor"
+printf 'CVM\n' > "$SYSROOT/sys/class/dmi/id/product_name"
+assert_eq "云厂商 腾讯云 DMI" "tencent" "$(detect_cloud_provider)"
+printf 'OracleCloud.com\n' > "$SYSROOT/sys/class/dmi/id/sys_vendor"
+printf 'VM.Standard\n' > "$SYSROOT/sys/class/dmi/id/product_name"
+assert_eq "云厂商 甲骨文 DMI" "oracle" "$(detect_cloud_provider)"
+printf 'Amazon EC2\n' > "$SYSROOT/sys/class/dmi/id/sys_vendor"
+printf 't3.micro\n' > "$SYSROOT/sys/class/dmi/id/product_name"
+assert_eq "云厂商 AWS DMI 不猜 Lightsail" "aws" "$(detect_cloud_provider)"
+mkdir -p "$SYSROOT/run/cloud-init"
+printf 'datasource: lightsail\n' > "$SYSROOT/run/cloud-init/cloud.cfg"
+assert_eq "云厂商 Lightsail 本地元数据明确才报" "aws-lightsail" "$(detect_cloud_provider)"
+rm -f "$SYSROOT/run/cloud-init/cloud.cfg"
+printf 'QEMU\n' > "$SYSROOT/sys/class/dmi/id/sys_vendor"
+printf 'Standard PC\n' > "$SYSROOT/sys/class/dmi/id/product_name"
+assert_eq "云厂商 无特征 unknown 不猜" "unknown" "$(detect_cloud_provider)"
+detect_collect
+assert_eq "云厂商 collect 写入 D_CLOUD_PROVIDER" "unknown" "$D_CLOUD_PROVIDER"
+guide=$(detect_cloud_security_group_guide aliyun 2718)
+assert_contains "安全组指引 阿里云路径" "$guide" "云服务器 ECS"
+assert_contains "安全组指引 写清端口" "$guide" "2718"
+assert_contains "安全组指引 成功标准" "$guide" "算放行成功"
+assert_contains "安全组指引 回来按什么" "$guide" "输入 y"
+guide=$(detect_cloud_security_group_guide aws-lightsail 2718)
+assert_contains "安全组指引 Lightsail Networking" "$guide" "Networking"
+guide=$(detect_cloud_security_group_guide unknown 2718)
+assert_contains "安全组指引 unknown 不装懂" "$guide" "没认出是哪家云"
+warn=$(detect_cloud_web_ssh_warning aws-lightsail 2718)
+assert_contains "Lightsail 网页SSH依赖22强提醒" "$warn" "固定连 22 端口"
+warn=$(detect_cloud_web_ssh_warning aws 2718)
+assert_contains "AWS 网页SSH提醒核对 Lightsail" "$warn" "Lightsail"
+if detect_cloud_web_ssh_warning aliyun 2718 >/dev/null; then bad "非 Lightsail 不刷网页SSH警告"; else ok "非 Lightsail 不刷网页SSH警告"; fi
+# fixture 云厂商
+mkdir -p "$TMP/fixture-cloud"; printf 'tencent\n' > "$TMP/fixture-cloud/cloud_provider"
+export VPSDAZI_FIXTURE_DIR="$TMP/fixture-cloud"; detect_collect
+assert_eq "fixture cloud_provider" "tencent" "$D_CLOUD_PROVIDER"
+unset VPSDAZI_FIXTURE_DIR
+
+# ---------- 5.2.0 SSH 最终生效配置 ----------
+new_scenario
+mkdir -p "$SYSROOT/etc/ssh/sshd_config.d"
+printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 2718\n' > "$SYSROOT/etc/ssh/sshd_config"
+export FAKE_SSHD_T='port 2718\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\npermitrootlogin prohibit-password\n'
+out=$(detect_ssh_effective)
+assert_contains "SSH生效 密码关" "$out" "password=no"
+assert_contains "SSH生效 密码登录总判定关" "$out" "password_login=no"
+assert_contains "SSH生效 Include covered" "$out" "include=covered"
+assert_contains "SSH生效 socket no" "$out" "socket=no"
+export FAKE_SSHD_T='port 2718\npasswordauthentication no\nkbdinteractiveauthentication yes\npubkeyauthentication yes\n'
+out=$(detect_ssh_effective)
+assert_contains "SSH生效 kbd开=密码登录开" "$out" "password_login=yes"
+printf 'Match User alice\n  PasswordAuthentication yes\n' > "$SYSROOT/etc/ssh/sshd_config.d/50-match.conf"
+export FAKE_SSHD_T='port 2718\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\n'
+out=$(detect_ssh_effective)
+assert_contains "SSH生效 Match无上下文认证 unknown" "$out" "password_login=unknown"
+assert_contains "SSH生效 Match 标 yes" "$out" "match=yes"
+out=$(detect_ssh_effective alice 203.0.113.7)
+assert_contains "SSH生效 Match有上下文按 sshd -T -C" "$out" "password_login=no"
+assert_contains "SSH生效 context 记录" "$out" "context=user=alice,addr=203.0.113.7"
+rm -f "$SYSROOT/etc/ssh/sshd_config.d/50-match.conf"
+printf 'Include /etc/ssh/extra/*.conf\nPort 2718\n' > "$SYSROOT/etc/ssh/sshd_config"
+out=$(detect_ssh_effective)
+assert_contains "SSH生效 Include指向别处标 outside" "$out" "include=outside"
+export FAKE_SSH_SOCKET_STATE=active FAKE_SSH_SOCKET_ENABLED=enabled
+out=$(detect_ssh_effective)
+assert_contains "SSH生效 socket模式 yes" "$out" "socket=yes"
+export FAKE_SSHD_RC=1
+if detect_ssh_effective >/dev/null; then bad "SSH生效 sshd-T失败返回非0"; else ok "SSH生效 sshd-T失败返回非0"; fi
+out=$(detect_ssh_effective || true)
+assert_contains "SSH生效 失败全 unknown" "$out" "password_login=unknown"
+export FAKE_SSHD_RC=0
+
+# ---------- 5.2.0 术语一句话 ----------
+assert_contains "术语 UFW" "$(detect_term_explain ufw)" "防火墙"
+assert_contains "术语 安全组" "$(detect_term_explain security-group)" "云控制台"
+assert_contains "术语 Fail2ban" "$(detect_term_explain fail2ban)" "防爆破"
+if detect_term_explain no-such-term >/dev/null; then bad "术语 未知不打印返回非0"; else ok "术语 未知不打印返回非0"; fi
+
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -13,6 +13,21 @@
 # history_append / state_dir 由 state.sh 提供，存在才调用。
 # set -u 安全：所有可能未绑定的变量都用 ${VAR:-} 形式。
 
+# 选项渲染统一走 ui.sh 的 ui_option（编号黄/推荐白粗/普通绿/危险红、
+# 续行悬挂缩进同色）；单独 source 本文件（测试）时退回同格式纯文本。
+_tool_option() { # 编号 文本 [recommended|danger] [plain]
+  if declare -F ui_option >/dev/null 2>&1; then
+    ui_option "$@"
+  elif [ "${4:-}" = "plain" ]; then
+    printf '  %s %s\n' "${1:-}" "${2:-}"
+  else
+    printf '  [%s] %s\n' "${1:-}" "${2:-}"
+  fi
+}
+_tool_prompt() { # 提示文本；ui.sh 未加载时纯文本
+  if declare -F ui_prompt >/dev/null 2>&1; then ui_prompt "$1"; else printf '%s' "$1"; fi
+}
+
 # catalog 路径：优先 CATALOG_FILE（ui.sh 已设），否则按 VPSDAZI_HOME 推导
 tool_catalog_file() {
   if [ -n "${CATALOG_FILE:-}" ]; then
@@ -883,11 +898,11 @@ tool_run_pkg_tool() {
           return 2
         fi
         echo "文件同步与迁移 · rsync（默认先预览；会新增并更新目标已有文件，不删除目标多余文件）"
-        echo "  1 本机目录备份（预览后确认同步）"
-        echo "  2 预览同步差异（只看不动）"
-        echo "  0 返回"
+        _tool_option 1 '本机目录备份（预览后确认同步）' '' plain
+        _tool_option 2 '预览同步差异（只看不动）' '' plain
+        _tool_option 0 '返回' '' plain
         local rchoice rsrc rdst
-        printf '请选择 [0-2]：'
+        _tool_prompt '请选择 [0-2]：'
         IFS=$' \t' read -r rchoice || return 2
         case "$rchoice" in
           1|2) ;;
@@ -1346,12 +1361,12 @@ tool_xui_security() {
 tool_xui_service_manage() {
   echo "== 3x-ui 服务管理（systemctl x-ui）=="
   echo "当前状态：$(tool_xui_service_state)"
-  echo "  1 启动面板服务（面板和业务节点一起恢复）"
-  echo "  2 停止面板服务（面板打不开，已连接的业务节点也会中断）"
-  echo "  3 重启面板服务（面板和业务节点短暂中断，连接会断开重连）"
-  echo "  0 返回"
+  _tool_option 1 '启动面板服务（面板和业务节点一起恢复）' '' plain
+  _tool_option 2 '停止面板服务（面板打不开，已连接的业务节点也会中断）' danger plain
+  _tool_option 3 '重启面板服务（面板和业务节点短暂中断，连接会断开重连）' '' plain
+  _tool_option 0 '返回' '' plain
   local choice action=""
-  printf '请选择 [0-3]：'
+  _tool_prompt '请选择 [0-3]：'
   IFS=$' \t' read -r choice || return 2
   case "$choice" in
     1) action="start" ;;
@@ -1392,6 +1407,16 @@ tool_xui_service_manage() {
   return 0
 }
 
+# 缺 sqlite3 时自动补装（备份/恢复入口共用）：已有直接成功；
+# 装不上返回 1，调用方按无法确认处理，不假装已验证。
+tool_xui_ensure_sqlite3() {
+  command -v sqlite3 >/dev/null 2>&1 && return 0
+  [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && return 1
+  echo "本机没有 sqlite3，正在自动补装……"
+  tool_apt_install_silent sqlite3 || true
+  command -v sqlite3 >/dev/null 2>&1
+}
+
 # 备份内部实现：$1=ask 时先确认。成功后 TOOL_XUI_LAST_BACKUP 为备份目录。
 TOOL_XUI_LAST_BACKUP=""
 tool_xui_backup_internal() {
@@ -1420,10 +1445,8 @@ tool_xui_backup_internal() {
   fi
   # 缺 sqlite3 且面板在运行：自动补装后在线备份，不让用户选了
   # 备份却被"先装 sqlite3"挡回去（真机实证：已装面板机器常缺它）。
-  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && ! command -v sqlite3 >/dev/null 2>&1 \
-     && [ "$(tool_xui_service_state)" != "inactive" ]; then
-    echo "本机没有 sqlite3，正在自动补装后做在线备份……"
-    tool_apt_install_silent sqlite3 || true
+  if [ "$(tool_xui_service_state)" != "inactive" ]; then
+    tool_xui_ensure_sqlite3 || true
   fi
   stamp=$(date +%Y%m%d%H%M%S)
   # 随机后缀目录（mktemp -d 原子创建）：不用可预测时间戳+PID 路径，
@@ -1578,8 +1601,18 @@ tool_xui_verify_backup() {
     ok=0
   fi
   if [ -s "$db" ] && command -v sqlite3 >/dev/null 2>&1; then
-    local integ
-    integ=$(sqlite3 "$db" 'PRAGMA integrity_check;' 2>/dev/null | head -n 1) || integ=""
+    # 复制到临时目录再验：直接打开带 WAL 的原备份会把 WAL 合并进
+    # 主库、改掉备份文件（清单校验和随之对不上），验证不许动原备份。
+    local integ="" _vtmp=""
+    _vtmp=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-xui-verify.XXXXXX" 2>/dev/null) || _vtmp=""
+    if [ -n "$_vtmp" ] && chmod 700 "$_vtmp" && cp "$db" "$_vtmp/x-ui.db" \
+       && { [ ! -f "$db-wal" ] || cp "$db-wal" "$_vtmp/x-ui.db-wal"; } \
+       && { [ ! -f "$db-shm" ] || cp "$db-shm" "$_vtmp/x-ui.db-shm"; }; then
+      integ=$(sqlite3 "$_vtmp/x-ui.db" 'PRAGMA integrity_check;' 2>/dev/null | head -n 1) || integ=""
+    else
+      echo "  无法复制数据库到临时目录验证，完整性无法确认（不直接打开原备份）。" >&2
+    fi
+    [ -n "$_vtmp" ] && rm -rf "$_vtmp"
     if [ "$integ" = "ok" ]; then
       echo "  sqlite 完整性检查：ok"
     else
@@ -1626,10 +1659,10 @@ tool_xui_restore() {
   fi
   local i=1
   for entry in "${backups[@]}"; do
-    echo "  $i $entry"
+    _tool_option "$i" "$entry" '' plain
     i=$((i + 1))
   done
-  echo "  0 返回"
+  _tool_option 0 '返回' '' plain
   local choice dir=""
   printf '选要验证的备份编号：'
   IFS=$' \t' read -r choice || return 2
@@ -1652,6 +1685,8 @@ tool_xui_restore() {
 # 先验证完整性，危险确认后先备份现状，恢复后验证，失败退回现状备份。
 tool_xui_restore_dir() {
   local dir="$1"
+  # 验证要 sqlite3 查完整性：缺失先补装，不让用户选了恢复被挡回
+  tool_xui_ensure_sqlite3 || true
   if ! tool_xui_verify_backup "$dir"; then
     echo "验证未通过：这份备份不能标可直接恢复，已停止，没有动现有 3x-ui。" >&2
     tool_history run "xui restore verify-failed"
@@ -2082,7 +2117,7 @@ tool_xui_center() {
     fi
     if tool_xui_native_cmd >/dev/null 2>&1; then
       echo "3x-ui 已安装。回车=原生 x-ui 菜单；输入 2=搭子管理中心（备份菜单 6 / 恢复菜单 7 在那里）"
-      printf '请选择 [回车原生 / 2 搭子管理中心]：'
+      _tool_prompt '请选择 [回车原生 / 2 搭子管理中心]：'
       local _xc; IFS=$' \t' read -r _xc || _xc=""
       if [ "$_xc" = "2" ]; then tool_xui_center_menu; return $?; fi
       tool_xui_native
@@ -2128,19 +2163,19 @@ tool_xui_center_menu() {
   while true; do
     echo "== 3x-ui 管理中心 =="
     if [ "$installed" -eq 1 ]; then
-      echo "  1 安装（本机已装，不覆盖安装）"
+      _tool_option 1 '安装（本机已装，不覆盖安装）' '' plain
     else
-      echo "  1 安装 3x-ui（官方 install.sh 最新版，未装推荐先选这个）"
+      _tool_option 1 '安装 3x-ui（官方 install.sh 最新版，未装推荐先选这个）' recommended plain
     fi
-    echo "  2 运行状态（面板/Xray/服务/日志摘要，只读）"
-    echo "  3 服务管理（启动/停止/重启，确认后执行）"
-    echo "  4 端口检查（面板端口与业务端口分开，只读）"
-    echo "  5 安全检查（版本/入口暴露/2FA，只读，确认不了明说）"
-    echo "  6 备份（数据库+配置+证书到状态目录并校验）"
-    echo "  7 恢复验证（先验完整性，真正恢复危险确认+先备份现状）"
-    echo "  8 更新检查（只查不自动升级）"
-    echo "  0 返回"
-    printf '请选择 [0-8]：'
+    _tool_option 2 '运行状态（面板/Xray/服务/日志摘要，只读）' '' plain
+    _tool_option 3 '服务管理（启动/停止/重启，确认后执行）' '' plain
+    _tool_option 4 '端口检查（面板端口与业务端口分开，只读）' '' plain
+    _tool_option 5 '安全检查（版本/入口暴露/2FA，只读，确认不了明说）' '' plain
+    _tool_option 6 '备份（数据库+配置+证书到状态目录并校验）' '' plain
+    _tool_option 7 '恢复验证（先验完整性，真正恢复危险确认+先备份现状）' danger plain
+    _tool_option 8 '更新检查（只查不自动升级）' '' plain
+    _tool_option 0 '返回' '' plain
+    _tool_prompt '请选择 [0-8]：'
     if ! IFS=$' \t' read -r choice; then echo ""; return 0; fi
     rc=0
     case "$choice" in
@@ -3168,39 +3203,39 @@ tool_archive_installed_menu() { # $1=id
         if [ -f "$CADDY_CONF" ]; then echo "配置：$CADDY_CONF（已有，部署/升级不覆盖）"
         else echo "配置：还没有 $CADDY_CONF，部署服务时会生成默认站点配置"; fi
         echo "日志：journalctl -u caddy -f"
-        echo "  [1] 部署/修复 systemd 服务（开机自启、自动重启、验证配置；已有配置不覆盖）"
-        echo "  [2] 重启 Caddy 服务"
-        echo "  [3] 停止 Caddy 服务（站点会打不开）"
-        echo "  [4] 验证 Caddyfile 配置"
-        echo "  [5] 升级到官方最新版（备份旧程序、原子替换、验证、失败回滚；配置不动）"
+        _tool_option 1 '部署/修复 systemd 服务（开机自启、自动重启、验证配置；已有配置不覆盖）'
+        _tool_option 2 '重启 Caddy 服务'
+        _tool_option 3 '停止 Caddy 服务（站点会打不开）' danger
+        _tool_option 4 '验证 Caddyfile 配置'
+        _tool_option 5 '升级到官方最新版（备份旧程序、原子替换、验证、失败回滚；配置不动）'
         ;;
       nezha)
         local nz_conf nz_server=""
         nz_conf=$(tool_sysroot_path /etc/nezha-agent/config.yml)
         [ -s "$nz_conf" ] && nz_server=$(sed -n 's/^[[:space:]]*server:[[:space:]]*//p' "$nz_conf" | head -1 | tr -d "\"' " | cut -d# -f1)
         echo "配置：$nz_conf（$([ -s "$nz_conf" ] && echo "已有，面板 ${nz_server:-无法确认}，升级/重启不改动" || echo '还没有，选 4 配置' )）"
-        echo "  [1] 重启 nezha-agent 服务"
-        echo "  [2] 停止 nezha-agent 服务（面板会显示这台机器离线）"
-        echo "  [3] 升级到官方最新版（备份旧程序、原子替换、验证、失败回滚；配置不动）"
-        echo "  [4] 编辑配置并安装/启动服务（打开现有配置，不改就不动）"
+        _tool_option 1 '重启 nezha-agent 服务'
+        _tool_option 2 '停止 nezha-agent 服务（面板会显示这台机器离线）' danger
+        _tool_option 3 '升级到官方最新版（备份旧程序、原子替换、验证、失败回滚；配置不动）'
+        _tool_option 4 '编辑配置并安装/启动服务（打开现有配置，不改就不动）'
         ;;
       ddns)
         echo "Web 界面只绑本机 http://127.0.0.1:9876，远程 VPS 先在自己电脑开 SSH 隧道再打开："
         echo "  ssh -L 9876:127.0.0.1:9876 root@你的VPS地址"
         echo "  然后浏览器打开 http://127.0.0.1:9876"
-        echo "  [1] 重启 ddns-go 服务（没在跑时会启动，重启后验证运行）"
-        echo "  [2] 停止 ddns-go 服务（停了就不再更新解析）"
-        echo "  [3] 升级到官方最新版（备份旧程序、原子替换、验证、失败回滚；配置不动）"
+        _tool_option 1 '重启 ddns-go 服务（没在跑时会启动，重启后验证运行）'
+        _tool_option 2 '停止 ddns-go 服务（停了就不再更新解析）' danger
+        _tool_option 3 '升级到官方最新版（备份旧程序、原子替换、验证、失败回滚；配置不动）'
         if [ "$unit_exists" -eq 1 ]; then
-          echo "  [4] 查看服务日志（最近 30 行）"
+          _tool_option 4 '查看服务日志（最近 30 行）'
         else
-          echo "  [4] 装成后台常驻服务并启动（开机自启、断开 SSH 也不停）"
-          echo "  [5] 前台运行（Ctrl-C 或断开 SSH 就会停，停了就不再更新解析）"
+          _tool_option 4 '装成后台常驻服务并启动（开机自启、断开 SSH 也不停）'
+          _tool_option 5 '前台运行（Ctrl-C 或断开 SSH 就会停，停了就不再更新解析）'
         fi
         ;;
     esac
-    echo "  [0] 返回（不做任何改动）"
-    printf '请选择：'
+    _tool_option 0 '返回（不做任何改动）'
+    _tool_prompt '请选择：'
     IFS=$' \t' read -r choice || return "$last_rc"
     case "$choice" in
       0|"") echo "已返回，没有改动 $cmd_name。"; return "$last_rc" ;;
@@ -3413,10 +3448,10 @@ tool_run_archive() {
            tool_nezha_configure_service "$bin"; rc=$? ;;
     caddy) "$bin" version
            echo "Caddy 已安装到系统，以后直接敲 caddy。"
-           echo "  [1] 部署为 systemd 服务（开机自启、崩溃自动重启、日志 journal；默认站点 :80，已有 Caddyfile 不覆盖，部署前验证配置）"
-           echo "  [2] 输入 caddy 参数直接运行（原有方式，如 run --config Caddyfile）"
-           echo "  [0] 返回（只装程序，不部署服务）"
-           printf '请选择 [0-2，回车=1]：'; IFS=$' \t' read -r args || args=""
+           _tool_option 1 '部署为 systemd 服务（开机自启、崩溃自动重启、日志 journal；默认站点 :80，已有 Caddyfile 不覆盖，部署前验证配置）' recommended
+           _tool_option 2 '输入 caddy 参数直接运行（原有方式，如 run --config Caddyfile）'
+           _tool_option 0 '返回（只装程序，不部署服务）'
+           _tool_prompt '请选择 [0-2，回车=1]：'; IFS=$' \t' read -r args || args=""
            case "${args:-1}" in
              1) tool_caddy_deploy_service; rc=$? ;;
              2) echo "常用法：反代先写 Caddyfile（例：example.com { reverse_proxy 127.0.0.1:8080 }），再 run --config Caddyfile（自动 HTTPS，域名须先解析到本机）"
@@ -3490,13 +3525,13 @@ tool_docker() {
     if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
       systemctl cat docker.service >/dev/null 2>&1 && _unit="yes" || _unit="no"
     fi
-    if [ "$_unit" = "no" ]; then
-      echo "结论：Docker 命令在，但 docker.service 服务单元不存在——多半只装了 Docker 客户端、没装守护进程，所以启动不了。下一步：装完整 Docker（重跑本入口走官方 apt 源装 docker-ce，或 apt-get install -y docker.io），装完 systemctl enable --now docker，再 docker ps 验证。" >&2
-    else
+    if [ "$_unit" != "no" ]; then
       echo "结论：Docker 服务启动失败，守护进程没跑起来（上面英文报错就是连不上守护进程）。下一步：systemctl status docker 看失败原因，journalctl -u docker -n 50 看日志；常见是 daemon.json 写错、磁盘满或内核/容器环境不支持，修好后 systemctl restart docker 再 docker ps 验证。" >&2
+      tool_history docker "start-failed unit=${_unit:-unknown}"
+      return 1
     fi
-    tool_history docker "start-failed unit=${_unit:-unknown}"
-    return 1
+    # 只装了客户端：落入下面完整安装（官方 apt 源，装前模拟防卸载）
+    echo "检测到只装了 Docker 客户端、没装守护进程（docker.service 不存在），下面补装完整 Docker。"
   fi
   [ "$(id -u)" = 0 ] || { echo "安装 Docker 需要 root。" >&2; return 2; }
   tool_require_fn confirm_danger "安装 Docker" || return 1
@@ -3754,8 +3789,11 @@ tool_acme() {
   while true; do
     echo ""
     echo "acme.sh — SSL 证书申请与自动续期"
-    echo "  [1] 申请证书    [2] 查看已有证书    [3] 续期全部    [0] 返回"
-    printf '请选择：'; local choice; IFS=$' \t' read -r choice || return 0
+    _tool_option 1 '申请证书'
+    _tool_option 2 '查看已有证书'
+    _tool_option 3 '续期全部'
+    _tool_option 0 '返回'
+    _tool_prompt '请选择：'; local choice; IFS=$' \t' read -r choice || return 0
     case "$choice" in
       0|"") return 0 ;;
       2) "$acme" --home "$home" --list ;;
@@ -3793,9 +3831,12 @@ tool_acme() {
           echo "邮箱格式不对：$email，已取消本次申请（改对再来，或回车跳过邮箱）。"
           continue
         fi
-        echo "验证方式：[1] 独立模式（80 端口空闲、域名已解析到本机） [2] 网站目录 [3] Cloudflare DNS"
+        echo "验证方式："
+        _tool_option 1 '独立模式（80 端口空闲、域名已解析到本机）' recommended
+        _tool_option 2 '网站目录'
+        _tool_option 3 'Cloudflare DNS'
         while true; do
-          printf '请选择 [1]：'; IFS=$' \t' read -r method || method=""
+          _tool_prompt '请选择 [1]：'; IFS=$' \t' read -r method || method=""
           case "${method:-1}" in
             1|2|3) method="${method:-1}"; break ;;
             *) echo "没看懂「$method」，请输入 1、2 或 3（不会默认独立模式）。" ;;
@@ -3866,13 +3907,6 @@ tool_acme() {
                    fi ;;
               esac
             fi
-            if [ -n "$cert_group" ]; then
-              chmod 750 "$certdir" 2>/dev/null && chgrp "$cert_group" "$certdir" 2>/dev/null || true
-              echo "证书目录权限：750、私钥 640、组 $cert_group（$svc 以 $svc_user 运行，只给该服务组读，私钥不全局可读）。"
-            else
-              chmod 700 "$certdir" 2>/dev/null || true
-              echo "证书目录权限：700、私钥 600（${svc:+$svc 以 root 运行，}只 root 可读，私钥不全局可读）。"
-            fi
             echo "续期后自动重载：${reload:-未检测到 nginx/caddy/x-ui，续期后请手动重载用证书的服务（nginx: systemctl reload nginx；caddy: systemctl reload caddy；3x-ui: systemctl restart x-ui）}"
             # reloadcmd 始终带权限修复（续期重写文件后先修权限再重载）
             local reload_full; reload_full=$(tool_acme_perm_cmd "$certdir" "$cert_group")
@@ -3896,6 +3930,16 @@ tool_acme() {
                 *) _deploy_ok=0
                    echo "不覆盖：新证书原件在 $home 里，$certdir 保持原样；确认要换再重跑部署。" ;;
               esac
+            fi
+            # 目录权限在覆盖确认后才改：拒绝覆盖时目录保持原样
+            if [ "$_deploy_ok" -eq 1 ]; then
+              if [ -n "$cert_group" ]; then
+                chmod 750 "$certdir" 2>/dev/null && chgrp "$cert_group" "$certdir" 2>/dev/null || true
+                echo "证书目录权限：750、私钥 640、组 $cert_group（$svc 以 $svc_user 运行，只给该服务组读，私钥不全局可读）。"
+              else
+                chmod 700 "$certdir" 2>/dev/null || true
+                echo "证书目录权限：700、私钥 600（${svc:+$svc 以 root 运行，}只 root 可读，私钥不全局可读）。"
+              fi
             fi
             local install_rc=1
             if [ "$_deploy_ok" -ne 1 ]; then
@@ -4254,4 +4298,212 @@ EOF
       return 2
       ;;
   esac
+}
+
+# ---------- 首次使用 / 术语 / 自更新检查 / 自身日志封顶（5.2.0）----------
+# 这组函数只写搭子自己的状态目录（标记/缓存/日志），不改系统配置。
+# 状态目录口径与 state.sh 一致：优先用 state.sh 的函数，单独 source
+# 本文件（测试）时按同一约定推导，不另 invent 一套路径。
+tool_state_dir_resolve() {
+  if declare -F state_dir >/dev/null 2>&1; then state_dir; return 0; fi
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+    echo "$VPSDAZI_STATE_DIR"
+  elif [ "$(id -u 2>/dev/null || echo 1000)" = "0" ]; then
+    echo "/var/lib/vpsdazi"
+  elif [ -n "${XDG_STATE_HOME:-}" ]; then
+    echo "$XDG_STATE_HOME/vpsdazi"
+  else
+    echo "${HOME:-/nonexistent-home}/.local/state/vpsdazi"
+  fi
+}
+tool_state_ensure() { # 成功 echo 状态目录；软链接/建不了返回 1
+  local _dir
+  if declare -F state_ensure_dir >/dev/null 2>&1; then state_ensure_dir; return $?; fi
+  _dir=$(tool_state_dir_resolve)
+  [ ! -L "$_dir" ] || return 1
+  mkdir -p "$_dir" 2>/dev/null || return 1
+  chmod 700 "$_dir" 2>/dev/null || return 1
+  echo "$_dir"
+}
+# 状态目录里写一个小文件（原子替换、600、拒绝软链接目标）
+tool_state_write_file() { # <文件名> <内容>
+  local _name="$1" _dir _tmp
+  case "$_name" in ''|*/*|.*) return 2 ;; esac
+  _dir=$(tool_state_ensure) || return 1
+  [ ! -L "$_dir/$_name" ] || return 1
+  _tmp=$(mktemp "$_dir/.tool-state.XXXXXX") || return 1
+  if ! printf '%s\n' "$2" > "$_tmp"; then rm -f "$_tmp"; return 1; fi
+  chmod 600 "$_tmp" 2>/dev/null
+  if ! mv "$_tmp" "$_dir/$_name"; then rm -f "$_tmp"; return 1; fi
+  return 0
+}
+
+# 首次打开三句话：只显示一次。已有使用记录的老用户（升级上来）
+# 直接记为已看过，不重复打扰。标记写失败不阻塞首页。
+tool_first_use_intro() {
+  local _dir
+  _dir=$(tool_state_ensure) || return 0
+  [ -f "$_dir/welcome-seen.txt" ] && return 0
+  if [ -s "$_dir/history.log" ] || [ -s "$_dir/managed.tsv" ] \
+     || { [ -d "$_dir/backups" ] && [ -n "$(ls -A "$_dir/backups" 2>/dev/null)" ]; }; then
+    tool_state_write_file welcome-seen.txt "seen existing-user" || true
+    return 0
+  fi
+  echo ""
+  # 长句按终端宽度折行（ui.sh 已加载时），窄屏不溢出；独立
+  # source 本文件时退回整行，语义不变。
+  if declare -F ui_dim >/dev/null 2>&1; then
+    ui_dim "第一次打开，先说三句：这是帮你把 VPS 配好、用好、管好的搭子，改动前会先确认、改后会验证。" 2
+    ui_dim "拿不准就直接回车：回车等于选推荐项，推荐项都是相对稳妥的选法。" 2
+    ui_dim "不想做某一步不用硬做：每步最后都有「跳过这步，不设置」，选它就保持现状。" 2
+  else
+    echo "  第一次打开，先说三句：这是帮你把 VPS 配好、用好、管好的搭子，改动前会先确认、改后会验证。"
+    echo "  拿不准就直接回车：回车等于选推荐项，推荐项都是相对稳妥的选法。"
+    echo "  不想做某一步不用硬做：每步最后都有「跳过这步，不设置」，选它就保持现状。"
+  fi
+  tool_state_write_file welcome-seen.txt "seen $(date '+%Y-%m-%d' 2>/dev/null)" || true
+  return 0
+}
+
+# 术语第一次出现时解释一句，之后不再刷屏（每词只解释一次，
+# 记录在状态目录 terms-seen.txt）。已解释过返回 1 且不打印。
+tool_term_explain_once() { # <术语 token，见 detect_term_explain>
+  local _term="${1:-}" _dir _line
+  declare -F detect_term_explain >/dev/null 2>&1 || return 1
+  _line=$(detect_term_explain "$_term") || return 1
+  _dir=$(tool_state_ensure) || { echo "  $_line"; return 0; }
+  if [ -f "$_dir/terms-seen.txt" ] && grep -qx "$_term" "$_dir/terms-seen.txt" 2>/dev/null; then
+    return 1
+  fi
+  echo "  $_line"
+  if [ ! -L "$_dir/terms-seen.txt" ]; then
+    printf '%s\n' "$_term" >> "$_dir/terms-seen.txt" 2>/dev/null || true
+    chmod 600 "$_dir/terms-seen.txt" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# 版本比较：$1 是否比 $2 新（只认 x.y.z 数字段，非法返回 1）
+tool_version_newer() {
+  case "$1" in *[!0-9.]*|'') return 1 ;; esac
+  case "$2" in *[!0-9.]*|'') return 1 ;; esac
+  awk -v a="$1" -v b="$2" 'BEGIN{
+    na=split(a,x,"."); nb=split(b,y,"."); n=(na>nb?na:nb)
+    for(i=1;i<=n;i++){ xi=(i<=na?x[i]+0:0); yi=(i<=nb?y[i]+0:0)
+      if(xi>yi) exit 0; if(xi<yi) exit 1 }
+    exit 1 }'
+}
+
+# 自更新检查：打开首页时静默查一次新版，有新版只提示一行，
+# 不自动更新、不收集信息（只发一个普通 HTTPS 请求读发行入口的
+# 版本号，不带机器信息）。每天最多联网一次：结果记在状态目录
+# update-check.txt，当天再打开只读缓存。失败静默、不阻塞首页
+# （连接超时 2 秒、总超时 3 秒）。关掉它：VPSDAZI_NO_UPDATE_CHECK=1。
+# 测试模式不真联网：用 VPSDAZI_UPDATE_FIXTURE_FILE 指向假
+# install.sh 文本，或 VPSDAZI_UPDATE_FIXTURE_FAIL=1 模拟失败。
+tool_self_update_notice() {
+  [ "${VPSDAZI_NO_UPDATE_CHECK:-}" = "1" ] && return 0
+  local _cur="${VPSDAZI_VERSION:-}"
+  case "$_cur" in *[!0-9.]*|'') return 0 ;; esac
+  local _dir _today _cache_date="" _latest=""
+  _dir=$(tool_state_ensure) || return 0
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_TEST_TODAY:-}" ]; then
+    _today="$VPSDAZI_TEST_TODAY"
+  else
+    _today=$(date '+%Y-%m-%d' 2>/dev/null) || return 0
+  fi
+  if [ -f "$_dir/update-check.txt" ] && [ ! -L "$_dir/update-check.txt" ]; then
+    _cache_date=$(sed -n 's/^date=//p' "$_dir/update-check.txt" 2>/dev/null | head -n1)
+    _latest=$(sed -n 's/^latest=//p' "$_dir/update-check.txt" 2>/dev/null | head -n1)
+  fi
+  if [ "$_cache_date" != "$_today" ]; then
+    _latest=""
+    local _body=""
+    if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+      if [ "${VPSDAZI_UPDATE_FIXTURE_FAIL:-}" = "1" ]; then
+        _body=""
+      elif [ -n "${VPSDAZI_UPDATE_FIXTURE_FILE:-}" ] && [ -f "$VPSDAZI_UPDATE_FIXTURE_FILE" ]; then
+        _body=$(cat "$VPSDAZI_UPDATE_FIXTURE_FILE" 2>/dev/null)
+      else
+        return 0
+      fi
+    elif command -v curl >/dev/null 2>&1; then
+      _body=$(curl -fsS --connect-timeout 2 --max-time 3 \
+        https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh 2>/dev/null) || _body=""
+    fi
+    _latest=$(printf '%s\n' "$_body" \
+      | sed -n 's/^VPSDAZI_RELEASE_VERSION="\([0-9][0-9.]*\)".*/\1/p' | head -n1)
+    case "$_latest" in *[!0-9.]*|'') _latest="" ;; esac
+    tool_state_write_file update-check.txt "date=$_today
+latest=$_latest" || true
+  fi
+  if [ -n "$_latest" ] && tool_version_newer "$_latest" "$_cur"; then
+    if declare -F ui_dim >/dev/null 2>&1; then
+      ui_dim "提示：联网查版本发现新版 v$_latest（当前 v$_cur），不会自动更新；想更新就退出后重跑一行安装：bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)" 2
+    else
+      echo "  提示：联网查版本发现新版 v$_latest（当前 v$_cur），不会自动更新；想更新就退出后重跑一行安装：bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)"
+    fi
+  fi
+  return 0
+}
+
+# 搭子自身日志封顶：history/managed 与 logs/ 下的 apt 等日志
+# 超过上限只保留最近一段（按行对齐，不留半行），logs/ 里文件
+# 超过 20 个删最旧的。只动状态目录内的普通文件：软链接不碰、
+# backups/ 配置备份不碰、用户自己的文件不碰。静默执行，
+# 任一步失败跳过该文件、不阻塞首页。
+tool_state_log_trim_one() { # <文件> <上限字节> <保留字节>
+  local _f="$1" _cap="$2" _keep="$3" _size _tmp
+  [ -f "$_f" ] && [ ! -L "$_f" ] || return 0
+  _size=$(stat -c %s "$_f" 2>/dev/null) || return 0
+  case "$_size" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$_size" -gt "$_cap" ] || return 0
+  _tmp=$(mktemp "$(dirname "$_f")/.trim.XXXXXX") || return 0
+  if ! tail -c "$_keep" "$_f" > "$_tmp" 2>/dev/null; then rm -f "$_tmp"; return 0; fi
+  # 去掉被截断的第一行残片；整文件只有一行时保留原样尾部
+  if [ "$(wc -l < "$_tmp" 2>/dev/null || echo 0)" -gt 1 ]; then
+    tail -n +2 "$_tmp" > "$_tmp.lines" 2>/dev/null && mv "$_tmp.lines" "$_tmp"
+  fi
+  chmod 600 "$_tmp" 2>/dev/null
+  mv "$_tmp" "$_f" 2>/dev/null || rm -f "$_tmp"
+  return 0
+}
+tool_state_logs_trim() {
+  local _dir _cap_hist=2097152 _keep_hist=1048576
+  local _cap_managed=4194304 _keep_managed=2097152
+  local _cap_log=1048576 _keep_log=524288
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_TEST_LOG_CAP_BYTES:-}" ]; then
+    case "$VPSDAZI_TEST_LOG_CAP_BYTES" in
+      *[!0-9]*|'') ;;
+      *) _cap_hist=$VPSDAZI_TEST_LOG_CAP_BYTES; _keep_hist=$((_cap_hist / 2))
+         _cap_managed=$_cap_hist; _keep_managed=$_keep_hist
+         _cap_log=$_cap_hist; _keep_log=$_keep_hist ;;
+    esac
+  fi
+  _dir=$(tool_state_ensure) || return 1
+  # 生产状态目录形状不对就不动（测试目录由测试自己负责）
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then
+    case "$_dir" in */vpsdazi) ;; *) return 1 ;; esac
+  fi
+  tool_state_log_trim_one "$_dir/history.log" "$_cap_hist" "$_keep_hist"
+  tool_state_log_trim_one "$_dir/managed.tsv" "$_cap_managed" "$_keep_managed"
+  if [ -d "$_dir/logs" ] && [ ! -L "$_dir/logs" ]; then
+    local _f _count=0 _mtime
+    for _f in "$_dir/logs"/*; do
+      [ -f "$_f" ] && [ ! -L "$_f" ] || continue
+      tool_state_log_trim_one "$_f" "$_cap_log" "$_keep_log"
+      _count=$((_count + 1))
+    done
+    if [ "$_count" -gt 20 ]; then
+      # 按修改时间从旧到新删多出的，只删 logs/ 里的普通文件
+      for _f in "$_dir/logs"/*; do
+        [ -f "$_f" ] && [ ! -L "$_f" ] || continue
+        _mtime=$(stat -c %Y "$_f" 2>/dev/null) || continue
+        printf '%s\t%s\n' "$_mtime" "$_f"
+      done | sort -n | head -n "$((_count - 20))" | cut -f2- | while IFS= read -r _f; do
+        case "$_f" in "$_dir/logs"/*) [ ! -L "$_f" ] && rm -f "$_f" ;; esac
+      done
+    fi
+  fi
+  return 0
 }
