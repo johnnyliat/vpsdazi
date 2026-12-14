@@ -297,8 +297,12 @@ backup_file() {
   if [ "$sha" != "none" ] && [ -f "$dir/backups/manifest.tsv" ]; then
     local _exist
     _exist=$(awk -F'\t' -v p="$path" -v h="$sha" -v m="$_meta" '$1==p && $3==h && $6==m {d=$2} END{print d}' "$dir/backups/manifest.tsv")
-    if [ -n "$_exist" ] && { [ -f "$_exist" ] || [ -L "$_exist" ]; } && [ "$(_state_sha256 "$_exist")" = "$sha" ] \
-       && { [ "$_type" != "symlink" ] || [ "$(readlink "$_exist" 2>/dev/null)" = "$link_target" ]; }; then
+    # 软链接去重只认链接目标本身：相对链接（如 /etc/localtime ->
+    # ../usr/share/zoneinfo/UTC）复制到备份目录后相对目标失效，
+    # 按内容校验和比必然对不上，不能据此判备份坏/重复备份。
+    if [ -n "$_exist" ] && { [ -f "$_exist" ] || [ -L "$_exist" ]; } \
+       && { { [ "$_type" = "symlink" ] && [ -L "$_exist" ] && [ "$(readlink "$_exist" 2>/dev/null)" = "$link_target" ]; } \
+            || { [ "$_type" != "symlink" ] && [ "$(_state_sha256 "$_exist")" = "$sha" ]; }; }; then
       _state_unlock; echo "$_exist"; return 0
     fi
   fi
@@ -318,8 +322,15 @@ backup_file() {
     _state_unlock
     return 1
   fi
-  # 登记后复核：备份文件校验和与原文件一致才算备份完成
-  if [ "$sha" != "none" ] && [ "$(_state_sha256 "$dest")" != "$sha" ]; then
+  # 登记后复核：普通文件比校验和；软链接比链接目标（相对链接在
+  # 备份目录里解引用不到原目标，按内容比会误报校验失败）。
+  if [ "$_type" = "symlink" ]; then
+    if [ ! -L "$dest" ] || [ "$(readlink "$dest" 2>/dev/null)" != "$link_target" ]; then
+      echo "备份校验失败：备份的软链接目标与原链接不一致：$dest" >&2
+      _state_unlock
+      return 1
+    fi
+  elif [ "$sha" != "none" ] && [ "$(_state_sha256 "$dest")" != "$sha" ]; then
     echo "备份校验失败：备份文件与原文件校验和不一致：$dest" >&2
     _state_unlock
     return 1

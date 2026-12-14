@@ -29,8 +29,9 @@ with tempfile.TemporaryDirectory(prefix='vpsdazi-v210-') as temp:
     for path in [ROOT/'bin/vpsdazi',ROOT/'install.sh',*ROOT.glob('core/*.sh'),*ROOT.glob('scripts/*.sh'),*ROOT.glob('tests/*.sh')]:
         check('Bash syntax '+str(path.relative_to(ROOT)),run('bash','-n',str(path)).returncode==0)
     rows=[l.split('\t') for l in (ROOT/'catalog/tools.tsv').read_text().splitlines() if l and not l.startswith('#')]
-    check('43 catalogue rows / unique IDs / 22 fields',len(rows)==43 and len({r[0] for r in rows})==43 and all(len(r)==22 and all(r) for r in rows))
-    check('version 5.0.1',run('bash','bin/vpsdazi','--version').stdout.strip()=='vpsdazi 5.0.1')
+    check('44 catalogue rows / unique IDs / 22 fields',len(rows)==44 and len({r[0] for r in rows})==44 and all(len(r)==22 and all(r) for r in rows))
+    check('sui in catalogue restricted panel',any(r[0]=='sui' and r[1]=='06' and r[15]=='restricted' for r in rows))
+    check('version 5.1.0',run('bash','bin/vpsdazi','--version').stdout.strip()=='vpsdazi 5.1.0')
     for w in (40,60,80):
         for mode, cmd, data in [('home',[], '0\n'),('toolbox',['toolbox'],''),('plan',['check','--plan'],'')]:
             result=run('bash','bin/vpsdazi',*cmd,data=data,extra={**env,'COLUMNS':str(w)})
@@ -44,10 +45,10 @@ with tempfile.TemporaryDirectory(prefix='vpsdazi-v210-') as temp:
     check('numeric input 01 accepted / non-tty refusal and return',result.returncode==0 and '不是交互终端' in result.stdout and '[10] acme.sh' in result.stdout)
     result=run('bash','bin/vpsdazi','check',extra=env)
     check('non-PTY wizard refuses write',result.returncode!=0 and '没有交互终端' in result.stdout)
-    for id in ('tcpquality','nodequality','tcpfit','warp','unlock-media','netquality','hardwarequality','yabs','ecs','docker','caddy','nezha','ddns','restic','rclone','acme'):
+    for id in ('tcpquality','nodequality','tcpfit','warp','unlock-media','netquality','hardwarequality','yabs','ecs','docker','caddy','nezha','ddns','restic','rclone','acme','sui'):
         result=run('bash','bin/vpsdazi','run',id,extra=env)
         check('open tool non-tty refusal '+id,result.returncode==2 and '交互终端' in result.stdout)
-    check('catalogue open statuses',all(r[15]=='restricted' for r in rows if r[0] in ('tcpquality','nodequality','tcpfit','warp','unlock-media','netquality','hardwarequality','yabs','ecs','docker','caddy','nezha','ddns','restic','rclone')) and all(r[15]=='enabled' for r in rows if r[0] in ('ssh-key','fail2ban')) and all(r[15]=='reviewed' for r in rows if r[0]=='acme'))
+    check('catalogue open statuses',all(r[15]=='restricted' for r in rows if r[0] in ('tcpquality','nodequality','tcpfit','warp','unlock-media','netquality','hardwarequality','yabs','ecs','docker','caddy','nezha','ddns','restic','rclone','sui')) and all(r[15]=='enabled' for r in rows if r[0] in ('ssh-key','fail2ban')) and all(r[15]=='reviewed' for r in rows if r[0]=='acme'))
     check('no held statuses left',not any(r[15] in ('reference','reviewed-closed') for r in rows))
     for id in ('dd-reinstall','kernel-change'):
         check('danger excluded '+id,run('bash','bin/vpsdazi','run',id,extra=env).returncode==2)
@@ -70,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix='vpsdazi-v210-') as temp:
     check('local install',result.returncode==0)
     print(result.stdout,end='')
     binary=t/'prefix/bin/vpsdazi'
-    check('installed version',binary.exists() and run('bash',str(binary),'--version').stdout.strip()=='vpsdazi 5.0.1')
+    check('installed version',binary.exists() and run('bash',str(binary),'--version').stdout.strip()=='vpsdazi 5.1.0')
     result=run('bash','install.sh','--local','--no-run',cwd=src,extra=instenv)
     check('idempotent same version',result.returncode==0 and '已是当前版本' in result.stdout)
     current=t/'prefix/lib/vpsdazi/current'

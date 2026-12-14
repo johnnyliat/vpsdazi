@@ -65,6 +65,17 @@
 | 首页排版 80/60/40 列 | PASS | N/A | PASS（80 列） | AWS 真实终端 80 列渲染正常，v5.0.0/BBR 已开/真实状态 |
 | 卸载 | PASS | NOT TESTED | NOT TESTED | 只卸搭子本身 |
 
+### 5.1.0 待验收（新增/变更项，历史 PASS 不覆盖本节）
+
+| 项目 | 本地模拟 | CI 容器 | 真机 | 备注 |
+| --- | --- | --- | --- | --- |
+| 第 7 步防火墙三层说明 + 放行四选一 | NOT TESTED | NOT TESTED | NOT TESTED | 只 SSH / SSH+80/443（新机默认）/ 再加已开全部端口（已有业务默认）/ 暂不启用；规则核对全通过直接生效、异常才第二终端验证，待真机逐项验 |
+| 菜单去重 | NOT TESTED | NOT TESTED | NOT TESTED | 常用精选 1–10 不在分类 11–18 重复、分类间不重复，待菜单逐项核对 |
+| s-ui（分类 15） | NOT TESTED | NOT TESTED | NOT TESTED | 未装官方 install.sh 装最新版、已装进原生 s-ui 菜单，待真机验 |
+| 第三方官方最新版原生运行 | NOT TESTED | NOT TESTED | NOT TESTED | 3x-ui/IPQuality（-I）/TcpQuality/NodeQuality/tcpfit/WARP/流媒体解锁/NextTrace/Speedtest/acme 及分类内 NetQuality（-N）/HardwareQuality（-H）/YABS/ECS 等官方命令原样、原生交互、报告当场选，待逐项真跑 |
+| 界面/README 官方最新版文案 | NOT TESTED | NOT TESTED | NOT TESTED | 工具说明卡、首页详细说明九步顺序与三层四选一文案，待终端渲染核对 |
+| 5.1.0 一行安装 | NOT TESTED | NOT TESTED | BLOCKED | install.sh 版本号已升 5.1.0，PIN commit 与 MANIFEST 待定版后填入并复验，定版前不冒充可装 |
+
 ## 填写规则
 
 - 每次验收更新对应行：状态、环境版本、日期写进备注；FAIL 必须附问题与复现。

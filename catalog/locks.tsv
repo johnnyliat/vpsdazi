@@ -1,29 +1,34 @@
 # id	kind	repo	commit_or_version	path_or_url	sha256	args	env	impact	arch
-xui	script	MHSanaei/3x-ui	a799a77269b117901457aaee88db963c04d08c00	install.sh	9ccb6639d8cb7d268a161d4f9a668116d504cfb47df88fe3fc69d4ad3b972c72	v3.12.0		联网下载 3x-ui v3.12.0 发布包并安装到系统（装服务、生成随机面板账号密码和访问路径）；面板是管理入口，装完必须保护好端口和凭据	any
-ipquality	script	xykt/IPQuality	7eb9bd0be893e9fe639afa1f0978242ddbd80309	ip.sh	7e2004d84d42d154da92ddcf24fc0408eea18992d38e5e17aeec528d11f46363	-p -y		只测本机出口IP（Check.Place菜单的-I是菜单选择符，不是ip.sh参数）；-p隐私模式不生成在线报告链接，计数与第三方IP库查询关不掉；依赖由搭子在运行前 apt 自动补齐，-y 保证上游不弹 y/n 卡住 jq/curl/bc/netcat-openbsd/bind9-dnsutils/iproute2；少量流量，不改系统配置	any
-tcpquality	script	ibsgss/TcpQuality	fb421a605f3e9490c49bffdf7048486c88452625	runTcpQuality.sh	b5fbc67029e6c9371a3fc4cc0c191661c419b5e5c06fe475831ca748f94e675f	--no-rank-upload	TCPQUALITY_RAW_BASE=https://raw.githubusercontent.com/ibsgss/TcpQuality/fb421a605f3e9490c49bffdf7048486c88452625	联网下载临时 Debian rootfs 在 chroot 里查三网回程（需 root）；默认仅查线路、不测速、不上传报告；二次下载的 core/rootfs 脚本已钉到同一锁定 commit，rootfs 镜像由其脚本校验	any
-nodequality	script	LloydAsp/NodeQuality	a92fca6c0067df29ddd03fdc2fee6f3000f64545	NodeQuality.sh	4e1b25894cadf908ef61fb0d9ce874a75524c6dafc2ea26f0477107288e0c018			入口脚本锁定，但二次下载动态代码未完整审核：联网下载 BenchOS 临时系统并挂载运行综合测试（需 root），耗时耗流量；二次下载的 Hardware/IP/Net 测试脚本以其上游当时版本为准；测试结果会上传到 api.nodequality.com 生成在线报告	any
-netquality	script	xykt/NetQuality	709e7670e9b2c8be7fa6cfbfb1d606c789dd5ad9	net.sh	6c40fe1ae40d969255cb63075c94882733b82ba43831341eb1aadeea7b1fbfcd	-p -L -S 7 -y		受限模式：-p 不上传报告、-L 低数据跳过测速、-y 自动安装依赖不询问；注意上游可能自动下载安装 NextTrace、speedtest 等未锁定二进制到系统目录，入口锁定但二次下载未完整审核；计数请求关不掉；回程检测逐个目标追踪、可能十几分钟以上，少量流量	any
-hardwarequality	script	xykt/HardwareQuality	229e1934dc4681c4e2e304f25996ad85c4025f16	hardware.sh	73e032ef5409e014cca411a71c677a76db19a94ef0a96a73827b41b2059cd86c	-F -p -y		受限快速隐私模式：-F 只采集硬件信息不跑基准成绩、-p 不上传报告（连带跳过 Geekbench/GPU 成绩）、-y 自动安装依赖不询问（搭子另在运行前 apt 静默补齐）；入口锁定，但二次下载数据以其上游当时版本为准未完整审核；标准/深度/硬盘模式不开放；不改系统配置	any
-tcpfit	script	Kylin010/tcpfit	38fbf5af30daf87735f2ffbc5e0905033ee2b86e	tcpfit.sh	8331cc40950229a3280ce32406330a85b1a3d21ba398a4db3dc7e25c39783741		TCPFIT_NO_TELEMETRY=1	进 tcpfit 菜单做 TCP 调优：会改多项网络参数、自装到 /usr/local/bin/tcpfit；拐点/带宽测试可能耗大量流量（脚本内会先估算并询问）；已关闭其匿名计数请求；改动可用菜单 rollback 回滚	any
-nexttrace	binary	nxtrace/NTrace-core	v1.7.7	https://github.com/nxtrace/NTrace-core/releases/download/v1.7.7/nexttrace_linux_amd64	69d65ad1dfbbf25e7b59247e2c36bbc522b4f38080fe7813269d57acb72b897e			只读路径追踪（需root）；每跳IP发给NextTrace官方API标注	x86_64
-nexttrace	binary	nxtrace/NTrace-core	v1.7.7	https://github.com/nxtrace/NTrace-core/releases/download/v1.7.7/nexttrace_linux_arm64	24779f3c79a6d87b46c9b8b8dff5ffb5f6a781404f706f6c7385fa2bb8d50c8f			只读路径追踪（需root）；每跳IP发给NextTrace官方API标注	aarch64
-speedtest	binary	Ookla	1.2.0	https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz	5690596c54ff9bed63fa3732f818a05dbc2db19ad36ed68f21ca5f64d5cfeeb7			测速耗流量，结果上传Ookla生成链接	x86_64
-speedtest	binary	Ookla	1.2.0	https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-aarch64.tgz	3953d231da3783e2bf8904b6dd72767c5c6e533e163d3742fd0437affa431bd3			测速耗流量，结果上传Ookla生成链接	aarch64
-warp	script	gitlab.com/fscarmen/warp	b706a6dcabf472f7e19cabb08bc360dcffbec2cb	menu.sh	4fc224265e7e6f459eb0b72f6b74f3f95a78256b9c5f2e507953fae14e8c9bf5			入口 menu.sh 锁定校验（官方源已迁 GitLab，GitHub 仓库已不存在），无参进原生菜单装/开关/卸载 WARP，会改出口 IP 与路由、可能影响现有业务；二次下载浮动未完整审核：注册 api.sh、wireguard-go/wireproxy/resolvconf 二进制、warp_unlock 等以 main/latest 为准，运行计数请求关不掉；缺依赖搭子 apt 静默补齐	any
-unlock-media	script	lmc999/RegionRestrictionCheck	b6d4a6f9a87fc6eae6d3e62d0092ececcec8e844	check.sh	9c0ec7f81a39743c91df9636924f7b308b96fbc038b84b95040d6eb48f8da8cd			入口 check.sh 锁定校验，无参进原生区域选择菜单查流媒体/AI 地区解锁，不改系统配置、少量流量；二次下载浮动未完整审核：结尾执行 main/reference/AD 广告脚本、cookies 与 IATA 数据以 main 为准，运行计数请求关不掉；缺依赖（curl/uuidgen/openssl）搭子 apt 静默补齐	any
-acme	script	acmesh-official/acme.sh	b97f768379c96213161ff2f8d2ae8a67dbf0411b	acme.sh	b605e8d65db2002d4c54d1f065d67c3317b7758cf1fe2ebb61bbefc5635d2c7b			锁定3.1.8申请Let's Encrypt证书并自动续期；DNS Token保存在本机600配置	any
-yabs	script	masonr/yet-another-bench-script	77af031702958e401040332b42da9068836e998e	yabs.sh	dd6414ad37460cb6c872a15c79e09dd52cf7fc7f417f664dfba6473b775debf1	-r		标准化跑分耗时耗流量，二次下载预编译二进制无校验	any
-ecs	binary	oneclickvirt/ecs	v0.2.39	https://github.com/oneclickvirt/ecs/releases/download/v0.2.39/goecs_linux_amd64.zip	ba9493e5f3be9b6dd0c47401ddf8eb4af5466bf7d652038d69c992d989eff35d	-menu=false -l zh -upload=false -privacy		综合测评不上传报告，耗时耗流量	x86_64
-ecs	binary	oneclickvirt/ecs	v0.2.39	https://github.com/oneclickvirt/ecs/releases/download/v0.2.39/goecs_linux_arm64.zip	985ac45158438913bddac271c52f4e3d7f3a035366b67220e26c92353213b463	-menu=false -l zh -upload=false -privacy		综合测评不上传报告，耗时耗流量	aarch64
-caddy	binary	caddyserver/caddy	v2.11.9	https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz	5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb			反向代理与自动HTTPS，占80/443	x86_64
-caddy	binary	caddyserver/caddy	v2.11.9	https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_arm64.tar.gz	5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165			反向代理与自动HTTPS，占80/443	aarch64
-nezha	binary	nezhahq/agent	v2.5.2	https://github.com/nezhahq/agent/releases/download/v2.5.2/nezha-agent_linux_amd64.zip	a8a515911cdd7ac5ee17478bcb72532d5a77ad732755c7cf9dca590d1c4636bd			哪吒Agent上报到自有面板	x86_64
-nezha	binary	nezhahq/agent	v2.5.2	https://github.com/nezhahq/agent/releases/download/v2.5.2/nezha-agent_linux_arm64.zip	97774fb79288445e4d4b7d4ffd984b699df9c70ad4cb558710333a8b89be5096			哪吒Agent上报到自有面板	aarch64
-ddns	binary	jeessy2/ddns-go	v6.18.2	https://github.com/jeessy2/ddns-go/releases/download/v6.18.2/ddns-go_6.18.2_linux_x86_64.tar.gz	cbe27f30be6449f22a544e9feb4c964d91e0d55e7570635c61dc5997d75a7b59	-l 127.0.0.1:9876		动态域名，Web界面只绑本机	x86_64
-ddns	binary	jeessy2/ddns-go	v6.18.2	https://github.com/jeessy2/ddns-go/releases/download/v6.18.2/ddns-go_6.18.2_linux_arm64.tar.gz	98ab717c0519096f98dbca59f423092e038e4ced5d284d086438437c3b3a3173	-l 127.0.0.1:9876		动态域名，Web界面只绑本机	aarch64
-restic	binary	restic/restic	v0.20.0	https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2	0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7			加密异地备份，密码丢失无法恢复	x86_64
-restic	binary	restic/restic	v0.20.0	https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_arm64.bz2	1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef			加密异地备份，密码丢失无法恢复	aarch64
-rclone	binary	rclone/rclone	v1.76.1	https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip	76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31			云存储传输，sync会删目标多余文件	x86_64
-rclone	binary	rclone/rclone	v1.76.1	https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-arm64.zip	3eef4b7ed3f71f9d8c37ab63939caafb35f61441819bb91c53b4ce5c1181c698			云存储传输，sync会删目标多余文件	aarch64
-docker	script	docker	官方apt源最新稳定版	install.sh				官方 apt 源安装 Docker 最新稳定版（不钉版本），发布端口可能绕过 UFW	any
+# 5.1.0 起本表只登记官方入口：commit_or_version 一律 latest（官方最推荐命令原样、
+# 最新版、不锁版本），sha256/env 留空不校验不注入；args 只留官方交互入口选择符
+# （Check.Place 的 -I/-N/-H），不加隐私/受限参数。path_or_url 为官方入口完整 URL；
+# 二进制的 {tag}/{version} 在运行时按官方 releases/latest 解析为最新版。
+xui	script	MHSanaei/3x-ui	latest	https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh				官方 install.sh 无参安装/升级 3x-ui 最新版（装服务、生成随机面板账号密码和访问路径）；面板是管理入口，装完必须保护好端口和凭据	any
+sui	script	alireza0/s-ui	latest	https://raw.githubusercontent.com/alireza0/s-ui/master/install.sh				官方 install.sh 无参安装/升级 s-ui 最新版（sing-box 节点面板，装服务并生成面板入口）；面板是管理入口，装完必须保护好端口和凭据	any
+ipquality	script	xykt/IPQuality	latest	https://Check.Place		-I		官方交互入口 bash <(curl -Ls https://Check.Place) -I 原样运行；查询会向第三方数据源发送出口 IP，是否生成在线报告以原生菜单选择为准；少量流量，不改系统配置	any
+tcpquality	script	ibsgss/TcpQuality	latest	https://raw.githubusercontent.com/ibsgss/TcpQuality/main/runTcpQuality.sh				官方 runTcpQuality.sh 无参原样运行（需 root）；测速、报告与后续下载以原生流程当场询问为准，耗时耗流量	any
+nodequality	script	LloydAsp/NodeQuality	latest	https://run.NodeQuality.com				官方入口 bash <(curl -sL https://run.NodeQuality.com) 无参原样运行：下载 BenchOS 临时系统综合测试（需 root），耗时耗流量，结果上传生成在线报告	any
+netquality	script	xykt/NetQuality	latest	https://Check.Place		-N		官方交互入口 bash <(curl -Ls https://Check.Place) -N 原样运行；上游可能自动下载安装 NextTrace、speedtest 等后续程序，报告与测速以原生菜单选择为准，耗时耗流量	any
+hardwarequality	script	xykt/HardwareQuality	latest	https://Check.Place		-H		官方交互入口 bash <(curl -Ls https://Check.Place) -H 原样运行；采集硬件信息，跑分与报告以原生菜单选择为准，不改系统配置	any
+tcpfit	script	Kylin010/tcpfit	latest	https://raw.githubusercontent.com/Kylin010/tcpfit/main/tcpfit.sh				官方 tcpfit.sh 无参进菜单做 TCP 调优：会改多项网络参数、自装到 /usr/local/bin/tcpfit；测试可能耗大量流量（脚本内会先估算并询问）；改动可用菜单 rollback 回滚	any
+nexttrace	binary	nxtrace/NTrace-core	latest	https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_linux_amd64				官方最新版只读路径追踪（需root）；每跳IP发给NextTrace官方API标注	x86_64
+nexttrace	binary	nxtrace/NTrace-core	latest	https://github.com/nxtrace/NTrace-core/releases/latest/download/nexttrace_linux_arm64				官方最新版只读路径追踪（需root）；每跳IP发给NextTrace官方API标注	aarch64
+speedtest	binary	Ookla	latest	https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz				Ookla 官方当前版测速包（官网按版本命名文件，无 latest 别名）；测速耗流量，结果上传Ookla生成链接	x86_64
+speedtest	binary	Ookla	latest	https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-aarch64.tgz				Ookla 官方当前版测速包（官网按版本命名文件，无 latest 别名）；测速耗流量，结果上传Ookla生成链接	aarch64
+warp	script	gitlab.com/fscarmen/warp	latest	https://gitlab.com/fscarmen/warp/-/raw/main/menu.sh				官方 menu.sh 无参进原生菜单装/开关/卸载 WARP，会改出口 IP 与路由、可能影响现有业务；二次下载以官方当时版本为准，缺依赖搭子 apt 静默补齐	any
+unlock-media	script	lmc999/RegionRestrictionCheck	latest	https://raw.githubusercontent.com/lmc999/RegionRestrictionCheck/main/check.sh				官方 check.sh 无参进原生区域选择菜单查流媒体/AI 地区解锁，不改系统配置、少量流量；结尾上游广告与数据下载以官方当时版本为准	any
+acme	script	acmesh-official/acme.sh	latest	https://github.com/acmesh-official/acme.sh/archive/refs/heads/master.tar.gz				官方 master 最新版申请 Let's Encrypt 证书并自动续期；DNS Token 保存在本机600配置	any
+yabs	script	masonr/yet-another-bench-script	latest	https://raw.githubusercontent.com/masonr/yet-another-bench-script/master/yabs.sh				官方 yabs.sh 无参原样运行，标准化跑分耗时耗流量，会下载跑分程序	any
+ecs	binary	oneclickvirt/ecs	latest	https://github.com/oneclickvirt/ecs/releases/latest/download/goecs_linux_amd64.zip				官方最新版融合怪 ECS 无参进原生菜单，综合测评耗时耗流量，报告以原生选择为准	x86_64
+ecs	binary	oneclickvirt/ecs	latest	https://github.com/oneclickvirt/ecs/releases/latest/download/goecs_linux_arm64.zip				官方最新版融合怪 ECS 无参进原生菜单，综合测评耗时耗流量，报告以原生选择为准	aarch64
+caddy	binary	caddyserver/caddy	latest	https://github.com/caddyserver/caddy/releases/download/{tag}/caddy_{version}_linux_amd64.tar.gz				官方最新版反向代理与自动HTTPS，占80/443	x86_64
+caddy	binary	caddyserver/caddy	latest	https://github.com/caddyserver/caddy/releases/download/{tag}/caddy_{version}_linux_arm64.tar.gz				官方最新版反向代理与自动HTTPS，占80/443	aarch64
+nezha	binary	nezhahq/agent	latest	https://github.com/nezhahq/agent/releases/download/{tag}/nezha-agent_linux_amd64.zip				官方最新版哪吒Agent上报到自有面板	x86_64
+nezha	binary	nezhahq/agent	latest	https://github.com/nezhahq/agent/releases/download/{tag}/nezha-agent_linux_arm64.zip				官方最新版哪吒Agent上报到自有面板	aarch64
+ddns	binary	jeessy2/ddns-go	latest	https://github.com/jeessy2/ddns-go/releases/download/{tag}/ddns-go_{version}_linux_x86_64.tar.gz				官方最新版动态域名，Web界面只绑本机	x86_64
+ddns	binary	jeessy2/ddns-go	latest	https://github.com/jeessy2/ddns-go/releases/download/{tag}/ddns-go_{version}_linux_arm64.tar.gz				官方最新版动态域名，Web界面只绑本机	aarch64
+restic	binary	restic/restic	latest	https://github.com/restic/restic/releases/download/{tag}/restic_{version}_linux_amd64.bz2				官方最新版加密异地备份，密码丢失无法恢复	x86_64
+restic	binary	restic/restic	latest	https://github.com/restic/restic/releases/download/{tag}/restic_{version}_linux_arm64.bz2				官方最新版加密异地备份，密码丢失无法恢复	aarch64
+rclone	binary	rclone/rclone	latest	https://downloads.rclone.org/{tag}/rclone-{tag}-linux-amd64.zip				官方最新版云存储传输，sync会删目标多余文件	x86_64
+rclone	binary	rclone/rclone	latest	https://downloads.rclone.org/{tag}/rclone-{tag}-linux-arm64.zip				官方最新版云存储传输，sync会删目标多余文件	aarch64
+docker	script	docker	latest	install.sh				官方 apt 源安装 Docker 最新稳定版，发布端口可能绕过 UFW	any

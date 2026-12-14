@@ -37,6 +37,21 @@ vpscmd_result() { # <ok|fail|partial|unknown|skipped> <说明>
   esac
 }
 
+# 服务/UFW 状态值转中文展示（内部判定仍用英文原值）
+vpscmd_zh_state() {
+  case "${1:-unknown}" in
+    active) echo "运行中" ;;
+    inactive) echo "未运行" ;;
+    failed) echo "启动失败" ;;
+    activating) echo "启动中" ;;
+    deactivating) echo "停止中" ;;
+    reloading) echo "重载中" ;;
+    not-found) echo "不存在" ;;
+    absent) echo "未安装" ;;
+    *) echo "无法确认" ;;
+  esac
+}
+
 vpscmd_number() { # 菜单数字解析：只接受 1-3 位纯数字，01 与 1 等价
   [[ "$1" =~ ^[0-9]{1,3}$ ]] || return 1
   printf '%s\n' "$((10#$1))"
@@ -57,12 +72,16 @@ vpscmd_confirm() { # <提示>
     ui_notice "没有交互终端，修改操作不执行。请在终端里手动运行 vpsdazi。"
     return 1
   fi
-  ui_prompt "$1 [输入 y 继续，回车=取消] "
-  IFS= read -r ans || return 1
-  case "$ans" in
-    y|Y|yes|YES) return 0 ;;
-    *) ui_notice "已取消，没有做任何修改。"; return 1 ;;
-  esac
+  while true; do
+    ui_wrap_text "$1" 2
+    ui_prompt "  [输入 y 才执行，回车=取消] "
+    IFS= read -r ans || return 1
+    case "$ans" in
+      y|Y|yes|YES) return 0 ;;
+      ''|n|N|no|NO) ui_notice "已取消，没有做任何修改。"; return 1 ;;
+      *) ui_notice "没看懂「$ans」：输入 y 执行，回车取消。打错字不会当成同意，也不会直接取消。" ;;
+    esac
+  done
 }
 
 # 修改前置检查：root + 交互终端。测试模式下 root 检查放行（假命令隔离，
@@ -277,7 +296,7 @@ vpscmd_svc_status() {
     return 0
   fi
   systemctl status "$VPSCMD_SERVICE" --no-pager 2>/dev/null | head -n 25
-  echo "当前状态：$state"
+  echo "当前状态：$(vpscmd_zh_state "$state")"
 }
 
 vpscmd_svc_action() { # <start|stop|restart>
@@ -299,7 +318,7 @@ vpscmd_svc_action() { # <start|stop|restart>
     vpscmd_result skipped "服务 $VPSCMD_SERVICE 不存在，没有执行。"
     return 0
   fi
-  echo "服务 $VPSCMD_SERVICE 当前状态：$state_before"
+  echo "服务 $VPSCMD_SERVICE 当前状态：$(vpscmd_zh_state "$state_before")"
   vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
   local crit=""
   crit=$(vpscmd_critical_service "$VPSCMD_SERVICE") || crit=""
@@ -334,20 +353,20 @@ vpscmd_svc_action() { # <start|stop|restart>
   case "$action" in
     start|restart)
       if [ "$state_after" = "active" ]; then
-        vpscmd_result ok "$VPSCMD_SERVICE 已${verb}，重新查询状态为 active。"
+        vpscmd_result ok "$VPSCMD_SERVICE 已${verb}，重新查询状态为运行中。"
       elif [ "$state_after" = "unknown" ]; then
         vpscmd_result unknown "已执行${verb}（退出码 $rc），但重新查询不到状态，请手动 systemctl status $VPSCMD_SERVICE 复核。"
       else
-        vpscmd_result fail "${verb}后状态为 $state_after（退出码 $rc），看日志排查：journalctl -u $VPSCMD_SERVICE -n 50"
+        vpscmd_result fail "${verb}后状态为 $(vpscmd_zh_state "$state_after")（退出码 $rc），看日志排查：\njournalctl -u $VPSCMD_SERVICE -n 50"
       fi
       ;;
     stop)
       if [ "$state_after" = "inactive" ] || [ "$state_after" = "failed" ]; then
-        vpscmd_result ok "$VPSCMD_SERVICE 已停止，重新查询状态为 $state_after。"
+        vpscmd_result ok "$VPSCMD_SERVICE 已停止，重新查询状态为 $(vpscmd_zh_state "$state_after")。"
       elif [ "$state_after" = "unknown" ]; then
         vpscmd_result unknown "已执行停止（退出码 $rc），但重新查询不到状态，请手动复核。"
       else
-        vpscmd_result fail "停止后状态仍为 $state_after（退出码 $rc）。"
+        vpscmd_result fail "停止后状态仍为 $(vpscmd_zh_state "$state_after")（退出码 $rc）。"
       fi
       ;;
   esac
@@ -998,7 +1017,7 @@ vpscmd_fw_ufw_enable() {
   local state
   state=$(vpscmd_ufw_state)
   if [ "$state" = "active" ]; then
-    echo "UFW 已经启用（重新查询状态为 active），不用重复启用。"
+    echo "UFW 已经启用（重新查询状态为已启用），不用重复启用。"
     ufw status verbose 2>/dev/null | head -n 20
     return 0
   fi
@@ -1152,7 +1171,7 @@ vpscmd_fw_ufw_enable() {
       ufw status verbose 2>/dev/null | head -n 20
       return 0
     fi
-    echo "UFW 已启用，重新查询状态为 active，SSH 双栈放行行齐全。"
+    echo "UFW 已启用，重新查询状态为已启用，SSH 双栈放行行齐全。"
     echo "另外开一个终端新建 SSH 连接验证还能登录（现有连接不断不算验证，不要关当前窗口）。"
     echo "注意：配了 ControlMaster 连接复用时请用 ssh -o ControlMaster=no 新开连接，复用旧连接不算新证据。"
     local _ans="" _try=0 _ev=""
@@ -1195,10 +1214,10 @@ vpscmd_fw_ufw_enable() {
         if vpscmd_ufw_ipv6_restore "$ufw_default_file" "$_ipv6_bak"; then _restore_note2="IPV6 配置已恢复原样（IPV6=no）。"; else _restore_note2="警告：IPV6 配置恢复未验证，备份在 $_ipv6_bak，请手动核对 /etc/default/ufw。"; fi
       fi
       state_mutation_unlock
-      vpscmd_result fail "启用后状态为 $state（退出码 $rc），UFW 没有成功启用，已关闭并验证 inactive，安全网已取消。$_restore_note2"
+      vpscmd_result fail "启用后状态为 $(vpscmd_zh_state "$state")（退出码 $rc），UFW 没有成功启用，已关闭并验证未启用，安全网已取消。$_restore_note2"
     else
       state_mutation_unlock
-      vpscmd_result unknown "启用后状态为 $state（退出码 $rc）且关闭未验证，10 分钟安全网保留（会自动关闭 UFW），不要关当前 SSH 窗口，先手动 ufw status 复核。"
+      vpscmd_result unknown "启用后状态为 $(vpscmd_zh_state "$state")（退出码 $rc）且关闭未验证，10 分钟安全网保留（会自动关闭 UFW），不要关当前 SSH 窗口，先手动 ufw status 复核。"
     fi
   fi
 }
@@ -1211,7 +1230,7 @@ vpscmd_fw_ufw_disable() {
   local state
   state=$(vpscmd_ufw_state)
   if [ "$state" = "inactive" ]; then
-    echo "UFW 已经是关闭状态（重新查询为 inactive）。"
+    echo "UFW 已经是关闭状态（重新查询为未启用）。"
     return 0
   fi
   if [ "$state" != "active" ]; then
@@ -1231,11 +1250,11 @@ vpscmd_fw_ufw_disable() {
   state=$(vpscmd_ufw_state)
   state_mutation_unlock
   if [ "$state" = "inactive" ]; then
-    vpscmd_result ok "UFW 已关闭，重新查询状态为 inactive。规则保留，重新启用时还在。"
+    vpscmd_result ok "UFW 已关闭，重新查询状态为未启用。规则保留，重新启用时还在。"
   elif [ "$state" = "unknown" ]; then
     vpscmd_result unknown "已执行关闭（退出码 $rc），但重新查询不到状态，请手动复核。"
   else
-    vpscmd_result fail "关闭后状态仍为 $state（退出码 $rc）。"
+    vpscmd_result fail "关闭后状态仍为 $(vpscmd_zh_state "$state")（退出码 $rc）。"
   fi
 }
 
@@ -1386,8 +1405,8 @@ vpscmd_traffic_once() { # 采样一次速率并显示；返回 0 成功
 }
 
 vpscmd_sys_traffic() {
-  ui_section "实时网络流量（分网卡，速率与累计分开）"
   if ! vpscmd_is_tty; then
+    ui_section "实时网络流量（分网卡，速率与累计分开）"
     vpscmd_traffic_once
     return 0
   fi
@@ -1397,11 +1416,32 @@ vpscmd_sys_traffic() {
   local _prev_trap
   _prev_trap=$(trap -p INT)
   trap 'VPSCMD_TRAFFIC_STOP=1' INT
+  # 原地重绘：标题/提醒只打一次，每帧把光标移回帧首逐行覆盖
+  # （行尾清残留），不清屏、不每秒追加整块刷屏。哑终端退回追加。
+  ui_section "实时网络流量（每秒刷新，原地更新）"
+  ui_notice "按 Ctrl+C 返回菜单。"
+  local _frame="" _lines=0 _n=0 _redraw=1
+  [ "${TERM:-}" = "dumb" ] && _redraw=0
   while [ "$VPSCMD_TRAFFIC_STOP" -eq 0 ]; do
-    ui_clear
-    ui_section "实时网络流量（每秒刷新）"
-    ui_notice "按 Ctrl+C 返回菜单。"
-    VPSCMD_TRAFFIC_INTERVAL=1 vpscmd_traffic_once || break
+    _frame=$(VPSCMD_TRAFFIC_INTERVAL=1 vpscmd_traffic_once) || break
+    [ "$VPSCMD_TRAFFIC_STOP" -eq 0 ] || break
+    if [ "$_redraw" -eq 1 ] && [ "$_lines" -gt 0 ]; then
+      printf '\033[%dA' "$_lines"
+    fi
+    _n=0
+    while IFS= read -r _line; do
+      if [ "$_redraw" -eq 1 ]; then printf '%s\033[K\n' "$_line"; else printf '%s\n' "$_line"; fi
+      _n=$((_n + 1))
+    done <<EOF
+$_frame
+EOF
+    # 网卡数变少时清掉上一帧多出的旧行，再把光标停回帧尾
+    if [ "$_redraw" -eq 1 ] && [ "$_lines" -gt "$_n" ]; then
+      local _extra=$((_lines - _n)) _i
+      for ((_i=0; _i<_extra; _i++)); do printf '\033[K\n'; done
+      printf '\033[%dA' "$_extra"
+    fi
+    _lines=$_n
   done
   if [ -n "$_prev_trap" ]; then eval "$_prev_trap"; else trap - INT; fi
   echo "已停止流量刷新。"
@@ -2012,7 +2052,7 @@ vpscmd_log_service() { # <recent|error|follow|failed>
       echo "已停止实时日志。" ;;
     failed)
       ui_section "$VPSCMD_SERVICE 启动失败原因"
-      echo "当前状态：$state"
+      echo "当前状态：$(vpscmd_zh_state "$state")"
       systemctl status "$VPSCMD_SERVICE" --no-pager 2>/dev/null | head -n 15
       vpscmd_journal "$VPSCMD_SERVICE 错误日志" -u "$VPSCMD_SERVICE" -p err -n 30 ;;
   esac
@@ -2117,21 +2157,34 @@ vpscmd_ssh_login_history() { # <success|fail>
   if [ "$kind" = "success" ]; then
     pattern="Accepted"; title="SSH 历史成功登录记录（最近 20 条）"
   else
-    pattern="Failed|Invalid user|authentication failure"
+    pattern="Failed|Invalid user|authentication failure|Connection closed by authenticating user|Disconnected from authenticating user|Unable to negotiate|maximum authentication attempts"
     title="SSH 登录失败记录（最近 20 条）"
   fi
   ui_section "$title"
-  local out=""
+  local out="" journal_ok=0
   if vpscmd_have journalctl; then
     # socket 激活的登录在 ssh@*.service 实例/sshd-session 标识下，
     # 与 exec 第二连接证据同一口径：unit + syslog 标识 OR 匹配全覆盖。
-    out=$(journalctl --since '-30 days' -n 5000 --no-pager \
+    # -g 在 journald 侧先按模式过滤再取最近 20 条：旧写法先 -n 5000
+    # 截断再 grep，扫描/会话行多时失败记录会被截在窗口外误报无记录。
+    out=$(journalctl --since '-30 days' -n 20 --no-pager -g "$pattern" \
       _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service \
       + _SYSTEMD_UNIT=ssh.socket + _SYSTEMD_UNIT=sshd.socket \
       + SYSLOG_IDENTIFIER=sshd-session + SYSLOG_IDENTIFIER=sshd-auth \
       + SYSLOG_IDENTIFIER=sshd 2>/dev/null \
       | grep -E "$pattern" | tail -n 20; exit "${PIPESTATUS[0]}"); local _jrc=$?
     if [ "$_jrc" -ne 0 ] && [ -z "$out" ]; then
+      # 老 systemd 不支持 -g 等情形：退回全量 grep（不预截断行数）
+      out=$(journalctl --since '-30 days' --no-pager \
+        _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service \
+        + _SYSTEMD_UNIT=ssh.socket + _SYSTEMD_UNIT=sshd.socket \
+        + SYSLOG_IDENTIFIER=sshd-session + SYSLOG_IDENTIFIER=sshd-auth \
+        + SYSLOG_IDENTIFIER=sshd 2>/dev/null \
+        | grep -E "$pattern" | tail -n 20; exit "${PIPESTATUS[0]}"); _jrc=$?
+    fi
+    if [ "$_jrc" -eq 0 ]; then
+      journal_ok=1
+    elif [ -z "$out" ]; then
       ui_notice "journalctl 查询失败（退出码 $_jrc），登录记录无法获取，不能当成没有记录。"
     fi
     if [ -n "$out" ]; then
@@ -2153,6 +2206,17 @@ vpscmd_ssh_login_history() { # <success|fail>
     if [ -n "$out" ]; then printf '%s\n' "$out";
     else echo "没有查到相关记录（已查 auth.log）。"; fi
     [ "$kind" = "fail" ] && ui_notice "登录失败不全是爆破，结合来源 IP 和频率判断。"
+    return 0
+  fi
+  if [ "$journal_ok" -eq 1 ]; then
+    # journald 查成功但无匹配 = 数据源可用、近 30 天没查到，
+    # 不是「没有可用数据源」；更早记录可能已轮转，明说范围。
+    echo "数据来源：journald（已查询近 30 天 ssh/sshd 日志）。"
+    if [ "$kind" = "fail" ]; then
+      echo "结论：近 30 天没有查到 SSH 登录失败记录。更早的可能已随日志轮转不在了，不能保证从没被试过。"
+    else
+      echo "结论：近 30 天没有查到 SSH 成功登录记录。更早的可能已随日志轮转不在了。"
+    fi
     return 0
   fi
   if [ "$kind" = "success" ] && vpscmd_have last; then
@@ -2331,6 +2395,7 @@ vpscmd_choose() { # <标题> <一行简介> <条目...>
       VPSCMD_CHOICE=0
       return 0
     fi
+    [ -z "$input" ] && continue
     n=$(vpscmd_number "$input") || n=-1
     if [ "$n" -ge 0 ] && [ "$n" -le "${#items[@]}" ]; then
       VPSCMD_CHOICE="$n"

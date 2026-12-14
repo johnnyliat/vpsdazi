@@ -31,8 +31,17 @@ ui_locale_ok() {
   fi
   [ "$_UI_LOCALE_OK" = "yes" ]
 }
+_UI_RISK_SHOWN=""
 ui_wrap_text() {
   local text="${1:-}" indent="${2:-0}"
+  # 每工具重复的运行前风险提示去重：同一会话里同类提示只显示一次
+  # （可用内存等数字变化不算新提示）；出现新的警告种类才再显示。
+  case "$text" in
+    运行前风险提示：*)
+      local _risk_key="${text//[0-9]/}"
+      [ "$_risk_key" = "$_UI_RISK_SHOWN" ] && return 0
+      _UI_RISK_SHOWN="$_risk_key" ;;
+  esac
   case "$indent" in ''|*[!0-9]*) indent=0 ;; esac
   # locale 无 C.UTF-8 时不劈中文：退回不折行整行输出，但与有 locale
   # 路径一致展开字面 \n（调用方用 \n 分段）和真换行，每段带缩进，
@@ -48,7 +57,7 @@ ui_wrap_text() {
   fi
   local LC_ALL=C.UTF-8
   local w line="" lw=0 i ch cw cp pad=""
-  local break_at=-1 break_lw=0 j punct_at=-1 punct_lw=0
+  local break_at=-1 break_lw=0 break2_at=-1 break2_lw=0 j punct_at=-1 punct_lw=0
   w=$(ui_width)
   # 留 2 列边距：破折号/≥ 等符号各终端宽度判定不一，贴边必溢出
   [ "$w" -gt 20 ] && w=$((w - 2))
@@ -58,17 +67,33 @@ ui_wrap_text() {
     ch=${text:i:1}
     if [[ "$ch" == $'\n' ]] || { [ "$ch" = $'\\' ] && [ "${text:i+1:1}" = 'n' ]; }; then
       [ "$ch" = $'\\' ] && i=$((i+1))
-      printf '%s%s\n' "$pad" "$line"; line=""; lw=0; break_at=-1; punct_at=-1; continue
+      printf '%s%s\n' "$pad" "$line"; line=""; lw=0; break_at=-1; break2_at=-1; punct_at=-1; continue
     fi
     printf -v cp '%d' "'$ch"
     if ((cp<32 || cp==127)); then continue; fi
     if ((cp<128 || (cp>=9472 && cp<=9599))); then cw=1; else cw=2; fi
-    case "$ch" in '）'|'」'|'】'|'，'|'。'|'；'|'、') : ;; *)
+    case "$ch" in '）'|'」'|'】'|'，'|'。'|'；'|'、'|'：'|'！'|'？') : ;; *)
     if ((indent+lw+cw>w)) && [ -n "$line" ]; then
-      # 语义换行：优先在最近标点处断（距行尾 16 列内），避免孤字/断词；
-      # 闭合标点不孤行到下一行开头。
-      case "$ch" in '）'|'」'|'】'|'，'|'。'|'；'|'：'|'、') : ;; *)
-        if ((punct_at>0 && lw-punct_lw<=24)); then break_at=$punct_at; fi ;;
+      # 语义换行：优先在最近的语义标点处断（距行尾 32 列内，
+      # 一句话/半句话尽量整段在一行），其次空格，再其次汉字之间；
+      # 闭合标点不孤行到下一行开头，英文单词内部不断。
+      case "$ch" in '）'|'」'|'】'|'，'|'。'|'；'|'：'|'、'|'！'|'？') : ;; *)
+        if ((punct_at>0 && lw-punct_lw<=32)); then break_at=$punct_at
+        else
+          # 防孤尾：当前字后几字内就到标点（如「登录，」只剩
+          # 「录，」），宁可提前在上一个断点折行整段带走，
+          # 不把一两个字孤零零甩到下一行。
+          local _tail=0 _k _c2
+          for ((_k=i;_k<${#text} && _tail<=8;_k++)); do
+            _c2=${text:_k:1}
+            case "$_c2" in '，'|'。'|'；'|'：'|'、'|'！'|'？'|'）')
+              if ((break2_at>0 && lw-break2_lw<=20)); then break_at=$break2_at; fi
+              break ;;
+            esac
+            printf -v cp '%d' "'$_c2"
+            if ((cp<128)); then _tail=$((_tail+1)); else _tail=$((_tail+2)); fi
+          done
+        fi ;;
       esac
       if ((break_at>0)); then
         # 在最近的断点（空格或中文后）折行，不切断英文单词
@@ -79,7 +104,7 @@ ui_wrap_text() {
           printf -v cp '%d' "'${line:j:1}"
           if ((cp<128 || (cp>=9472 && cp<=9599))); then lw=$((lw+1)); else lw=$((lw+2)); fi
         done
-        break_at=-1; punct_at=-1
+        break_at=-1; break2_at=-1; punct_at=-1
         if ((indent+lw+cw>w)); then printf '%s%s\n' "$pad" "$line"; line=""; lw=0; fi
       else
         printf '%s%s\n' "$pad" "$line"; line=""; lw=0
@@ -88,9 +113,16 @@ ui_wrap_text() {
     fi ;;
     esac
     line+=$ch; lw=$((lw+cw))
-    # 断点：空格之后、或中文字符之后（英文单词内部不设断点）
-    if [ "$ch" = ' ' ] || ((cw==2)); then break_at=${#line}; break_lw=$lw; fi
-    case "$ch" in '，'|'。'|'；'|'、'|'：'|'）') punct_at=${#line}; punct_lw=$lw ;; esac
+    # 断点：空格之后、中文字符之后（开括号后不断，避免「（」孤行尾）；
+    # 长路径/URL 在 / - _ . 后可断，不整串溢出。英文单词内部不断。
+    case "$ch" in '（'|'「'|'【') : ;;
+      ' '|'/'|'-'|'_'|'.')
+        break2_at=$break_at; break2_lw=$break_lw; break_at=${#line}; break_lw=$lw ;;
+      *) if ((cw==2)); then
+           break2_at=$break_at; break2_lw=$break_lw; break_at=${#line}; break_lw=$lw
+         fi ;;
+    esac
+    case "$ch" in '，'|'。'|'；'|'、'|'：'|'）'|'！'|'？'|'…') punct_at=${#line}; punct_lw=$lw ;; esac
     : "$break_lw"
   done
   printf '%s%s\n' "$pad" "$line"
@@ -305,18 +337,17 @@ ui_tool_item() {
     first=0
   done < <(ui_wrap_text "[$n] $name — $desc" 2)
 }
-ui_notice() { # 黄提醒
-  if ui_color_ok; then printf '\033[1;38;2;255;220;40m提醒：%s\033[0m\n' "$1"; else printf '提醒：%s\n' "$1"; fi
+# 单行语义折行后逐行上色：ANSI 不计宽度，长句不溢出、不孤字。
+_ui_paint_wrapped() { # 颜色码 文本 [缩进]
+  local style="$1" text="$2" indent="${3:-0}" line
+  while IFS= read -r line; do
+    if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
+  done < <(ui_wrap_text "$text" "$indent")
 }
-ui_error() { # 红错误（stderr）
-  if ui_color_ok; then printf '\033[1;38;2;238;99;108m错误：%s\033[0m\n' "$1" >&2; else printf '错误：%s\n' "$1" >&2; fi
-}
-ui_success() { # 绿成功
-  if ui_color_ok; then printf '\033[1;38;2;84;212;148m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
-}
-ui_dim() { # 灰说明
-  if ui_color_ok; then printf '\033[38;2;185;205;230m%s\033[0m\n' "$1"; else printf '%s\n' "$1"; fi
-}
+ui_notice() { _ui_paint_wrapped '1;38;2;255;220;40' "提醒：$1" 2; }
+ui_error() { _ui_paint_wrapped '1;38;2;238;99;108' "错误：$1" 2 >&2; }
+ui_success() { _ui_paint_wrapped '1;38;2;84;212;148' "$1" 2; }
+ui_dim() { _ui_paint_wrapped '38;2;185;205;230' "$1" 2; }
 ui_prompt() { if ui_color_ok; then printf '\033[1;38;2;255;230;0m%s\033[0m' "$1"; else printf '%s' "$1"; fi; }
 ui_pause() { # 结果看完按回车再返回（仅交互终端）
   [ -t 0 ] && [ -t 1 ] || return 0
@@ -328,7 +359,7 @@ ui_progress() { # $1=当前步 $2=总步 $3=说明；真实状态无假百分比
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-5.0.1}"
+  echo "${VPSDAZI_VERSION:-5.1.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -362,6 +393,12 @@ ui_zh_value() {
     inactive) echo "未运行" ;;
     deny) echo "拒绝" ;;
     allow) echo "放行" ;;
+    reject) echo "拒绝并回复" ;;
+    present) echo "有" ;;
+    enabled) echo "已开启" ;;
+    disabled) echo "已关闭" ;;
+    yes) echo "是" ;;
+    no) echo "否" ;;
     mixed) echo "混合" ;;
     file) echo "文件" ;;
     partition) echo "分区" ;;
@@ -386,9 +423,9 @@ ui_zh_ssh_confidence() {
 }
 
 # awk 共用：execution_status（$16）+ type（$15）转中文。
-# 卡面以 execution_status 为准，grade 列只是选型记录，不作「已审核」宣传。
-UI_AWK_STATUS='function status_zh(s,t){ if(s=="enabled") return "内置能力可执行"; if(s=="reviewed") return "完整审核可执行（锁定版本并校验）"; if(s=="restricted") return "会下载后续内容，运行前单独确认"; if(s=="reviewed-closed") return "已审核但不开放执行"; if(s=="disabled") return "高风险隔离，不提供执行"; return "未审候选（计划接入，尚未开放执行）" }
-function status_short(s,t){ if(s=="enabled") return "内置可执行"; if(s=="reviewed") return "完整审核可执行"; if(s=="restricted") return "单独确认后运行"; if(s=="reviewed-closed") return "已审未开放"; if(s=="disabled") return "高风险隔离"; return "未审候选" }'
+# 卡面以 execution_status 为准，grade 列只是选型记录，不代表运行方式。
+UI_AWK_STATUS='function status_zh(s,t){ if(s=="enabled") return "内置能力可执行"; if(s=="reviewed") return "官方最新版可执行（官方命令原样、原生交互）"; if(s=="restricted") return "官方最新版，运行前单独确认"; if(s=="reviewed-closed") return "已收录但不开放执行"; if(s=="disabled") return "高风险隔离，不提供执行"; return "未开放候选（计划接入，尚未开放执行）" }
+function status_short(s,t){ if(s=="enabled") return "内置可执行"; if(s=="reviewed") return "官方最新版可执行"; if(s=="restricted") return "单独确认后运行"; if(s=="reviewed-closed") return "已收录未开放"; if(s=="disabled") return "高风险隔离"; return "未开放候选" }'
 
 # 首页状态分类计数：把 plan_generate 的 suggest/ok/later 再分清性质，
 # 不把建议和偏好装成故障。输出：可完善 需确认 已符合 问题 建议 偏好 无法确认
@@ -671,22 +708,30 @@ ui_home_detail() {
   [ -n "${_UI_HOME_DETAIL_COUNTS:-}" ] && echo "  检查细项：$_UI_HOME_DETAIL_COUNTS"
   echo ""
   echo "  1 VPS新开机一条龙优化"
-  echo "    做什么：先体检这台机器，给出本机方案，你确认后按顺序执行七步："
-  echo "            更新软件源与组件、配置防火墙保安全、校正上海时间同步、"
-  echo "            限制日志防撑爆盘、内存网络性能优化、登录端口安全设置、"
-  echo "            防爆破守护登录口，最后给结果单。"
+  echo "    做什么：先体检这台机器，给出本机方案，你确认后按顺序执行九步："
+  echo "            1 更新软件源与组件、2 校正上海时间同步、3 限制日志防撑爆盘、"
+  echo "            4 内存网络性能优化、5 自动安全更新、6 密钥登录关闭密码、"
+  echo "            7 配置防火墙保安全、8 登录端口安全设置、9 防爆破守护登录口，"
+  echo "            最后给结果单。第 7 步先讲清云安全组/UFW/Fail2ban 三层，"
+  echo "            放行四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用）。"
   echo "    好处：已经合适的项不折腾；改之前先备份，失败回滚该步。"
   echo "    代价：会改系统配置、可能联网装包；改 SSH 和防火墙有把自己关在门外的"
   echo "            风险，所以危险项单独确认，并留限时自动恢复。"
   echo "    适合：刚买 VPS 的新手，或想把旧机器状态理清的人。"
-  echo "    说明：Debian/Ubuntu 全版本可用（衍生版未实测放行）；实测 Debian13 真机、Debian12/13 与 Ubuntu 22.04/24.04 容器，其余版本未实测。"
+  echo "    说明：Debian/Ubuntu 全版本可用（衍生版未实测放行）；"
+  echo "            实测 Debian13 真机、Debian12/13 与 Ubuntu 22.04/24.04 容器，"
+  echo "            其余版本未实测。"
+  echo ""
   echo "  2 精选常用VPS脚本合集"
   echo "    做什么：常用精选 1-10 直接选，更多工具按 11-18 八类找；每个工具先看"
   echo "            说明：好处、坏处和代价、适合谁、会不会改系统/联网/上传/耗流量。"
-  echo "    好处：不用到处复制来路不明的脚本；可执行的工具锁定审核版本并校验"
-  echo "            （NodeQuality 会上传报告并下载后续内容，运行前单独确认）。"
+  echo "    好处：不用到处复制来路不明的脚本；第三方工具按官方最推荐的命令"
+  echo "            原样运行最新版、保留原生菜单，不锁版本、不额外加参数，"
+  echo "            报告与测速以原生流程当场询问为准；危险项运行前单独确认。"
+  echo "            每个工具只留一个入口，常用精选不在分类页重复出现。"
   echo "    代价：高风险的 DD 重装/换内核不在合集里一键执行；耗流量工具运行前确认。"
   echo "    适合：想查 IP、测三网线路、跑分、管 3x-ui、做备份的人。"
+  echo ""
   echo "  3 精选VPS常用命令合集"
   echo "    做什么：七大分类中文菜单（服务管理、端口与防火墙、服务器状态、"
   echo "            网络检测、软件管理、日志排查、SSH/安全与时间），调用系统"
@@ -705,6 +750,7 @@ ui_home_detail() {
   echo "    普通项仍须整体确认；已有软件包升级先预览、单独危险确认；SSH/防火墙危险项"
   echo "    逐个确认；Docker 已发布端口、未知监听或 SSH 入口未确认时，"
   echo "    防火墙不自动接管（只预览，先逐个确认业务端口）。"
+  echo ""
   echo "  找不到 vpsdazi 命令时"
   echo "    搭子必须 root 运行，安装版命令在 /usr/local/bin/vpsdazi。"
   echo "    先 sudo -i 切管理员，再敲 command -v vpsdazi 验证；"
@@ -850,7 +896,7 @@ ui_categories_sorted() {
   done | sort -n -k1,1 -k2,2 | cut -f2
 }
 
-# 工具在本类的人工审核 priority（第 19 列，越小越靠前）；无数据输出 999
+# 工具在本类的人工排序 priority（第 19 列，越小越靠前）；无数据输出 999
 ui_tool_priority() {
   local v
   v=$(awk -F'\t' -v id="$1" '!/^#/ && $1==id{print $19; exit}' "$CATALOG_FILE")
@@ -911,15 +957,15 @@ ui_tool_card() {
       if (id=="xui" || id=="tcpfit" || id=="nodequality" || id=="netquality" || id=="warp" || id=="yabs")
         print "开始提示：选 1 开始（运行前单独危险确认）；命令行 vpsdazi run " id
       else if (id=="tcpquality")
-        print "开始提示：选 1 开始（默认只查线路直接运行，测速模式单独确认）；命令行 vpsdazi run " id
+        print "开始提示：选 1 开始（官方命令原样、原生流程，测速与报告当场询问）；命令行 vpsdazi run " id
       else
         print "开始提示：选 1 开始（直接运行，保留原生交互）；命令行 vpsdazi run " id
     } else if ($16=="disabled") {
       print "开始提示：高风险隔离，不提供执行入口；这张卡只帮你判断，不要照着乱跑。"
     } else if ($16=="reviewed-closed") {
-      print "开始提示：已审核但决定不开放，现在只能看说明，不要手动照跑。"
+      print "开始提示：已收录但决定不开放，现在只能看说明，不要手动照跑。"
     } else {
-      print "开始提示：未审候选（计划接入，尚未开放执行），现在只能看说明。收录不等于已审核。"
+      print "开始提示：未开放候选（计划接入，尚未开放执行），现在只能看说明。"
     }
   }'
 }
@@ -933,10 +979,10 @@ ui_tool_card_detail() {
   printf '%s\n' "$line" | awk -F'\t' -v id="$id" -v catname="$(ui_category_name "$cat")" "$UI_AWK_STATUS"'{
     type_zh=($15=="internal"?"内置":$15=="external"?"第三方":"未标注")
     risk=($17==""?"未标注":$17)
-    reviewed=($18==""||$18=="unknown"||$18=="none"?"未审核":$18)
+    reviewed=($18==""||$18=="unknown"||$18=="none"?"未标注":$18)
     print "== " $3 "（" id "）· 详细说明 =="
     print "分类：" catname "　来源类型：" type_zh
-    print "执行状态：" status_zh($16,$15) "（风险：" risk "；审核日期：" reviewed "）"
+    print "执行状态：" status_zh($16,$15) "（风险：" risk "；收录日期：" reviewed "）"
     print "做什么：" $7
     print "有什么好处：" $10
     print "坏处和代价：" $11 "；成本：" $6
@@ -950,20 +996,20 @@ ui_tool_card_detail() {
     print "社区口碑查询日：" ($22==""?"资料不足":$22) "（无可靠数据标资料不足，不编造评分引用）"
     if ($16=="enabled" || $16=="reviewed" || $16=="restricted") {
       if (id=="xui" || id=="tcpfit" || id=="nodequality" || id=="netquality" || id=="warp" || id=="yabs") {
-        print "运行：vpsdazi run " id "（运行前单独危险确认，输入 y 才继续；入口锁定校验不等于整链审核，会下载后续内容，耗时耗流量）"
+        print "运行：vpsdazi run " id "（运行前单独危险确认，输入 y 才继续；官方最新版原生运行，会下载后续内容，报告以原生流程为准，耗时耗流量）"
       } else if (id=="tcpquality") {
-        print "运行：vpsdazi run " id "（默认只查线路直接运行；测速模式单独危险确认）"
+        print "运行：vpsdazi run " id "（官方命令原样、原生流程，测速与报告当场询问）"
       } else if ($15=="external") {
-        print "运行：vpsdazi run " id "（执行前还会说明影响并请你确认；第三方脚本锁定审核版本并校验）"
+        print "运行：vpsdazi run " id "（执行前还会说明影响并请你确认；第三方工具官方最新版原生运行）"
       } else {
         print "运行：vpsdazi run " id "（执行前做能力检查并说明影响，确认后才执行）"
       }
     } else if ($16=="disabled") {
       print "这个工具高风险隔离，不提供执行入口；说明卡只用来帮你判断，不要照着乱跑。"
     } else if ($16=="reviewed-closed") {
-      print "这个工具已审核但决定不开放执行：现在只能看说明卡，不要手动照跑。"
+      print "这个工具已收录但决定不开放执行：现在只能看说明卡，不要手动照跑。"
     } else {
-      print "这个工具是未审候选（计划接入，尚未开放执行）：现在只能看说明卡。收录不等于已审核。"
+      print "这个工具是未开放候选（计划接入，尚未开放执行）：现在只能看说明卡。"
     }
   }'
   # 权限/二次下载/上传/流量：优先用 toolbox 能力检查表，拿不到明说无法确认
@@ -985,32 +1031,38 @@ ui_tool_card_detail() {
     echo "流量风险：无法确认"
   fi
   case "$id" in
-    nodequality) echo "二次下载：有，动态代码未完整审核（入口锁定，二次下载含 main 分支代码）"
+    nodequality) echo "二次下载：有，官方入口无参原样运行，下载 BenchOS 临时系统综合测试"
                  echo "上传：测试结果会上传生成在线报告" ;;
-    netquality) echo "二次下载：有，数据/脚本动态未完整审核（受限 -p -L -n）"
-                echo "上传：隐私模式不上传报告；计数请求关不掉" ;;
-    hardwarequality) echo "二次下载：有，数据动态未完整审核（受限 -F -p -n）"
-                     echo "上传：隐私模式不上传报告；计数请求关不掉" ;;
-    nexttrace|speedtest) echo "二次下载：无，锁定官方资产并校验 sha256"
-                         echo "上传：不上传报告（测速/追踪会向目标发流量）" ;;
-    tcpquality) echo "二次下载：有，core/rootfs 已钉到同一锁定 commit"
-                echo "上传：默认不上传报告（--no-rank-upload）" ;;
-    ipquality) echo "二次下载：无（入口脚本锁定校验）"
-               echo "上传：本机 IP 发给外部数据源查询；隐私模式不生成在线报告链接" ;;
-    xui) echo "二次下载：安装器下载发布包并校验"
-         echo "上传：不上传报告；面板数据只存本机" ;;
-    tcpfit) echo "二次下载：自装时会回拉锁定版本并校验版本一致"
-            echo "上传：已关闭匿名计数请求" ;;
-    caddy|nezha|ddns|restic|rclone|ecs) echo "二次下载：无，锁定官方发布资产并校验 sha256，装到 /usr/local/bin（ecs 临时运行）"
-       echo "上传：不上传报告（nezha 上报到你自己的面板、ddns 更新你的域名解析、restic/rclone 传到你配的存储）" ;;
-    docker) echo "二次下载：用 Docker 官方 apt 源安装最新版（非锁定版本）"
-       echo "上传：不上传报告" ;;
-    acme) echo "二次下载：锁定 acme.sh 3.1.8 并校验；申请证书时联网到 Let's Encrypt"
+    netquality) echo "二次下载：有，官方交互入口 Check.Place -N 原样运行，可能自动下载 NextTrace、speedtest 等后续程序"
+                echo "上传：报告与测速以原生菜单选择为准" ;;
+    hardwarequality) echo "二次下载：有，官方交互入口 Check.Place -H 原样运行，采集硬件信息跑分"
+                     echo "上传：报告以原生菜单选择为准" ;;
+    nexttrace) echo "二次下载：官方最新版二进制"
+               echo "上传：每跳 IP 发给 NextTrace 官方 API 标注地理/线路" ;;
+    speedtest) echo "二次下载：Ookla 官方当前版测速包"
+               echo "上传：测速结果上传 Ookla 生成测速链接" ;;
+    tcpquality) echo "二次下载：有，官方 runTcpQuality.sh 无参原样运行，后续下载以原生流程为准"
+                echo "上传：测速与报告以原生流程当场询问为准" ;;
+    ipquality) echo "二次下载：官方交互入口 Check.Place -I 原样运行"
+               echo "上传：本机 IP 发给外部数据源查询；是否生成在线报告以原生菜单选择为准" ;;
+    xui|sui) echo "二次下载：已装直接进原生菜单；未装走官方 install.sh 无参装最新版"
+         echo "上传：面板数据只存本机；面板是管理入口，保护好端口和登录凭据" ;;
+    tcpfit) echo "二次下载：官方 tcpfit.sh 无参进原生菜单，会自装到 /usr/local/bin/tcpfit"
+            echo "上传：测试与报告以原生菜单为准；改动可用菜单 rollback 回滚" ;;
+    ecs) echo "二次下载：官方最新版二进制，无参进原生菜单"
+       echo "上传：综合测评报告以原生菜单选择为准" ;;
+    caddy|nezha|ddns|restic|rclone) echo "二次下载：官方最新版发布资产，装到 /usr/local/bin"
+       echo "上传：nezha 上报到你自己的面板、ddns 更新你的域名解析、restic/rclone 传到你配的存储、caddy 本机运行" ;;
+    docker) echo "二次下载：用 Docker 官方 apt 源安装最新稳定版"
+       echo "上传：本机运行，不生成在线报告" ;;
+    acme) echo "二次下载：官方 master 最新版完整包；申请证书时联网到 Let's Encrypt"
        echo "上传：域名信息发给证书机构验证" ;;
-    unlock-media|yabs) echo "二次下载：有，上游脚本还会下载数据/程序，动态内容未完整审核"
-       echo "上传：不上传报告（查询会向目标服务发请求）" ;;
+    unlock-media) echo "二次下载：有，官方 check.sh 无参进原生区域选择菜单，会下载数据"
+       echo "上传：查询会向目标服务发请求；结尾上游广告以官方当时版本为准" ;;
+    yabs) echo "二次下载：有，官方 yabs.sh 无参原样运行，会下载跑分程序"
+       echo "上传：跑分结果以原生输出为准" ;;
     *) echo "二次下载：内置工具无第三方二次下载（缺包时从发行版仓库安装）"
-       echo "上传：不上传报告（联网查询类工具以影响栏为准）" ;;
+       echo "上传：本机显示（联网查询类工具以影响栏为准）" ;;
   esac
 }
 
@@ -1101,7 +1153,7 @@ ui_toolbox_group() {
     n_ref=$(awk -F'\t' -v c="$cat" '!/^#/ && $2==c && ($16=="reference" || $16=="reviewed-closed"){n++} END{print n+0}' "$CATALOG_FILE")
     if [ "$n_ref" -gt 0 ]; then
       echo ""
-      echo "这一类另有 ${n_ref} 个未开放工具（未审候选/已审未开放），命令行 vpsdazi toolbox 20 看候选库说明。"
+      echo "这一类另有 ${n_ref} 个未开放工具（未开放候选/已收录未开放），命令行 vpsdazi toolbox 20 看候选库说明。"
     fi
   fi
 }
@@ -1112,8 +1164,8 @@ ui_toolbox_candidates() {
   local mode="${1:-all}" ids
   case "$mode" in
     reference)
-      ui_title "候选库（未审候选/已审未开放，计划接入）"
-      echo "未审候选还没审核锁定；已审未开放是审核后决定不开放。都只能看说明卡。收录不等于已审核。"
+      ui_title "候选库（未开放候选/已收录未开放，计划接入）"
+      echo "未开放候选尚未开放执行；已收录未开放是决定不开放。都只能看说明卡。"
       ;;
     disabled)
       ui_title "高风险专区（隔离，不提供执行）"
@@ -1121,7 +1173,7 @@ ui_toolbox_candidates() {
       ;;
     *)
       ui_title "候选库与高风险专区"
-      echo "候选（未审/已审未开放）尚未开放执行，高风险的隔离不执行；都只能看说明卡。"
+      echo "候选（未开放/已收录未开放）尚未开放执行，高风险的隔离不执行；都只能看说明卡。"
       ;;
   esac
   echo ""
@@ -1230,9 +1282,17 @@ ui_history() {
     fi
     echo ""
   fi
-  if command -v state_history >/dev/null 2>&1 && state_history; then
+  if [ -n "$dir" ] && [ -s "$dir/history.log" ]; then
+    local _hist_total
+    _hist_total=$(grep -c . "$dir/history.log" 2>/dev/null || echo 0)
+    echo "变更记录共 ${_hist_total} 条，下面是最新 50 条（旧的在前、新的在后）："
+    tail -n 50 "$dir/history.log"
     echo ""
-    echo "以上是本机真实变更记录（时间|模块|动作|详情）。"
+    if [ "${_hist_total:-0}" -gt 50 ] 2>/dev/null; then
+      echo "以上是最新 50 条（共 ${_hist_total} 条，时间|模块|动作|详情）；更早的在 $dir/history.log 里。"
+    else
+      echo "以上是本机真实变更记录（时间|模块|动作|详情）。"
+    fi
   else
     echo "尚无变更记录：搭子还没有修改过这台机器，所以没有可恢复的备份。"
     echo "这不代表机器没配置过，只代表搭子还没改过它。"
@@ -1351,14 +1411,18 @@ ui_hist_list_backups() {
     echo "说明：本机备份不是异地容灾，机器坏了备份也跟着没。"
     return 0
   fi
+  local total
+  total=$(printf '%s\n' "$dirs" | grep -c . || true)
+  echo "结论：共 $total 份备份，下面只列最近 10 份（新的在后）；更早的 $((total > 10 ? total - 10 : 0)) 份不在这里刷屏。"
   while IFS= read -r dir; do
     [ -n "$dir" ] || continue
     n=$((n + 1))
+    [ "$n" -le $((total - 10)) ] && continue
     echo "  $n $(ui_hist_backup_label "$dir")"
   done <<EOF
 $dirs
 EOF
-  echo "共 $n 份。恢复选菜单 5，再按数字选备份；恢复前会先预览将覆盖什么。"
+  echo "恢复选菜单 5，再按数字选备份；恢复前会先预览将覆盖什么。"
   echo "说明：本机备份不是异地容灾，重要数据另拷一份到别处（注意敏感）。"
 }
 
@@ -1777,11 +1841,15 @@ ui_history_menu() {
     echo "  6 导出脱敏报告（求助用，不含密码私钥）"
     echo "  7 SSH 自动恢复状态（查看/取消限时恢复）"
     echo "  0 返回"
-    printf '请选择 [0-7]：'
-    if ! IFS= read -r choice; then echo ""; return 0; fi
+    # 空回车静默重问（与首页/工具箱/命令合集一致），不返回不刷提醒
+    while true; do
+      printf '请选择 [0-7]：'
+      if ! IFS= read -r choice; then echo ""; return 0; fi
+      [ -n "$choice" ] && break
+    done
     rc=0
     case "$choice" in
-      0|"") return 0 ;;
+      0) return 0 ;;
       1) ui_hist_last_init || rc=$? ;;
       2) ui_hist_history || rc=$? ;;
       3) ui_hist_list_backups || rc=$? ;;
@@ -1871,5 +1939,228 @@ ui_report() {
   echo "下一步：把报告和你的问题一起发；不要另外贴密码、私钥、订阅链接。"
   echo "敏感信息：已按允许字段清单脱敏，未做正则替换凑数。"
 }
+
+# ---------- 只读工具展示层（覆盖 toolbox 同名函数）----------
+# ui.sh 在 toolbox.sh 之后加载：概览/NAT/防火墙/域名/备份列表的
+# 展示口径统一在这里——状态值全中文、结论先行、原始长列表不刷屏。
+# 检测数据仍来自 detect_collect 的 D_*，不另算一套。
+
+_ui_detect_refresh() {
+  if declare -F tool_detect_refresh >/dev/null 2>&1; then tool_detect_refresh;
+  elif declare -F detect_collect >/dev/null 2>&1; then detect_collect || true; fi
+}
+
+tool_readonly_overview() {
+  _ui_detect_refresh
+  echo "== 本机概览（只读）=="
+  echo "系统：${D_OS_PRETTY:-无法确认}（$(ui_zh_value "${D_OS_ID:-unknown}") $(ui_zh_value "${D_OS_VERSION:-unknown}")）"
+  echo "架构：$(ui_zh_value "${D_ARCH:-unknown}")　内核：$(ui_zh_value "${D_KERNEL:-unknown}")　虚拟化：$(ui_zh_value "${D_VIRT:-unknown}")"
+  echo "CPU：$(ui_zh_value "${D_CPU:-unknown}") 核　负载：$(ui_zh_value "${D_LOAD:-unknown}")"
+  echo "内存：共 $(ui_zh_value "${D_MEM_MB:-unknown}") MB，可用 $(ui_zh_value "${D_MEM_AVAIL_MB:-unknown}") MB"
+  echo "Swap：$(ui_zh_value "${D_SWAP_MB:-unknown}") MB　ZRAM：$(ui_zh_yes_no "${D_ZRAM:-unknown}")"
+  echo "磁盘：共 $(ui_zh_value "${D_DISK_TOTAL:-unknown}")，已用 $(ui_zh_value "${D_DISK_USED_PCT:-unknown}")%，inode 已用 $(ui_zh_value "${D_INODE_USED_PCT:-unknown}")%"
+  echo "时区：$(ui_zh_value "${D_TIMEZONE:-unknown}")　时间同步：$(ui_zh_yes_no "${D_TIMESYNC:-unknown}")　DNS：$(ui_zh_value "${D_DNS:-unknown}")"
+  echo "拥塞控制：$(ui_zh_value "${D_BBR:-unknown}")　队列：$(ui_zh_value "${D_QDISC:-unknown}")"
+  echo "IPv6：全局地址 $(ui_zh_yes_no "${D_IPV6_GLOBAL:-unknown}")，默认路由 $(ui_zh_yes_no "${D_IPV6_ROUTE:-unknown}")"
+  echo "失败服务：$(ui_zh_value "${D_FAILED_SERVICES:-unknown}") 个　待重启：$(ui_zh_yes_no "${D_REBOOT_REQUIRED:-unknown}")"
+  echo "说明：只能看本机状态，不能测线路和 IP 信誉。"
+}
+
+tool_readonly_firewall() {
+  _ui_detect_refresh
+  echo "== 防火墙与暴露检查（只读）=="
+  echo "防火墙：$(ui_zh_value "${D_FW:-unknown}")　规则：$(ui_zh_value "${D_FW_RULES:-unknown}") 条　入站默认：$(ui_zh_value "${D_FW_DEFAULT_IN:-unknown}")"
+  echo "SSH 监听端口：$(ui_zh_value "${D_SSH_PORTS:-unknown}")（证据：$(ui_zh_ssh_confidence "${D_SSH_PORTS_CONFIDENCE:-unknown}")）"
+  echo "本机监听端口：$(ui_zh_value "${D_LISTENERS:-unknown}")"
+  case "${D_LISTENER_DETAIL:-}" in
+    ''|none) echo "监听明细：无监听端口。" ;;
+    unknown) echo "监听明细：无法确认。" ;;
+    *)
+      echo "监听明细（协议 地址:端口 进程）："
+      printf '%s\n' "$D_LISTENER_DETAIL" | sed 's/^/  /'
+      ;;
+  esac
+  echo "无法识别进程的监听：$(ui_zh_value "${D_UNKNOWN_LISTENERS:-unknown}")"
+  echo "Docker 发布端口：$(ui_zh_value "${D_DOCKER_PUBLISHED:-unknown}")"
+  echo "说明：本机检查不能证明云安全组已放行；Docker 发布端口可能绕过 UFW 常规规则，要单独看。"
+}
+
+tool_readonly_nat_ipv6() {
+  _ui_detect_refresh
+  echo "== NAT 与 IPv6 诊断（只读，不改网络）=="
+  case "${D_NAT_STATE:-unknown}" in
+    present) echo "NAT：本机有 NAT 规则（端口转发/映射可能影响入站）" ;;
+    none) echo "NAT：本机未见 NAT 规则（服务商侧映射本机看不到，不能据此断定公网直达）" ;;
+    *) echo "NAT：无法确认（不自动改 SSH 端口/防火墙默认策略）" ;;
+  esac
+  echo "IPv6：全局地址 $(ui_zh_yes_no "${D_IPV6_GLOBAL:-unknown}")，默认路由 $(ui_zh_yes_no "${D_IPV6_ROUTE:-unknown}")，实际可达未测（需外部连接验证）"
+  echo "虚拟化：$(ui_zh_value "${D_VIRT:-unknown}")　防火墙：$(ui_zh_value "${D_FW:-unknown}")　Docker 发布端口：$(ui_zh_value "${D_DOCKER_PUBLISHED:-unknown}")"
+  case "${D_NAT_STATE:-unknown}" in
+    present) echo "判断：改 SSH/防火墙前先确认服务商的端口映射，外部映射端口本机看不到。" ;;
+    none) echo "判断：如是 NAT 小鸡（共享 IP+端口映射），入站要走服务商映射，本机查不到。" ;;
+    *) echo "判断：先确认服务商是独立 IP 还是端口映射，再动 SSH 和防火墙。" ;;
+  esac
+  if [ "${D_IPV6_GLOBAL:-unknown}" = "yes" ] && [ "${D_IPV6_ROUTE:-unknown}" = "no" ]; then
+    echo "IPv6 提示：有全局地址没默认路由，出网大概率不通，先查网关/路由配置。"
+  elif [ "${D_IPV6_GLOBAL:-unknown}" = "no" ]; then
+    echo "IPv6 提示：没有全局地址，可能是服务商没分配或系统没启用，本机定不了是哪种。"
+  elif [ "${D_IPV6_GLOBAL:-unknown}" = "yes" ] && [ "${D_IPV6_ROUTE:-unknown}" = "yes" ]; then
+    echo "IPv6 提示：地址与默认路由都在，本机段齐了；不通再查防火墙、DNS 与外部路径。"
+  else
+    echo "IPv6 提示：地址/路由状态无法确认，先拿到确切状态再判断。"
+  fi
+  echo "说明：只读诊断不改配置；云安全组与服务商映射外部不可见，明确标无法确认不猜。"
+}
+
+# 域名与证书检查：结论汇总（是否指向本机、证书是否过期/还剩几天），
+# 不刷 subject/issuer 原始英文行。
+tool_readonly_dns_cert() {
+  local domain="${1:-}"
+  if [ -z "$domain" ]; then
+    if [ ! -t 0 ]; then
+      echo "域名与证书检查需要一个域名：vpsdazi run dns-cert <域名>。非交互终端下不提问。" >&2
+      return 2
+    fi
+    printf '输入要检查的域名（例如 example.com）：'
+    IFS= read -r domain || return 2
+  fi
+  case "$domain" in
+    ''|*[!A-Za-z0-9.-]*|.*|*..*|-*|*-)
+      echo "域名格式不对：$domain" >&2
+      return 2
+      ;;
+  esac
+  echo "== 域名与证书检查：$domain（只读联网查询）=="
+  local resolved="" local_ips="" ip hit=""
+  if command -v getent >/dev/null 2>&1; then
+    resolved=$( { getent ahostsv4 "$domain" 2>/dev/null; getent ahostsv6 "$domain" 2>/dev/null; } \
+      | awk '{print $1}' | sort -u )
+    [ -n "$resolved" ] || resolved=$(getent hosts "$domain" 2>/dev/null | awk '{print $1}' | sort -u)
+  fi
+  if command -v ip >/dev/null 2>&1; then
+    local_ips=$(ip -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' | sort -u)
+  fi
+  [ -n "$local_ips" ] || local_ips=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep . || true)
+  if [ -z "$resolved" ]; then
+    echo "解析结论：本机解析不到这个域名（可能没解析记录，也可能 DNS 出问题），无法确认是哪一种。"
+  else
+    for ip in $resolved; do
+      case " $(printf '%s' "$local_ips" | tr '\n' ' ') " in *" $ip "*) hit="$ip" ;; esac
+    done
+    echo "解析到：$(printf '%s\n' "$resolved" | awk '{printf "%s%s", sep, $0; sep="、"} END {print ""}')"
+    if [ -n "$hit" ]; then
+      echo "解析结论：指向本机（$hit 是本机地址）。"
+    elif [ -n "$local_ips" ]; then
+      echo "解析结论：没有指向本机（解析地址与本机地址无交集；用了 CDN/反代时这样是正常的）。"
+    else
+      echo "解析结论：本机地址拿不到，是否指向本机无法确认。"
+    fi
+  fi
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "证书结论：没有 openssl，无法确认证书。"
+  else
+    local cert subject issuer not_after cn issuer_o end_epoch now_epoch days
+    cert=$(printf '' | timeout 12 openssl s_client -connect "$domain:443" -servername "$domain" 2>/dev/null \
+      | openssl x509 -noout -subject -issuer -dates 2>/dev/null) || cert=""
+    if [ -z "$cert" ]; then
+      echo "证书结论：连不上 $domain:443 或拿不到证书，无法确认（可能没开 HTTPS、被防火墙挡、或解析不对）。"
+    else
+      subject=$(printf '%s\n' "$cert" | sed -n 's/^subject=//p' | head -n1)
+      issuer=$(printf '%s\n' "$cert" | sed -n 's/^issuer=//p' | head -n1)
+      not_after=$(printf '%s\n' "$cert" | sed -n 's/^notAfter=//p' | head -n1)
+      cn=$(printf '%s' "$subject" | sed -n 's/.*CN *= *\([^,/]*\).*/\1/p')
+      issuer_o=$(printf '%s' "$issuer" | sed -n 's/.*O *= *\([^,/]*\).*/\1/p')
+      [ -n "$issuer_o" ] || issuer_o=$(printf '%s' "$issuer" | sed -n 's/.*CN *= *\([^,/]*\).*/\1/p')
+      end_epoch=$(date -u -d "$not_after" +%s 2>/dev/null || echo "")
+      now_epoch=$(date -u +%s)
+      echo "证书：颁发给 ${cn:-无法确认}，颁发机构 ${issuer_o:-无法确认}，到期 $not_after"
+      if [ -n "$end_epoch" ]; then
+        days=$(( (end_epoch - now_epoch) / 86400 ))
+        if [ "$days" -lt 0 ]; then
+          echo "证书结论：已过期 $((-days)) 天，浏览器会报错，先续期。"
+        elif [ "$days" -le 14 ]; then
+          echo "证书结论：还没过期，但只剩 $days 天，尽快续期。"
+        else
+          echo "证书结论：没过期，还剩约 $days 天。"
+        fi
+      else
+        echo "证书结论：到期时间解析不了，是否过期无法确认。"
+      fi
+    fi
+  fi
+  echo "说明：这里只能看，不能替你改域名商的解析设置。"
+}
+
+# 本机配置备份列表：结论汇总 + 最近 10 份，不刷几十条完整路径。
+tool_backup_list() {
+  local dir=""
+  if declare -F state_dir >/dev/null 2>&1; then
+    dir="$(state_dir)/backups"
+  elif [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -n "${VPSDAZI_STATE_DIR:-}" ]; then
+    dir="$VPSDAZI_STATE_DIR/backups"
+  else
+    dir="${XDG_STATE_HOME:-$HOME/.local/state}/vpsdazi/backups"
+  fi
+  echo "== 本机配置备份 =="
+  echo "备份目录：$dir"
+  if [ ! -d "$dir" ]; then
+    echo "结论：暂无备份（搭子还没有改过配置，或备份目录还没建）。"
+    echo "说明：本机副本不是异地容灾，机器坏了备份也跟着没；重要数据另做异地备份。"
+    return 0
+  fi
+  local entries total size_mb newest
+  entries=$(find "$dir" -mindepth 1 -maxdepth 1 -type d -printf '%T@\t%f\n' 2>/dev/null | sort -rn)
+  total=$(printf '%s' "$entries" | grep -c . || true)
+  [ -n "$entries" ] || total=0
+  size_mb=$(du -sm "$dir" 2>/dev/null | awk '{print $1}')
+  if [ "$total" -eq 0 ]; then
+    echo "结论：暂无备份（目录在，但里面还没有备份）。"
+  else
+    newest=$(printf '%s\n' "$entries" | head -n1 | cut -f2-)
+    echo "结论：共 $total 份备份，占用约 ${size_mb:-无法确认} MB；最新一份：$newest。"
+    echo "最近 10 份（新的在前）："
+    printf '%s\n' "$entries" | head -n 10 | while IFS="$(printf '\t')" read -r _epoch _name; do
+      echo "  $(date -d "@${_epoch%.*}" '+%Y-%m-%d %H:%M' 2>/dev/null || echo 时间无法确认)  $_name"
+    done
+    if [ "$total" -gt 10 ]; then
+      echo "更早的 $((total - 10)) 份不在这里刷屏，目录里都在；恢复用 vpsdazi history 选。"
+    fi
+  fi
+  echo "说明：本机副本不是异地容灾，机器坏了备份也跟着没；重要数据另做异地备份。"
+}
+
+# restic/rclone 回车看帮助：不刷整页英文 help，给中文常用法汇总。
+# 拦截 tool_run_tty 的「restic --help」一类调用，其余原样透传。
+if declare -F tool_run_tty >/dev/null 2>&1; then
+  eval "$(declare -f tool_run_tty | sed '1s/^tool_run_tty /_ui_tool_run_tty_orig /')"
+  tool_run_tty() {
+    local _base
+    _base=$(basename "${1:-}")
+    if [ "$#" -eq 2 ]; then
+      case "$_base:$2" in
+        restic:--help|restic:-h|restic:help)
+          echo "restic 常用法（中文汇总，不刷英文帮助）："
+          echo "  先设仓库密码：export RESTIC_PASSWORD='你的密码'（丢了无法恢复）"
+          echo "  初始化仓库：restic -r /备份目录 init"
+          echo "  备份目录：  restic -r /备份目录 backup /要备份的目录"
+          echo "  看快照：    restic -r /备份目录 snapshots"
+          echo "  恢复：      restic -r /备份目录 restore latest --target /恢复到的目录"
+          echo "  查仓库完好：restic -r /备份目录 check"
+          echo "在本工具里输入参数即可运行（如 -r /备份目录 snapshots）；"
+          echo "要看官方英文完整帮助，在终端直接敲 restic --help。"
+          return 0 ;;
+        rclone:--help|rclone:-h|rclone:help)
+          echo "rclone 常用法（中文汇总，不刷英文帮助）："
+          echo "  先配云存储：rclone config（按提示选网盘并授权）"
+          echo "  看远程目录：rclone lsd 远程名:"
+          echo "  复制上去：  rclone copy 本地目录 远程名:目标目录"
+          echo "  同步（会删目标多余文件，先预览）：rclone sync 本地目录 远程名:目标目录 --dry-run"
+          echo "在本工具里输入参数即可运行；要看官方英文完整帮助，在终端直接敲 rclone --help。"
+          return 0 ;;
+      esac
+    fi
+    _ui_tool_run_tty_orig "$@"
+  }
+fi
 
 ui_plan_preview() { detect_collect; _exec_print_plan; ui_dim "  只读预览，未执行系统修改。"; }

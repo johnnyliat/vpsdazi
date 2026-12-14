@@ -134,11 +134,17 @@ plan_generate() {
     echo "later|软件包管理器|apt/dpkg 正被占用，等占用结束再装包，不要强行删锁文件"
   fi
 
-  # 基础包：只在确实缺包时建议补齐，不固定建议
+  # 基础包：极简五件（sudo/curl/wget/ca-certificates/ufw）是默认
+  # 方案，全能多装编辑/监控/排障工具由用户在第 1 步选。只在确实
+  # 缺极简包时建议补齐，不固定建议。
   case "$pkg_missing" in
-    none) echo "ok|基础工具|基础工具齐全（${VPSDAZI_BASE_PACKAGES[*]:-基础包清单}），不重复安装" ;;
-    unknown) echo "later|基础工具|无法确认缺哪些基础工具，先确认再决定装什么" ;;
-    *) echo "suggest|基础工具|缺少 ${pkg_missing}，建议只补缺的（先更新软件源索引再安装，不跨大版本、不自动重启）" ;;
+    none) echo "ok|基础工具|极简基础包齐全（${VPSDAZI_BASE_PACKAGES[*]:-sudo curl wget ca-certificates ufw}），不重复安装；想多装 nano/vim/git/htop/tmux/screen 等工具，第 1 步可选全能包" ;;
+    unknown) echo "later|基础工具|无法确认缺哪些极简基础包，先确认再决定装什么" ;;
+    *) echo "suggest|基础工具|极简基础包缺少 ${pkg_missing}，建议只补缺的（先更新软件源索引再安装，不跨大版本、不自动重启）；全能包另多装常用工具，第 1 步可选" ;;
+  esac
+  case "${D_HOSTNAME_IN_HOSTS:-unknown}" in
+    no) echo "suggest|主机名|主机名 ${D_HOSTNAME:-未知} 没绑定回环地址，sudo 等命令可能报 unable to resolve host；第 1 步会补一行 127.0.1.1 绑定（先备份 /etc/hosts）" ;;
+    yes) echo "ok|主机名|主机名 ${D_HOSTNAME:-未知} 已绑定回环地址，不用改" ;;
   esac
   if [ "${D_PROTECT_MODE:-unknown}" != "no" ]; then
     echo "later|软件包升级|已有业务或证据不完整：已有软件包升级先预览可升级数量和清单，你单独确认后才升级，不跨大版本、不自动重启"
@@ -172,9 +178,9 @@ plan_generate() {
     journal_big=yes
   fi
   if [ "$journal_limit" = "unset" ]; then
-    echo "suggest|系统日志|journal 没设上限（当前约 ${journal_mb} MB），建议按磁盘大小设上限（小盘 64M 起，大盘最高 500M），只写配置片段，不默认删旧日志"
+    echo "suggest|系统日志|journal 没设上限（当前约 ${journal_mb} MB），建议按磁盘大小设上限（小盘 64M 起，大盘最高 500M），只写配置片段；当前占用超过上限时第 3 步会问你要不要清理到上限内，不默认删旧日志"
   elif [ "$journal_big" = "yes" ]; then
-    echo "suggest|系统日志|journal 占用约 ${journal_mb} MB 偏大（当前上限 ${journal_limit}），建议确认上限是否生效并查大日志来源，只限额不盲删；3x-ui/Docker 日志另查"
+    echo "suggest|系统日志|journal 占用约 ${journal_mb} MB 已超过上限 ${journal_limit}，第 3 步可选清理到上限内（只清系统日志的归档部分），也可只限额等它自己轮转；占用异常大先查大日志来源，3x-ui/Docker 日志另查"
   elif [ "$journal_limit" = "unknown" ]; then
     echo "later|系统日志|无法确认 journal 当前上限，先确认再决定是否调整"
   else
@@ -257,9 +263,9 @@ plan_generate() {
       if [ "$ssh_conf" = "unknown" ] || [ "${D_SSH_PORTS:-unknown}" = "unknown" ]; then
         echo "later|防火墙|SSH 端口无法确认，先确认 SSH 入口再启用防火墙，顺序不能反，否则可能把自己关在门外。$(_plan_ufw_preview)"
       elif [ -n "$ufw_block" ]; then
-        echo "later|防火墙|已有业务：默认跳过，你确认清楚风险后可继续启用并保留业务端口放行。情况：${ufw_block_reason}。$(_plan_ufw_preview)"
+        echo "later|防火墙|已有业务：第 7 步先讲清三层（云安全组在最外、UFW 在机器里、Fail2ban 盯登录日志），放行四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用），有业务默认保留全部已开端口。情况：${ufw_block_reason}。$(_plan_ufw_preview)"
       else
-        echo "suggest|防火墙|建议先放行 SSH 端口 ${D_SSH_PORTS} 再启用最小入站策略，不默认开 80/443。$(_plan_ufw_preview)"
+        echo "suggest|防火墙|第 7 步先讲清三层（云安全组在最外、UFW 在机器里、Fail2ban 盯登录日志），放行四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用），新机默认 SSH+80/443；规则核对全通过直接生效，有异常才要第二终端验证。$(_plan_ufw_preview)"
       fi
       ;;
     nftables|iptables)
@@ -362,7 +368,7 @@ journal_limit_mb_for_disk_gb() {
 }
 
 # ---------- 可执行计划（plan_actions）----------
-# 第5步定版：只用 tcpfit（回车运行、n 跳过），无三选一；swap/bbr 行是
+# 第4步定版：只用 tcpfit（回车运行、n 跳过），无三选一；swap/bbr 行是
 # tcpfit 未接管时的兜底判断预览，执行层以 tcpfit 为准。
 # plan_generate 是给人看的方案（suggest/ok/later，对外兼容不变）；
 # plan_actions 是给执行引擎的同一份判断，逐个可执行步骤给出状态：
@@ -469,9 +475,12 @@ plan_actions() {
   if [ -z "$disk_gb" ]; then
     echo "unknown|journal|系统日志上限|无法确认磁盘大小，不套参数"
   elif [ "$journal_limit" = "unset" ]; then
-    echo "apply|journal|系统日志上限|journal 没设上限，按磁盘大小设 ${limit_mb}M，只限额不删旧日志"
+    echo "apply|journal|系统日志上限|journal 没设上限，按磁盘大小设 ${limit_mb}M；当前占用超限时可选清理到上限内，不默认删旧日志"
   elif [ "$journal_limit" = "unknown" ]; then
     echo "unknown|journal|系统日志上限|无法确认 journal 当前上限，先确认再调整"
+  elif [ -n "$current_mb" ] && [ "$current_mb" -le "$limit_mb" ] && \
+       [ "${D_JOURNAL_MB:-unknown}" != "unknown" ] && [ "${D_JOURNAL_MB:-0}" -gt "$current_mb" ] 2>/dev/null; then
+    echo "apply|journal|系统日志上限|已有上限 ${journal_limit}，但当前占用约 ${D_JOURNAL_MB} MB 已超限，第 3 步可选清理到上限内或只限额等轮转"
   elif [ -n "$current_mb" ] && [ "$current_mb" -le "$limit_mb" ]; then
     echo "keep|journal|系统日志上限|已有上限 ${journal_limit}，不比建议的 ${limit_mb}M 大，保持现状"
   else
@@ -518,10 +527,12 @@ plan_actions() {
     echo "blocked|ufw|UFW 防火墙|SSH 入口未确认（端口 ${ssh_ports}，置信度 ${ssh_conf}），先确认能登录的端口再开防火墙，否则可能把自己关在门外。$(_plan_ufw_preview)"
   elif [ "${D_FW:-unknown}" = "ufw-active" ]; then
     echo "apply|ufw|UFW 防火墙|UFW 已启用，只补 SSH 端口 ${ssh_ports} 的放行并验证，不动其他规则、不改默认策略、不接管现有策略。$(_plan_ufw_preview)"
+  elif [ "$ufw_state" = "unknown" ]; then
+    echo "unknown|ufw|UFW 防火墙|证据不足只预览不启用：${ufw_reason}。先把这些确认清楚再启用，免得把自己或业务关在门外。$(_plan_ufw_preview)"
   elif [ -n "$ufw_block" ]; then
-    echo "${ufw_state}|ufw|UFW 防火墙|只预览不自动接管：${ufw_reason}。先逐个确认业务端口该不该对外、绑定地址是什么，再决定放行清单；本次不一句确认就启用默认拒绝。$(_plan_ufw_preview)"
+    echo "apply|ufw|UFW 防火墙|已有业务：第 7 步讲清三层后四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用），默认保留全部已开端口；情况：${ufw_reason}。$(_plan_ufw_preview)"
   else
-    echo "apply|ufw|UFW 防火墙|先放行 SSH 端口 ${ssh_ports}，再默认拒绝其他入站，最后启用并验证（不默认开 80/443）。$(_plan_ufw_preview)"
+    echo "apply|ufw|UFW 防火墙|新机：第 7 步讲清三层后四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用），默认 SSH+80/443，先放行再默认拒绝入站，规则核对全通过直接生效。$(_plan_ufw_preview)"
   fi
 
   # Fail2ban 与认证联动：密码开建议、已关可选、已有保持、无法确认先查

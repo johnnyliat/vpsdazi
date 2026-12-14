@@ -245,7 +245,8 @@ new_scenario() {
   export FAKE_SYSCTL_RC=0 FAKE_SYSCTL_CC=cubic FAKE_SYSCTL_QDISC=fq_codel
   export FAKE_SYSCTL_AVAIL='reno cubic bbr'
   export FAKE_CLOUD_INIT_OUT='status: done\n' FAKE_CLOUD_INIT_RC=0
-  export FAKE_PKG_INSTALLED='sudo curl wget vim htop mtr-tiny ca-certificates gnupg tmux unzip tar jq lsof bind9-dnsutils bc netcat-openbsd iproute2'
+  # 5.1.0 极简包只有五件：没装 vim/htop/tmux 等全能包也不算缺包
+  export FAKE_PKG_INSTALLED='sudo curl wget ca-certificates ufw'
   export FAKE_FUSER_RC=1 FAKE_DOCKER_PS='' FAKE_DOCKER_RC=0 FAKE_STATE_RECORDS=0
   export FAKE_ROOT_FS=ext4
 }
@@ -271,7 +272,7 @@ assert_eq "未知监听 none" "none" "$D_UNKNOWN_LISTENERS"
 assert_eq "cloud-init 存在且跑完" "yes/no" "$D_CLOUD_INIT/$D_CLOUD_INIT_RUNNING"
 assert_eq "cloud-init 不当配置来源" "unknown" "$D_CONFIG_SOURCE"
 assert_eq "apt 未被占" "no" "$D_APT_BUSY"
-assert_eq "基础包齐全" "none" "$D_PKG_MISSING"
+assert_eq "极简基础包齐全（全能包未装不算缺）" "none" "$D_PKG_MISSING"
 assert_eq "fail2ban absent" "absent" "$D_FAIL2BAN"
 assert_eq "bbr 可用但未启用" "yes/cubic" "$D_BBR_AVAILABLE/$D_BBR"
 assert_eq "磁盘可用 GB" "32" "$D_DISK_FREE_GB"
@@ -475,7 +476,26 @@ new_scenario; export FAKE_FUSER_RC=0; detect_collect
 assert_eq "apt 锁被占" "yes" "$D_APT_BUSY"
 
 new_scenario; export FAKE_PKG_INSTALLED='vim ca-certificates gnupg'; detect_collect
-assert_eq "缺失基础包" "sudo,curl,wget,htop,mtr-tiny,tmux,unzip,tar,jq,lsof,bind9-dnsutils,bc,netcat-openbsd,iproute2" "$D_PKG_MISSING"
+# 只报极简五件的缺失；已装的 vim/gnupg 是全能包，不抵极简缺失
+assert_eq "缺失极简基础包" "sudo,curl,wget,ufw" "$D_PKG_MISSING"
+assert_eq "极简包清单" "sudo curl wget ca-certificates ufw" "${VPSDAZI_BASE_PACKAGES[*]}"
+assert_eq "全能包多装清单" "nano vim git htop tmux screen unzip tar lsof jq python3 mtr-tiny gnupg bind9-dnsutils bc netcat-openbsd iproute2" "${VPSDAZI_OPTIONAL_PACKAGES[*]}"
+case " ${VPSDAZI_BASE_PACKAGES[*]} ${VPSDAZI_OPTIONAL_PACKAGES[*]} " in
+  *" python3-pip "*|*" python3-venv "*) bad "全能包不装 pip/venv" ;;
+  *) ok "全能包不装 pip/venv（python3 只装本体）" ;;
+esac
+# 主机名回环绑定检测：没绑写 no、127.0.1.1 绑好写 yes、读不到写 unknown 不猜
+new_scenario
+printf 'myvps\n' > "$SYSROOT/etc/hostname"
+printf '127.0.0.1 localhost\n' > "$SYSROOT/etc/hosts"
+detect_collect
+assert_eq "主机名未绑定回环" "myvps/no" "$D_HOSTNAME/$D_HOSTNAME_IN_HOSTS"
+printf '127.0.0.1 localhost\n127.0.1.1 myvps\n' > "$SYSROOT/etc/hosts"
+detect_collect
+assert_eq "主机名已绑定回环" "myvps/yes" "$D_HOSTNAME/$D_HOSTNAME_IN_HOSTS"
+printf '# 127.0.1.1 myvps\n127.0.0.1 localhost\n' > "$SYSROOT/etc/hosts"
+detect_collect
+assert_eq "主机名注释行不算绑定" "no" "$D_HOSTNAME_IN_HOSTS"
 
 new_scenario; export FAKE_FAIL2BAN_STATE=active FAKE_FAIL2BAN_LOADSTATE=loaded; detect_collect
 assert_eq "fail2ban active" "active" "$D_FAIL2BAN"
@@ -535,7 +555,7 @@ assert_eq "fixture 新机 SSH" "22/confirmed/22/no" "$D_SSH_PORTS/$D_SSH_PORTS_C
 assert_eq "fixture 新机 IPv6" "yes/yes/yes" "$D_IPV6/$D_IPV6_GLOBAL/$D_IPV6_ROUTE"
 assert_eq "fixture 新机保护" "no/none" "$D_PROTECT_MODE/$D_PROTECT_REASONS"
 assert_eq "fixture 新机 cloud-init" "yes/no/unknown" "$D_CLOUD_INIT/$D_CLOUD_INIT_RUNNING/$D_CONFIG_SOURCE"
-assert_eq "fixture 新机缺包" "curl,wget,htop,mtr-tiny,tmux" "$D_PKG_MISSING"
+assert_eq "fixture 新机缺极简包" "curl,wget,ufw" "$D_PKG_MISSING"
 assert_eq "fixture 新机其余字段" "yes/yes/none/no/absent/yes/32/unset/systemd-timesyncd/none" \
   "$D_IS_ROOT/$D_HAS_SUDO/$D_DOCKER_PUBLISHED/$D_APT_BUSY/$D_FAIL2BAN/$D_BBR_AVAILABLE/$D_DISK_FREE_GB/$D_JOURNAL_LIMIT/$D_TIMESYNC_SERVICE/$D_SWAP_DETAIL"
 assert_contains "fixture 新机监听详情" "$D_LISTENER_DETAIL" "tcp [::]:22 sshd"

@@ -2,8 +2,8 @@
 # shellcheck disable=SC2015,SC2181
 # 桩函数与 D_* 字段由被测脚本间接消费，shellcheck 看不到调用点
 # shellcheck disable=SC2034,SC2317,SC2013,SC2016,SC2059
-# 工具箱测试：catalog 22 列 schema、五工具锁定表、tool_run 分发、
-# 适配器校验不符中止、非 tty 拒绝。独立可运行，不真跑五工具本身。
+# 工具箱测试：catalog 22 列 schema、官方入口登记表（latest 不锁版本）、
+# tool_run 分发、官方入口原样运行、非 tty 拒绝。独立可运行，不真跑工具本身。
 set -u
 export VPSDAZI_TEST_MODE=1
 
@@ -28,7 +28,7 @@ else
   bad "catalog 表头与每行都是 22 列"
 fi
 rows=$(awk '!/^#/' "$CATALOG" | wc -l | tr -d ' ')
-if [ "$rows" -eq 43 ]; then ok "catalog 共 43 个工具"; else bad "catalog 共 43 个工具（实际 $rows）"; fi
+if [ "$rows" -eq 44 ]; then ok "catalog 共 44 个工具"; else bad "catalog 共 44 个工具（实际 $rows）"; fi
 if awk -F'\t' '!/^#/ {if (seen[$1]++) exit 1}' "$CATALOG"; then
   ok "工具 ID 唯一"
 else
@@ -73,74 +73,92 @@ for id in dd-reinstall kernel-change; do
   fi
 done
 
-# ---------- 锁定表 ----------
+# ---------- 官方入口登记表（5.1.0：latest 不锁版本、不加参数） ----------
 # shellcheck source=/dev/null
 . "$ROOT/core/toolbox.sh"
 export VPSDAZI_HOME="$ROOT"
 export CATALOG_FILE="$CATALOG"
 
-for id in xui ipquality tcpquality nodequality tcpfit netquality hardwarequality; do
-  status=$(awk -F'\t' -v id="$id" '$1==id {print $16}' "$CATALOG")
-  commit=$(tool_lock_field "$id" commit)
-  sha=$(tool_lock_field "$id" sha256)
-  if [ "$status" = "reviewed" ] || [ "$status" = "restricted" ] || [ "$status" = "reviewed-closed" ]; then
-    case "$commit" in
-      *[!0-9a-f]*|'') bad "五工具锁定 commit：$id" ;;
-      *) if [ "${#commit}" -eq 40 ]; then ok "五工具锁定 commit：$id"; else bad "五工具锁定 commit：$id"; fi ;;
-    esac
-    case "$sha" in
-      *[!0-9a-f]*|'') bad "五工具锁定 sha256：$id" ;;
-      *) if [ "${#sha}" -eq 64 ]; then ok "五工具锁定 sha256：$id"; else bad "五工具锁定 sha256：$id"; fi ;;
-    esac
-  elif [ "$status" = "reference" ]; then
-    ok "五工具如实降级 reference：$id"
-  else
-    bad "工具状态应为 reviewed/restricted/reviewed-closed/reference：$id（实际 $status）"
-  fi
-done
-# A1 断言：每个 reviewed/restricted 外部工具必须有锁定条目
-# （脚本类查 tool_lock_field；nexttrace/speedtest 二进制查 tool_run_binary 锁定表）
+# 每个 reviewed/restricted 外部工具必须登记官方入口：version=latest、
+# sha256/env 留空（无锁定校验、无环境注入）、args 只许官方交互选择符。
 for id in $(awk -F'\t' '!/^#/ && $15=="external" && ($16=="reviewed" || $16=="restricted"){print $1}' "$CATALOG"); do
+  ver=$(tool_lock_field "$id" commit); sha=$(tool_lock_field "$id" sha256)
+  envv=$(tool_lock_field "$id" env); args=$(tool_lock_field "$id" args)
+  url=$(tool_lock_field "$id" path)
+  if [ "$ver" = "latest" ] && [ -z "$sha" ] && [ -z "$envv" ]; then
+    ok "官方最新版无锁定sha/env：$id"
+  else
+    bad "官方最新版无锁定sha/env：$id（ver=$ver sha=$sha env=$envv）"
+  fi
+  case "$args" in
+    ''|-I|-N|-H) ok "无受限参数（只许官方选择符）：$id [$args]" ;;
+    *) bad "无受限参数：$id [$args]" ;;
+  esac
   case "$id" in
-    nexttrace|speedtest)
-      if [ -n "$(tool_lock_binary "$id" x86_64)" ] && [ -n "$(tool_lock_binary "$id" aarch64)" ]; then ok "锁定条目齐全：$id"; else bad "锁定条目缺失：$id"; fi ;;
     docker)
-      # Docker 走官方 apt 源（不用管道脚本），无脚本 sha；锁定版本+影响标注须齐
-      if [ "$(tool_lock_field docker repo)" = "docker" ] && [ -n "$(tool_lock_field docker commit)" ]; then
-        case "$(tool_lock_field docker impact)" in *UFW*) ok "锁定条目齐全：docker（官方apt源）" ;; *) bad "锁定条目缺失：docker impact" ;; esac
-      else bad "锁定条目缺失：docker"; fi ;;
+      if [ "$(tool_lock_field docker repo)" = "docker" ]; then
+        case "$(tool_lock_field docker impact)" in *UFW*) ok "官方入口登记：docker（官方apt源）" ;; *) bad "官方入口登记：docker impact" ;; esac
+      else bad "官方入口登记：docker"; fi ;;
+    nexttrace|speedtest|ecs|caddy|nezha|ddns|restic|rclone)
+      nbin=$(awk -F'\t' -v id="$id" '!/^#/ && $1==id && $2=="binary" && ($10=="x86_64" || $10=="aarch64") {n++} END{print n+0}' "$ROOT/catalog/locks.tsv")
+      if [ "$nbin" -eq 2 ]; then ok "官方入口登记双架构：$id"; else bad "官方入口登记双架构：$id（$nbin）"; fi ;;
     *)
-      if [ -n "$(tool_lock_field "$id" commit)" ] && [ -n "$(tool_lock_field "$id" sha256)" ]; then
-        ok "锁定条目齐全：$id"
-      else bad "锁定条目缺失：$id"; fi ;;
+      case "$url" in
+        https://*) ok "官方入口登记 https：$id" ;;
+        *) bad "官方入口登记 https：$id（$url）" ;;
+      esac ;;
   esac
 done
-if [ "$(tool_lock_field netquality args)" = "-p -L -S 7 -y" ]; then ok "netquality 受限参数 -p -L -y 自动补依赖"; else bad "netquality 受限参数"; fi
-if [ "$(tool_lock_field hardwarequality args)" = "-F -p -y" ]; then ok "hardwarequality 受限参数 -F -p -y 自动补依赖"; else bad "hardwarequality 受限参数"; fi
-# 参数依据断言：ipquality 隐私是 -p 不是 -I，-y 自动装依赖不卡确认；tcpquality 默认不测速不上传
-if [ "$(tool_lock_field ipquality args)" = "-p -y" ]; then ok "ipquality 默认参数 -p -y 隐私且不卡依赖确认"; else bad "ipquality 默认参数 -p"; fi
-# WARP / 流媒体解锁：restricted 单独确认，锁定 commit+sha256，二次下载如实标注
-for id in warp unlock-media; do
+# 官方入口与参数逐项核对（IPQuality -I 交互、其余无参；入口按域名/路径片段核对）
+case "$(tool_lock_field ipquality path)" in *Check.Place*) ipq_url=ok ;; *) ipq_url=bad ;; esac
+[ "$(tool_lock_field ipquality args)" = "-I" ] && [ "$ipq_url" = ok ] \
+  && ok "ipquality 官方交互入口 Check.Place -I" || bad "ipquality 官方交互入口 -I"
+[ "$(tool_lock_field netquality args)" = "-N" ] && ok "netquality 官方交互入口 -N" || bad "netquality -N"
+[ "$(tool_lock_field hardwarequality args)" = "-H" ] && ok "hardwarequality 官方交互入口 -H" || bad "hardwarequality -H"
+case "$(tool_lock_field tcpquality path)" in *ibsgss/TcpQuality/main/runTcpQuality.sh) tq_url=ok ;; *) tq_url=bad ;; esac
+[ -z "$(tool_lock_field tcpquality args)" ] && [ "$tq_url" = ok ] \
+  && ok "tcpquality 官方 runTcpQuality.sh 无参" || bad "tcpquality 官方无参"
+case "$(tool_lock_field nodequality path)" in *run.NodeQuality.com) nq_url=ok ;; *) nq_url=bad ;; esac
+[ -z "$(tool_lock_field nodequality args)" ] && [ "$nq_url" = ok ] \
+  && ok "nodequality 官方入口无参" || bad "nodequality 官方无参"
+case "$(tool_lock_field xui path)" in *mhsanaei/3x-ui/master/install.sh) xui_url=ok ;; *) xui_url=bad ;; esac
+[ -z "$(tool_lock_field xui args)" ] && [ "$xui_url" = ok ] \
+  && ok "3x-ui 官方 install.sh 无参" || bad "3x-ui 官方无参"
+case "$(tool_lock_field sui path)" in *alireza0/s-ui/master/install.sh) sui_url=ok ;; *) sui_url=bad ;; esac
+[ -z "$(tool_lock_field sui args)" ] && [ "$sui_url" = ok ] \
+  && ok "s-ui 官方 install.sh 无参" || bad "s-ui 官方无参"
+case "$(tool_lock_field tcpfit path)" in *Kylin010/tcpfit/main/tcpfit.sh) tf_url=ok ;; *) tf_url=bad ;; esac
+[ -z "$(tool_lock_field tcpfit args)" ] && [ "$tf_url" = ok ] \
+  && ok "tcpfit 官方无参（去日志直跑）" || bad "tcpfit 官方无参"
+for id in warp unlock-media yabs acme; do
+  if [ -z "$(tool_lock_field "$id" args)" ]; then ok "$id 官方入口无参"; else bad "$id 官方入口无参"; fi
+done
+if grep -Eq -- '-p -y|-p -L|--no-rank-upload|--speedtest|-F -p|隐私模式' "$ROOT/catalog/locks.tsv" "$ROOT/catalog/tools.tsv"; then
+  bad "目录无隐私/受限参数残留"
+else
+  ok "目录无隐私/受限参数残留"
+fi
+if grep -q 'tool_netquality_shim\|VPSDAZI_NT_SPIN\|retry-all-errors' "$ROOT/core/toolbox.sh"; then
+  bad "无 netquality/nodequality shim 注入（官方原样）"
+else
+  ok "无 netquality/nodequality shim 注入（官方原样）"
+fi
+if grep -Eq 'tcpfit[^#]*\| *tee|tee[^#]*tcpfit' "$ROOT/core/toolbox.sh" "$ROOT/core/exec.sh"; then
+  bad "tcpfit 无 tee 日志"
+else
+  ok "tcpfit 无 tee 日志"
+fi
+for id in warp unlock-media sui; do
   st=$(awk -F'\t' -v id="$id" '$1==id{print $16}' "$CATALOG")
   if [ "$st" = "restricted" ]; then ok "$id 单独确认 restricted"; else bad "$id 单独确认 restricted（实际 $st）"; fi
-  c=$(tool_lock_field "$id" commit); h=$(tool_lock_field "$id" sha256)
-  if [ "${#c}" -eq 40 ] && [ "${#h}" -eq 64 ]; then ok "$id 锁定 commit+sha256"; else bad "$id 锁定 commit+sha256"; fi
-  case "$(tool_lock_field "$id" impact)" in
-    *二次下载*未*审核*|*二次下载*未锁定*) ok "$id 二次下载如实标注" ;;
-    *) bad "$id 二次下载如实标注" ;;
-  esac
 done
 if [ "$(tool_lock_field warp repo)" = "gitlab.com/fscarmen/warp" ]; then ok "warp 官方源 GitLab fscarmen/warp"; else bad "warp 官方源 GitLab"; fi
 case "$(tool_dep_spec ipquality)" in *jq:jq*bc:bc*nc:netcat-openbsd*dig:bind9-dnsutils*ip:iproute2*) ok "ipquality 依赖表 jq/curl/bc/netcat/bind9-dnsutils/iproute" ;; *) bad "ipquality 依赖表" ;; esac
-case "$(tool_lock_field tcpquality args)" in
-  *--speedtest*) bad "tcpquality 默认不测速" ;;
-  *--no-rank-upload*) ok "tcpquality 默认不测速不上传" ;;
-  *) bad "tcpquality 默认不测速不上传" ;;
-esac
-case "$(tool_lock_field xui args)" in
-  v[0-9]*) ok "xui 传锁定版本参数" ;;
-  *) bad "xui 传锁定版本参数" ;;
-esac
+case "$(tool_dep_spec hardwarequality)" in *fio:fio*) ok "hardwarequality 依赖含 fio（官方跑分）" ;; *) bad "hardwarequality 依赖 fio" ;; esac
+case "$(tool_dep_spec netquality)" in *flock*) bad "netquality 依赖无 flock" ;; *) ok "netquality 依赖无 flock" ;; esac
+for id in tcpquality nodequality tcpfit xui sui yabs; do
+  if [ "$(tool_dep_spec "$id")" = "curl:curl" ]; then ok "$id 依赖只补 curl（官方自带处理）"; else bad "$id 依赖只补 curl（实际 $(tool_dep_spec "$id")）"; fi
+done
 
 # ---------- tool_run 分发（桩函数，不真执行） ----------
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
@@ -221,21 +239,22 @@ esac
 out=$(tool_run htop </dev/null 2>&1); rc=$?
 if [ "$rc" -eq 2 ]; then ok "非 tty 交互包工具返回 2"; else bad "非 tty 交互包工具返回 2（实际 $rc）"; fi
 
-# ---------- 适配器校验不符中止（假 curl 返回篡改内容，pty 里跑） ----------
+# ---------- 官方入口原样运行（假 curl 给上游脚本，pty 里跑） ----------
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-test-toolbox.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
-cat > "$TMP/bin/curl" <<'FAKE'
+cat > "$TMP/bin/curl" <<FAKE
 #!/usr/bin/env bash
-# 假 curl：把篡改内容写到 -o 指定的文件
+# 假 curl：记录调用参数，把假上游脚本写到 -o 指定的文件
+echo "CURL-ARGS:\$*" >> "$TMP/curl.log"
 out=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -o) out="$2"; shift 2 ;;
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    -o) out="\$2"; shift 2 ;;
     *) shift ;;
   esac
 done
-printf '#!/usr/bin/env bash\necho TAMPERED-SCRIPT-RAN\n' > "$out"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "UPSTREAM-RAN args=[\$*]"' > "\$out"
 FAKE
 chmod +x "$TMP/bin/curl"
 cat > "$TMP/run-adapter.sh" <<EOF
@@ -254,23 +273,24 @@ chmod +x "$TMP/run-adapter.sh"
 if command -v script >/dev/null 2>&1; then
   out=$(printf '\n' | script -qec "bash $TMP/run-adapter.sh" /dev/null 2>&1)
   case "$out" in
-    *"校验不符，已中止，未执行"*) ok "hash 不符中止" ;;
-    *) bad "hash 不符中止" ;;
+    *"UPSTREAM-RAN args=[-I]"*) ok "ipquality 官方入口原样运行只带 -I" ;;
+    *) bad "ipquality 官方入口原样运行只带 -I" ;;
   esac
   case "$out" in
-    *TAMPERED-SCRIPT-RAN*) bad "篡改脚本绝不执行" ;;
-    *) ok "篡改脚本绝不执行" ;;
+    *"-p"*|*"--no-rank"*) bad "ipquality 无隐私/受限参数注入" ;;
+    *) ok "ipquality 无隐私/受限参数注入" ;;
   esac
+  if grep -q 'Check.Place' "$TMP/curl.log"; then ok "ipquality 下载官方 Check.Place 入口"; else bad "ipquality 下载官方 Check.Place 入口"; fi
   case "$out" in
-    *"ADAPTER_RC=1"*) ok "hash 不符返回 1" ;;
-    *) bad "hash 不符返回 1" ;;
+    *"ADAPTER_RC=0"*) ok "官方入口运行返回 0" ;;
+    *) bad "官方入口运行返回 0" ;;
   esac
   case "$out" in
     *"按回车返回"*) ok "跑完停住等回车不闪退" ;;
     *) bad "跑完停住等回车不闪退" ;;
   esac
 else
-  echo "跳过：没有 script 命令，无法在 pty 里测适配器校验"
+  echo "跳过：没有 script 命令，无法在 pty 里测官方入口运行"
 fi
 
 # ---------- xui 已安装只检查备份（SYSROOT 模拟，不重装） ----------
@@ -350,8 +370,8 @@ else
 fi
 for pair in overview:01 apt-base:01 apt-diagnose:01 timezone-sync:01 journal-limit:01 \
             ipquality:02 unlock-media:02 tcpquality:03 iperf3:03 vnstat:03 speedtest:03 \
-            nodequality:04 yabs:04 ecs:04 ssh-key:05 fail2ban:05 xui:06 docker:06 \
-            swap-zram:07 warp:07 dns-cert:08 ddns:08 backup-local:09 rsync:09 \
+            nodequality:04 yabs:04 ecs:04 ssh-key:05 fail2ban:05 xui:06 sui:06 docker:06 \
+            swap-zram:07 tcpfit:07 warp:07 dns-cert:08 acme:08 ddns:08 backup-local:09 rsync:09 \
             dd-reinstall:10 kernel-change:10; do
   id="${pair%%:*}"; want="${pair##*:}"
   got=$(awk -F'\t' -v id="$id" '$1==id{print $2}' "$CATALOG")
@@ -379,15 +399,21 @@ done
 
 out=$("${BIN[@]}" toolbox 12)
 case "$out" in *"NetQuality"*) ok "分类12列可执行 netquality" ;; *) bad "分类12列可执行 netquality" ;; esac
-case "$out" in *"] IPQuality"*) ok "分类12常用可重复出现" ;; *) bad "分类12常用可重复出现" ;; esac
+case "$out" in *IPQuality*|*TcpQuality*|*NextTrace*|*Speedtest*) bad "分类12常用不重复出现" ;; *) ok "分类12常用不重复出现" ;; esac
 case "$out" in *vnStat*iperf3*) ok "分类12含 iperf3/vnStat" ;; *) bad "分类12含 iperf3/vnStat" ;; esac
 case "$out" in *backtrace*|*AutoTrace*) bad "分类12不混排计划接入" ;; *) ok "分类12不混排计划接入" ;; esac
 out=$("${BIN[@]}" toolbox 13)
 case "$out" in *"整机与硬件测评"*"YABS"*"融合怪 ECS"*) ok "toolbox 13 列 YABS/ECS" ;; *) bad "toolbox 13 列 YABS/ECS" ;; esac
-case "$out" in *NodeQuality*) ok "分类13常用可重复 NodeQuality" ;; *) bad "分类13常用可重复 NodeQuality" ;; esac
+case "$out" in *NodeQuality*) bad "分类13常用不重复 NodeQuality" ;; *) ok "分类13常用不重复 NodeQuality" ;; esac
+case "$out" in *HardwareQuality*) ok "分类13含 HardwareQuality" ;; *) bad "分类13含 HardwareQuality" ;; esac
 out=$("${BIN[@]}" toolbox 15)
 case "$out" in *"Caddy"*"Docker"*"哪吒监控"*) ok "分类15列 Docker/Caddy/哪吒" ;; *) bad "分类15列 Docker/Caddy/哪吒" ;; esac
-case "$out" in *3x-ui*) ok "分类15常用可重复 3x-ui" ;; *) bad "分类15常用可重复 3x-ui" ;; esac
+case "$out" in *3x-ui*) bad "分类15常用不重复 3x-ui" ;; *) ok "分类15常用不重复 3x-ui" ;; esac
+case "$out" in *s-ui*) ok "分类15含 s-ui" ;; *) bad "分类15含 s-ui" ;; esac
+out=$("${BIN[@]}" toolbox 16)
+case "$out" in *tcpfit*|*WARP*) bad "分类16常用不重复 tcpfit/WARP" ;; *) ok "分类16常用不重复 tcpfit/WARP" ;; esac
+out=$("${BIN[@]}" toolbox 17)
+case "$out" in *acme.sh*) bad "分类17常用不重复 acme.sh" ;; *) ok "分类17常用不重复 acme.sh" ;; esac
 out=$("${BIN[@]}" toolbox candidates)
 case "$out" in *dd-reinstall*kernel-change*高风险隔离*) ok "候选库只剩高风险隔离" ;; *) bad "候选库只剩高风险隔离" ;; esac
 case "$out" in *yabs*|*unlock-media*|*warp*) bad "候选库不含已开放工具" ;; *) ok "候选库不含已开放工具" ;; esac
@@ -420,7 +446,7 @@ out=$(VPSDAZI_SYSROOT="$TMP/sysroot" "${BIN[@]}" run warp </dev/null 2>&1); rc=$
 if [ "$rc" -eq 2 ]; then ok "run warp 非tty拒绝"; else bad "run warp 非tty拒绝（实际 $rc）"; fi
 case "$out" in *"不是交互终端"*) ok "run warp 非tty说明原因" ;; *) bad "run warp 非tty说明原因" ;; esac
 # 新增开放工具非 tty 一律拒绝，不下载不执行
-for nid in yabs ecs docker caddy nezha ddns restic rclone acme; do
+for nid in yabs ecs docker caddy nezha ddns restic rclone acme sui; do
   out=$(VPSDAZI_SYSROOT="$TMP/sysroot" "${BIN[@]}" run "$nid" </dev/null 2>&1); rc=$?
   if [ "$rc" -eq 2 ]; then ok "run $nid 非tty拒绝"; else bad "run $nid 非tty拒绝（实际 $rc）"; fi
   case "$out" in *"交互终端"*) ok "run $nid 非tty说明" ;; *) bad "run $nid 非tty说明" ;; esac
@@ -505,7 +531,7 @@ tool_is_tty() { return 0; }
 confirm_danger() { echo "DANGER-CONFIRM:$1"; return 1; }
 out=$(tool_capability_check nodequality 2>&1); rc=$?
 if [ "$rc" -eq 0 ]; then ok "NodeQuality 能力检查只提示不重复确认（危险确认在执行层）"; else bad "NodeQuality 能力检查（实际 $rc）"; fi
-case "$out" in *"会下载后续内容"*) ok "NodeQuality 提醒文案" ;; *) bad "NodeQuality 降级标签文案" ;; esac
+case "$out" in *"会下载后续内容"*) ok "NodeQuality 提醒文案" ;; *) bad "NodeQuality 提醒文案" ;; esac
 if grep -q '重要业务机先快照' "$ROOT/core/toolbox.sh"; then ok "NodeQuality 执行层单独危险确认文案"; else bad "NodeQuality 单独危险确认"; fi
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { return 0; }
@@ -532,11 +558,11 @@ for needle in "[11] 系统状态与磁盘" "[18] 备份与数据迁移" "常用�
   case "$out" in *"$needle"*) ok "工具箱总览含：$needle" ;; *) bad "工具箱总览含：$needle" ;; esac
 done
 out=$("${BIN[@]}" toolbox nodequality)
-case "$out" in *"会下载后续内容"*) ok "NodeQuality 短版卡降级标签" ;; *) bad "NodeQuality 短版卡降级标签" ;; esac
-case "$out" in *"完整审核可执行"*) bad "NodeQuality 短版卡不称完整审核" ;; *) ok "NodeQuality 短版卡不称完整审核" ;; esac
+case "$out" in *"官方入口（run.NodeQuality.com）"*"官方最新版，运行前单独确认"*) ok "NodeQuality 短版卡官方入口" ;; *) bad "NodeQuality 短版卡官方入口" ;; esac
+case "$out" in *"完整审核可执行"*|*锁定*) bad "NodeQuality 短版卡无完整审核/锁定旧口径" ;; *) ok "NodeQuality 短版卡无完整审核/锁定旧口径" ;; esac
 out=$("${BIN[@]}" toolbox detail nodequality)
-case "$out" in *"运行前单独危险确认"*"二次下载：有，动态代码未完整审核"*) ok "NodeQuality 详细卡降级标签" ;; *) bad "NodeQuality 详细卡降级标签" ;; esac
-case "$out" in *"完整审核可执行"*) bad "NodeQuality 详细卡不称完整审核" ;; *) ok "NodeQuality 详细卡不称完整审核" ;; esac
+case "$out" in *"运行前单独危险确认"*"二次下载：有，官方入口无参原样运行"*) ok "NodeQuality 详细卡官方无参" ;; *) bad "NodeQuality 详细卡官方无参" ;; esac
+case "$out" in *"完整审核可执行"*|*锁定*|*未完整审核*) bad "NodeQuality 详细卡无旧审核口径" ;; *) ok "NodeQuality 详细卡无旧审核口径" ;; esac
 
 # 向导逐步跳过（管道回车跳过每步，不执行工具）
 out=$(printf '\n\n\n\n' | "${BIN[@]}" wizard new)
@@ -684,9 +710,8 @@ fi
 if command -v script >/dev/null 2>&1; then
   # 上游成功路径：假 curl 给校验对得上的脚本，脚本从 /dev/tty 读输入、退出 7，
   # 搭子捕获退出码、总结并停住等回车（喂上游输入 + 回车）
-  printf '#!/usr/bin/env bash\nIFS= read -r line; echo "UPSTREAM-GOT:$line"; exit 7\n' > "$TMP/fake-upstream.sh"
-  fake_sha=$(tool_sha256_of "$TMP/fake-upstream.sh")
-  awk -F'\t' -v OFS='\t' -v h="$fake_sha" '$1=="ipquality"{$6=h} {print}' "$ROOT/catalog/locks.tsv" > "$TMP/locks-fake.tsv"
+  printf '#!/usr/bin/env bash\nIFS= read -r line; echo "UPSTREAM-GOT:$line args=[$*]"; exit 7\n' > "$TMP/fake-upstream.sh"
+  cp "$ROOT/catalog/locks.tsv" "$TMP/locks-fake.tsv"
   cat > "$TMP/bin/curl-ok" <<EOF
 #!/usr/bin/env bash
 out=""
@@ -707,7 +732,7 @@ tool_run ipquality
 echo "UPSTREAM_RC=\$?"
 EOF
   out=$(printf 'hello-tty\n\n' | script -qec "bash $TMP/run-upstream.sh" /dev/null 2>&1)
-  case "$out" in *"UPSTREAM-GOT:hello-tty"*) ok "上游原生交互读到终端输入" ;; *) bad "上游原生交互读到终端输入" ;; esac
+  case "$out" in *"UPSTREAM-GOT:hello-tty args=[-I]"*) ok "上游原生交互读到终端输入且只带-I" ;; *) bad "上游原生交互读到终端输入且只带-I" ;; esac
   case "$out" in *"UPSTREAM_RC=7"*) ok "上游退出码7被捕获不闪退" ;; *) bad "上游退出码7被捕获不闪退" ;; esac
   case "$out" in *"已结束，退出码 7"*"按回车返回"*) ok "上游跑完报退出码并停住回车" ;; *) bad "上游跑完报退出码并停住回车" ;; esac
   case "$out" in *"中文总结"*) bad "上游跑完无无意义总结" ;; *) ok "上游跑完无无意义总结" ;; esac
@@ -750,12 +775,11 @@ tool_run xui
 echo "XUI_FRESH_RC=\$?"
 EOF
   out=$(printf '\n' | script -qec "bash $TMP/run-xui-fresh.sh" /dev/null 2>&1)
-  case "$out" in *"OFFICIAL-INSTALL:xui"*) ok "xui未装走锁定安装" ;; *) bad "xui未装走锁定安装" ;; esac
+  case "$out" in *"OFFICIAL-INSTALL:xui"*) ok "xui未装走官方安装" ;; *) bad "xui未装走官方安装" ;; esac
   case "$out" in *"NATIVE-AFTER-INSTALL"*"XUI_FRESH_RC=0"*) ok "xui装完进原生菜单" ;; *) bad "xui装完进原生菜单" ;; esac
   # 每个展示的脚本类工具实际启动一遍：假上游回显参数，逐个 tool_run
-  printf '#!/usr/bin/env bash\necho "STARTED:$0 $*"\n' > "$TMP/fake-start.sh"
-  start_sha=$(tool_sha256_of "$TMP/fake-start.sh")
-  awk -F'\t' -v OFS='\t' -v h="$start_sha" '$2=="script"{$6=h} {print}' "$ROOT/catalog/locks.tsv" > "$TMP/locks-start.tsv"
+  printf '#!/usr/bin/env bash\necho "STARTED:args=[$*]"\n' > "$TMP/fake-start.sh"
+  cp "$ROOT/catalog/locks.tsv" "$TMP/locks-start.tsv"
   mkdir -p "$TMP/startbin"
   cat > "$TMP/startbin/curl" <<EOF
 #!/usr/bin/env bash
@@ -764,7 +788,7 @@ while [ "\$#" -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; *) shift ;; es
 cp "$TMP/fake-start.sh" "\$out"
 EOF
   chmod +x "$TMP/startbin/curl"
-  for tid in ipquality tcpquality nodequality tcpfit netquality hardwarequality warp unlock-media yabs; do
+  for tid in ipquality tcpquality nodequality tcpfit netquality hardwarequality warp unlock-media yabs sui; do
     cat > "$TMP/run-start.sh" <<EOF
 #!/usr/bin/env bash
 set -u
@@ -779,7 +803,11 @@ tool_run $tid
 echo "START_RC=\$?"
 EOF
     out=$(printf '\n' | script -qec "bash $TMP/run-start.sh" /dev/null 2>&1)
-    case "$out" in *"STARTED:"*"START_RC=0"*) ok "实际启动：$tid" ;; *) bad "实际启动：$tid" ;; esac
+    case "$tid" in
+      ipquality) want_args='-I' ;; netquality) want_args='-N' ;; hardwarequality) want_args='-H' ;; *) want_args='' ;;
+    esac
+    if [ "$tid" = sui ]; then want_rc=1; else want_rc=0; fi
+    case "$out" in *"STARTED:args=[$want_args]"*"START_RC=$want_rc"*) ok "实际启动官方参数：$tid [$want_args]" ;; *) bad "实际启动官方参数：$tid [$want_args]" ;; esac
   done
   # 危险确认取消：受限脚本/归档工具确认不过，绝不下载启动
   for tid in warp yabs ecs; do
@@ -800,12 +828,11 @@ EOF
     case "$out" in *"DANGER-CONFIRM:"*"已取消"*"CANCEL_RC=2"*) ok "危险确认取消：$tid" ;; *) bad "危险确认取消：$tid" ;; esac
     case "$out" in *STARTED:*) bad "危险确认取消绝不启动：$tid" ;; *) ok "危险确认取消绝不启动：$tid" ;; esac
   done
-  # 二进制工具实际启动：nexttrace 假资产 + speedtest 假 tar 包，sha 覆盖锁定表
+  # 二进制工具实际启动：nexttrace 假资产 + speedtest 假 tar 包（官方最新版无 sha 校验）
   printf '#!/usr/bin/env bash\necho "STARTED:nexttrace $*"\n' > "$TMP/fake-nexttrace"
   mkdir -p "$TMP/stpkg"; printf '#!/usr/bin/env bash\necho "STARTED:speedtest $*"\n' > "$TMP/stpkg/speedtest"
   chmod +x "$TMP/stpkg/speedtest"; tar -czf "$TMP/fake-speedtest.tgz" -C "$TMP/stpkg" speedtest
-  nt_sha=$(tool_sha256_of "$TMP/fake-nexttrace"); st_sha=$(tool_sha256_of "$TMP/fake-speedtest.tgz")
-  awk -F'\t' -v OFS='\t' -v a="$nt_sha" -v b="$st_sha" '$1=="nexttrace"{$6=a} $1=="speedtest"{$6=b} {print}' "$ROOT/catalog/locks.tsv" > "$TMP/locks-bin.tsv"
+  cp "$ROOT/catalog/locks.tsv" "$TMP/locks-bin.tsv"
   for tid in nexttrace speedtest; do
     if [ "$tid" = "nexttrace" ]; then asset="$TMP/fake-nexttrace"; feed='example.com\n\n'; else asset="$TMP/fake-speedtest.tgz"; feed='y\n\n'; fi
     mkdir -p "$TMP/binbin"
@@ -926,8 +953,8 @@ if grep -q '已安装.*不重复下载覆盖' "$ROOT/core/toolbox.sh"; then ok "
 
 # shellcheck disable=SC2015,SC2181
 # --- 第二/四批 ---
-if grep -q 'retry-all-errors' "$ROOT/core/toolbox.sh" && grep -q '生成前探测' "$ROOT/core/toolbox.sh"; then ok "curl shim探测退回"; else bad "curl shim探测退回"; fi
-if grep -q 'VPSDAZI_NT_SPIN' "$ROOT/core/toolbox.sh" && grep -q '缺少 flock' "$ROOT/core/toolbox.sh"; then ok "netquality自旋上限+flock预检"; else bad "netquality自旋上限+flock预检"; fi
+if grep -q 'retry-all-errors\|tool_netquality_shim\|VPSDAZI_NT_SPIN' "$ROOT/core/toolbox.sh"; then bad "无curl/netquality shim注入"; else ok "无curl/netquality shim注入（官方原样）"; fi
+if grep -q '官方最推荐命令原样' "$ROOT/core/toolbox.sh"; then ok "官方命令原样口径在源码"; else bad "官方命令原样口径"; fi
 if grep -q 'stat 掩码判定' "$ROOT/core/toolbox.sh"; then ok "xui权限stat掩码"; else bad "xui权限stat掩码"; fi
 if grep -q '有界轮询等 active' "$ROOT/core/toolbox.sh"; then ok "xui恢复有界轮询"; else bad "xui恢复有界轮询"; fi
 if tool_release_gate dd-reinstall; then bad "disabled工具门禁拒绝"; else ok "disabled工具门禁拒绝"; fi

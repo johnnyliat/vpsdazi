@@ -1,6 +1,6 @@
 #!/bin/bash
 # VPS 搭子 vpsdazi：让新手像有个老手在旁边，轻松把 VPS 配好、用好、管好。
-# 5.0.1 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
+# 5.1.0 正式版：新机初始化（一条龙）真正执行（先备份、后验证、失败回滚），
 # 精选常用VPS脚本合集：常用工具与八大分类，选编号直接运行；
 # 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
 # 普通查看不要求 root；执行修改需要 root 和交互终端，危险操作单独确认。
@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="5.0.1"
+VPSDAZI_VERSION="5.1.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -78,7 +78,7 @@ VPS 搭子 · VPS新开机一条龙优化，精选常用VPS脚本合集，精选
   vpsdazi check           逐项优化（交互、需 root）
   vpsdazi toolbox         查看常用工具与八类目录
   vpsdazi commands        打开精选VPS常用命令合集（需 root）
-  vpsdazi toolbox 11-18   查看分类（常用工具可在分类里重复出现）
+  vpsdazi toolbox 11-18   查看分类（常用精选不在分类里重复）
   vpsdazi toolbox 20|21   候选库/高风险说明（仅命令行，不进交互菜单）
   vpsdazi toolbox search <词>  按词搜索工具（仅命令行）
   vpsdazi toolbox detail <工具ID> / fav / recent  说明卡/收藏/最近使用（仅命令行）
@@ -108,8 +108,8 @@ menu_group_title() {
 menu_group_cats() {
   case "$1" in 11) echo 01;; 12) echo '02|03';; 13) echo 04;; 14) echo 05;; 15) echo 06;; 16) echo 07;; 17) echo 08;; 18) echo 09;; *) return 2;; esac
 }
-# 常用精选编号（01-10）；不在常用里返回 1。定版：常用工具可在分类
-# 里重复出现并可执行，分类页不再过滤。
+# 常用精选编号（01-10）；不在常用里返回 1。菜单去重：每个工具只留
+# 一个入口，常用 10 个只在常用精选出现，分类页过滤掉它们。
 menu_common_no() {
   local i
   for i in "${!menu_common_ids[@]}"; do
@@ -121,11 +121,12 @@ menu_group_ids() {
   local cats
   cats=$(menu_group_cats "$1") || return 2
   awk -F '\t' -v cats="^($cats)$" '!/^#/ && $2~cats && ($16=="enabled" || $16=="reviewed" || $16=="restricted") {print $19 "\t" $1}' "$CATALOG_FILE" | sort -n | cut -f2 | while IFS= read -r id; do
+    menu_common_no "$id" >/dev/null && continue
     tool_front_available "$id" && printf '%s\n' "$id"
   done
 }
 # 分类页渲染（交互菜单与 CLI toolbox 11-18 共用同一份，避免两处漂移）：
-# 常用工具可在分类里重复出现（定版），分类页列本类全部可执行工具。
+# 分类页只列不在常用精选里的本类工具，每个工具只有一个入口。
 # 可选 ID 写入全局数组 menu_group_current_ids 供交互选择对应。
 menu_group_current_ids=()
 menu_render_group() {
@@ -151,18 +152,19 @@ menu_tool_detail() {
   name=$(cut -f3 <<< "$line"); desc=$(cut -f7 <<< "$line"); suit=$(cut -f12 <<< "$line")
   echo ""
   ui_section "$name"
-  ui_wrap_text "$desc" 2
+  ui_wrap_text "做什么：$desc" 2
   ui_wrap_text "适合：$suit" 2
   case "$id" in
     warp) remind='提醒：会改变出口 IP 和路由，新手选非全局模式最稳。' ;;
-    unlock-media) remind='提醒：上游菜单没有退出项，回车是全区域检测，退出按 Ctrl-C；结束会显示上游广告。' ;;
+    # unlock-media 的退出提醒已在 catalog 介绍里写明，不再重复刷一遍
     nodequality) remind='提醒：上游四问一路回车是默认；耗时耗流量，会上传生成在线报告。' ;;
-    netquality) remind='提醒：耗时耗流量；上游可能自动下载安装 NextTrace、speedtest 等后续程序。' ;;
+    netquality) remind='提醒：耗时耗流量；上游可能自动下载安装 NextTrace、speedtest 等后续程序，报告以它当场询问为准。' ;;
     yabs|ecs) remind='提醒：耗时耗流量，跑分期间 CPU 和磁盘负载高。' ;;
-    tcpquality) remind='提醒：默认只查线路不测速、不上传报告。' ;;
+    tcpquality) remind='提醒：按上游原生流程运行，测速与报告以它当场询问为准。' ;;
     speedtest) remind='提醒：测速会消耗流量，结果会生成测速链接。' ;;
     xui) remind='提醒：上游英文提问一路回车是默认（SQLite、随机端口）。' ;;
     tcpfit) remind='提醒：进菜单会先自装到系统并改网络参数，可回滚。' ;;
+    sui) remind='提醒：sing-box 节点面板；已装直接进原生 s-ui 菜单，未装走官方 install.sh 装最新版。' ;;
   esac
   [ -z "$remind" ] || ui_wrap_text "$remind" 2
   echo ""
@@ -513,7 +515,8 @@ menu_main() {
           case "$_dg" in
             1) diagnose slow ;; 2) diagnose disk ;; 3) diagnose panel ;; 4) diagnose line ;;
             5) diagnose ssh ;; 6) diagnose ipv6 ;; 7) diagnose reboot ;; 8) diagnose oom ;;
-            *) ui_notice '已返回。' ;;
+            '') : ;;
+            *) ui_notice '没看懂，已返回。' ;;
           esac
           ui_pause; break ;;
       esac

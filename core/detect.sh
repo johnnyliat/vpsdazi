@@ -119,8 +119,16 @@ detect_nat_nft_parse() {
 detect_oom_parse() { grep -iE 'out of memory|oom-kill|oom_reaper|killed process|memory cgroup out of memory|invoked oom-killer' || true; }
 
 # 系统路径：仅测试模式且 SYSROOT 为绝对路径时加前缀
-# 基础包单一来源：detect 与 exec 共用，避免两份清单漂移
-VPSDAZI_BASE_PACKAGES=(sudo curl wget vim htop mtr-tiny ca-certificates gnupg tmux unzip tar jq lsof bind9-dnsutils bc netcat-openbsd iproute2)
+# 包方案单一来源：detect 与 exec 共用，避免两份清单漂移。
+# 极简（默认）：只装跑一条龙与日常登录必需的五件——sudo 提权、
+# curl/wget 下载、ca-certificates 校验证书、ufw 防火墙（第 7 步
+# 不用再临时装）。编辑器/监控等一律不预装，机器保持干净。
+VPSDAZI_BASE_PACKAGES=(sudo curl wget ca-certificates ufw)
+# 全能（可选多装）：常用编辑/查看/解压/排障工具。nano 与 vim 都给
+# （新手 nano、老手 vim），tmux 与 screen 都给（各人习惯不同）；
+# python3 只装本体不装 pip/venv。mtr-tiny/gnupg/dnsutils/bc/nc/ip
+# 是排障与装第三方源时常用的小件，一并归全能。
+VPSDAZI_OPTIONAL_PACKAGES=(nano vim git htop tmux screen unzip tar lsof jq python3 mtr-tiny gnupg bind9-dnsutils bc netcat-openbsd iproute2)
 detect_pkg_installed() { # pkg
   local pkg="$1" out
   out=$(LC_ALL=C dpkg -s "$pkg" 2>/dev/null)
@@ -181,6 +189,7 @@ detect_collect() {
   D_DISK_FREE_GB="unknown"
   D_SWAP_MB="unknown"; D_ZRAM="unknown"; D_SWAP_DETAIL="unknown"; D_OOM_COUNT="unknown"
   D_IS_ROOT="unknown"; D_HAS_SUDO="unknown"
+  D_HOSTNAME="unknown"; D_HOSTNAME_IN_HOSTS="unknown"
   D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
   D_SSH_SESSION_PORT="unknown"; D_SSH_SOCKET="unknown"; D_SSH_MATCH="unknown"
   D_GAI_IPV4_PREF="unknown"
@@ -241,6 +250,8 @@ detect_from_fixture() {
   detect_fixture_assign D_OOM_COUNT oom_count || true
   detect_fixture_assign D_IS_ROOT is_root || true
   detect_fixture_assign D_HAS_SUDO has_sudo || true
+  detect_fixture_assign D_HOSTNAME hostname || true
+  detect_fixture_assign D_HOSTNAME_IN_HOSTS hostname_in_hosts || true
   detect_fixture_assign D_SSH_PORTS ssh_ports || true
   detect_fixture_assign D_SSH_PORTS_CONFIDENCE ssh_ports_confidence || true
   detect_fixture_assign D_SSH_SESSION_PORT ssh_session_port || true
@@ -625,6 +636,36 @@ detect_identity() {
   if [ "$uid" = "0" ]; then D_IS_ROOT="yes"; else D_IS_ROOT="no"; fi
   # 只看 sudo 在不在，不试运行（试运行可能要密码或写日志）
   if command -v sudo >/dev/null 2>&1; then D_HAS_SUDO="yes"; else D_HAS_SUDO="no"; fi
+  detect_hostname_hosts
+}
+
+# 主机名是否已绑定回环：没绑时 sudo 等命令会报 unable to resolve
+# host、个别服务启动变慢。主机名先读 /etc/hostname（持久值），
+# 读不到再问 hostname 命令；/etc/hosts 里 127.0.0.1/127.0.1.1 行
+# 带主机名 token 才算绑好。任一读不到写 unknown，不猜。
+# shellcheck disable=SC2034 # D_* 检测字段供 exec/rules 读取
+detect_hostname_hosts() {
+  local hn="" p
+  p=$(detect_sys_path /etc/hostname)
+  [ -r "$p" ] && hn=$(head -n1 "$p" 2>/dev/null | tr -d ' \t\r')
+  if [ -z "$hn" ] && command -v hostname >/dev/null 2>&1; then
+    hn=$(ro hostname | head -n1 | tr -d ' \t\r')
+  fi
+  case "$hn" in
+    ''|*[!A-Za-z0-9.-]*|.*|*..*|*-|*.) D_HOSTNAME="unknown"; D_HOSTNAME_IN_HOSTS="unknown"; return 0 ;;
+  esac
+  D_HOSTNAME="$hn"
+  p=$(detect_sys_path /etc/hosts)
+  if [ ! -r "$p" ]; then D_HOSTNAME_IN_HOSTS="unknown"; return 0; fi
+  if awk -v h="$hn" '
+      { line=$0; sub(/#.*/, "", line); sub(/^[ \t]+/, "", line); n=split(line, f, /[ \t]+/)
+        if (f[1]=="127.0.0.1" || f[1]=="127.0.1.1")
+          for (i=2;i<=n;i++) if (f[i]==h) found=1 }
+      END { exit !found }' "$p" 2>/dev/null; then
+    D_HOSTNAME_IN_HOSTS="yes"
+  else
+    D_HOSTNAME_IN_HOSTS="no"
+  fi
 }
 
 # 监听表：ss -tlnp / -ulnp；带进程读不到就退到不带进程（进程写 unknown）

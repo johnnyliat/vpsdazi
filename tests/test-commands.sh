@@ -792,13 +792,13 @@ assert_contains "服务列表含 nginx" "$OUT" 'nginx.service'
 assert_log_contains "服务列表调用 systemctl list-units" 'systemctl list-units'
 
 run_case 'nginx\n' vpscmd_svc_status
-assert_contains "服务状态显示 active" "$OUT" '当前状态：active'
+assert_contains "服务状态显示 active" "$OUT" '当前状态：运行中'
 run_case 'nosuchsvc\n' vpscmd_svc_status
 assert_contains "服务不存在如实说明" "$OUT" '不存在'
 # 回车先看列表再输入
 run_case '\nssh\n' vpscmd_svc_status
 assert_contains "回车看列表后选服务" "$OUT" '正在运行的服务'
-assert_contains "列表后选 ssh 状态" "$OUT" '当前状态：active'
+assert_contains "列表后选 ssh 状态" "$OUT" '当前状态：运行中'
 # 非法/注入服务名
 reset_state
 run_case 'nginx;reboot\n' vpscmd_svc_status
@@ -956,7 +956,11 @@ assert_contains "启用 UFW 成功" "$OUT" '操作成功'
 assert_log_contains "启用调用 ufw --force enable" 'ufw --force enable'
 assert_log_contains "启用前挂 systemd-run 安全网" 'systemd-run --collect --on-active=10min'
 assert_file_contains "启用后状态 active" "$FAKE_STATE/ufw_state" 'active'
-assert_contains "启用后提醒验证新 SSH" "$OUT" '验证新 SSH'
+# 提醒经语义换行可能在词间断行，分段核对实质：云安全组另一道门+另开终端验证+不关当前窗口
+assert_contains "启用后提醒云安全组另一道门" "$OUT" '云厂商安全组是另一道门'
+assert_contains "启用后提醒另开终端" "$OUT" '另开一个终端'
+assert_contains "启用后提醒验证新SSH登录" "$OUT" 'SSH 登录'
+assert_contains "启用后提醒不关当前窗口" "$OUT" '不要关当前窗口'
 if [ ! -f "$VPSDAZI_STATE_DIR/ufw-disable.state" ]; then ok "验证后安全网状态已清"; else bad "验证后安全网状态已清"; fi
 
 # 启用拒绝：SSH 证据不足（只有 sshd -T 一类 => partial）
@@ -1333,7 +1337,7 @@ assert_contains "服务错误日志" "$OUT" 'error fake'
 run_case 'nginx\n' vpscmd_log_service follow
 assert_contains "服务实时日志" "$OUT" '实时日志'
 run_case 'bad\n' vpscmd_log_service failed
-assert_contains "服务启动失败原因含状态" "$OUT" '当前状态：failed'
+assert_contains "服务启动失败原因含状态" "$OUT" '当前状态：启动失败'
 assert_contains "服务启动失败原因含错误日志" "$OUT" 'error fake'
 run_case 'nosuchsvc\n' vpscmd_log_service recent
 assert_contains "日志服务不存在" "$OUT" '不存在'
