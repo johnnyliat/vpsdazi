@@ -948,16 +948,19 @@ out=$(tool_acme_home 2>&1); case "$out" in *"必须以 root"*|*"/root/.acme.sh"*
 if grep -q 'install -y --no-remove ca-certificates curl gnupg' "$ROOT/core/toolbox.sh" \
    && grep -q 'install -y --no-remove docker-ce' "$ROOT/core/toolbox.sh"; then ok "C1 Docker前置与正式安装--no-remove"; else bad "C1 Docker前置与正式安装--no-remove"; fi
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   apt-get() { echo "Inst docker-ce (1.0)"; echo "Remv containerd [1.0]"; echo "Remv runc [1.0]"; }
   tool_apt_sim_removals docker-ce docker-ce-cli; echo "rc=$?"
 )
 case "$out" in *"containerd"*"runc"*"rc=1"*) ok "C1 模拟Remv列出并返回1" ;; *) bad "C1 模拟Remv列出并返回1（$out）" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   apt-get() { echo "Inst docker-ce (1.0)"; }
   tool_apt_sim_removals docker-ce; echo "rc=$?"
 )
 case "$out" in *"rc=0"*) ok "C1 模拟无Remv返回0" ;; *) bad "C1 模拟无Remv返回0（$out）" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   apt-get() { echo "E: Packages need to be removed but Remove is disabled." >&2; return 100; }
   tool_apt_sim_removals docker-ce; echo "rc=$?"
 )
@@ -967,18 +970,22 @@ if grep -q '不自动卸载已有' "$ROOT/core/toolbox.sh"; then ok "C1 Remv中�
 # C3 磁盘>=97%：已装只读 ncdu/htop 警告可进；未装需安装仍拦；vnstat 写盘按实际
 D_DISK_USED_PCT="98"; D_DISK_FREE_GB="1"
 out=$(
-  command() { case "$*" in "-v ncdu") echo /usr/bin/ncdu ;; "-v htop") echo /usr/bin/htop ;; *) builtin command "$@" ;; esac; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  command() { if [ "$*" = "-v ncdu" ]; then echo /usr/bin/ncdu; elif [ "$*" = "-v htop" ]; then echo /usr/bin/htop; else builtin command "$@"; fi; }
   tool_capability_check ncdu </dev/null 2>&1; echo "rc=$?"
 )
 case "$out" in *"rc=0"*) ok "C3 磁盘98%已装ncdu可进" ;; *) bad "C3 磁盘98%已装ncdu可进（$out）" ;; esac
 case "$out" in *"只读查看"*|*"只看不写"*) ok "C3 已装只读放行带警告说明" ;; *) bad "C3 已装只读放行带警告说明" ;; esac
 out=$(
-  command() { case "$*" in "-v ncdu"|"-v htop") return 1 ;; *) builtin command "$@" ;; esac; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  command() { if [ "$*" = "-v ncdu" ] || [ "$*" = "-v htop" ]; then return 1; else builtin command "$@"; fi; }
   tool_capability_check ncdu </dev/null 2>&1; echo "rc=$?"
 )
 case "$out" in *"rc=2"*) ok "C3 磁盘98%未装ncdu需安装仍拦" ;; *) bad "C3 磁盘98%未装ncdu需安装仍拦（$out）" ;; esac
 out=$(
-  command() { case "$*" in "-v vnstat") echo /usr/bin/vnstat ;; *) builtin command "$@" ;; esac; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  command() { if [ "$*" = "-v vnstat" ]; then echo /usr/bin/vnstat; else builtin command "$@"; fi; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   systemctl() { echo inactive; }
   tool_capability_check vnstat </dev/null 2>&1; echo "rc=$?"
 )
@@ -992,24 +999,44 @@ if grep -q 'wildcard\.' "$ROOT/core/toolbox.sh" && grep -q '覆盖.*已有证书
 
 # C5 参数引号感知解析：单双引号/转义/未闭合拒绝/%q回显/删除词逐词
 out=$(
-  confirm_yes() { return 0; }; confirm_danger() { echo DANGER; return 0; }; tool_require_fn() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  confirm_yes() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  confirm_danger() { echo DANGER; return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  tool_require_fn() { return 0; }
   tool_args_confirm rclone "copy '/tmp/my dir' \"remote:a b\" --exclude \\*.tmp" sync purge
   printf 'rc=%s|' "$?"; printf '%s|' "${TOOL_USER_ARGS[@]}"
 )
 case "$out" in *"/tmp/my dir|remote:a b|--exclude|*.tmp|"*) ok "C5 引号与转义正确分词" ;; *) bad "C5 引号与转义正确分词（$out）" ;; esac
 case "$out" in *"DANGER"*) bad "C5 引号内无删除词不误报" ;; *) ok "C5 引号内无删除词不误报" ;; esac
 out=$(
-  confirm_yes() { return 0; }; confirm_danger() { echo DANGER; return 0; }; tool_require_fn() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  confirm_yes() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  confirm_danger() { echo DANGER; return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  tool_require_fn() { return 0; }
   tool_args_confirm rclone "sync 'a b' remote:x" sync purge; printf 'rc=%s' "$?"
 )
 case "$out" in *"DANGER"*) ok "C5 解析后删除词逐词判定" ;; *) bad "C5 解析后删除词逐词判定（$out）" ;; esac
 out=$(
-  confirm_yes() { return 0; }; confirm_danger() { return 0; }; tool_require_fn() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  confirm_yes() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  confirm_danger() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  tool_require_fn() { return 0; }
   tool_args_confirm restic "backup '/tmp/unclosed" forget 2>&1; printf 'rc=%s' "$?"
 )
 case "$out" in *"引号没有闭合"*"rc=2"*) ok "C5 未闭合引号拒绝" ;; *) bad "C5 未闭合引号拒绝（$out）" ;; esac
 out=$(
-  confirm_yes() { return 0; }; confirm_danger() { return 0; }; tool_require_fn() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  confirm_yes() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  confirm_danger() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  tool_require_fn() { return 0; }
   tool_args_confirm caddy "run --config '/tmp/a b/Caddyfile'" stop
 )
 case "$out" in *"/tmp/a\\ b/Caddyfile"*) ok "C5 回显%q转义空格路径" ;; *) bad "C5 回显%q转义空格路径（$out）" ;; esac
@@ -1019,7 +1046,11 @@ if sed -n '/^tool_args_parse()/,/^}/p;/^tool_args_confirm()/,/^}/p' "$ROOT/core/
 
 # C6 工具箱显式选 Fail2ban 须传 confirmed 真复核（密码已关不自动跳过）
 out=$(
-  tool_capability_check() { return 0; }; tool_write_gate() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  tool_capability_check() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
+  tool_write_gate() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   step_fail2ban() { echo "confirmed=${_EXEC_STEP_CONFIRMED:-}"; return 0; }
   _EXEC_STEP_CONFIRMED=""
   tool_run_dispatch fail2ban

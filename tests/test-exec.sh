@@ -2295,6 +2295,7 @@ assert_contains "$_EXEC_STEP_DETAIL" "timer" "R5 说明timer问题"
 # 九步全进入不静默跳过 + 已符合可重配入口 + 业务机分步推荐 + 八分映射
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() { set_d_defaults; D_PROTECT_MODE=yes; D_TIMEZONE=Asia/Shanghai; D_TIMESYNC=yes; D_JOURNAL_LIMIT=100M; D_SWAP_MB=2048; D_BBR=bbr; D_SSH_PASSWORD=no; D_FW=ufw-active; D_FAIL2BAN=active; }
   PATH="$IDBIN:$PATH"; export PATH
   printf '4\n1\n1\n1\n2\n1\n1\n1\n1\n\n' | run_oneclick 2>&1
@@ -2319,7 +2320,9 @@ assert_eq "安全阻断" "$(_exec_state_label blocked)" "5.0 八分 安全阻断
 # tcpfit 指引屏 + 失败兜底询问
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   tool_run() { echo "TCPFIT-FAKE-EXIT"; return 1; }
+  # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() { set_d_defaults; D_SWAP_MB=0; D_BBR=cubic; D_BBR_AVAILABLE=yes; }
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n2'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE"
 )
