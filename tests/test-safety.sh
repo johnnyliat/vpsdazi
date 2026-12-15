@@ -72,6 +72,7 @@ while True:
 os.waitpid(pid, 0)
 sys.stdout.write(out.decode(errors="replace"))
 PY
+if ! command -v python3 >/dev/null 2>&1; then echo "skip - PTY 测试（本机无 python3，CI 主流程仍运行）"; echo "test-safety 通过 $PASS，失败 $FAIL"; [ "$FAIL" -eq 0 ]; exit $?; fi
 rm -f "$TMP/state/allowed"
 out=$(python3 "$TMP/pty_test.py" "$TMP/state" 2>&1)
 case "$out" in *"RC=0"*) ok "PTY 一键补放行回车推荐成功" ;; *) bad "PTY 一键补放行（$out）" ;; esac
