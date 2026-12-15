@@ -13,8 +13,7 @@
   续行缩进和标点处理不会溢出、不会丢字、不会把一句话拆得读不懂；
   新手读屏时每一行都应该完整、清楚、不啰嗦。
   ────────────────────────────────────────────────────────────────────────────
-    scp -P 30069 root@192.0.2.10:/root/vpsdazi-key-<DATE>-<RAND>/id_ed25519 
-    ~/Desktop/id_ed25519
+scp -P 30069 root@192.0.2.10:/root/vpsdazi-key-<DATE>-<RAND>/id_ed25519 ~/Desktop/id_ed25519
   ────────────────────────────────────────────────────────────────────────────
   长链接 https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh 
   单独一行放不下时也要完整显示不截断

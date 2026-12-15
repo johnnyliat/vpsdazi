@@ -73,6 +73,15 @@ case "\$*" in
   *) exec $(command -v mktemp) "\$@" ;;
 esac
 EOF
+cat > "$FAKEBIN/ssh-keygen" <<'EOF'
+#!/bin/sh
+case "$1" in -lf) printf '256 SHA256:fixture-key vpsdazi (ED25519)\n'; exit 0;; esac
+while [ "$#" -gt 0 ] && [ "$1" != "-f" ]; do shift; done
+[ "$#" -ge 2 ] || exit 1
+printf 'FIXTURE-NOT-A-REAL-PRIVATE-KEY\n' > "$2"
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9r1e2e3e4e5e6e7 vpsdazi\n' > "$2.pub"
+EOF
+chmod +x "$FAKEBIN/ssh-keygen"
 chmod +x "$FAKEBIN/id" "$FAKEBIN/hostname" "$FAKEBIN/mktemp"
 export PATH="$FAKEBIN:$PATH"
 
@@ -140,11 +149,11 @@ render_result() {
     mkdir -p "$VPSDAZI_STATE_DIR"
     printf "saved_at=golden\n" > "$VPSDAZI_STATE_DIR/baseline.txt"
     _EXEC_RESULTS=(
-      "1. 更新软件源与组件：成功"
-      "2. 校正上海时间同步：已符合"
-      "6. 密钥登录关闭密码：保持现状"
-      "7. 配置防火墙保安全：安全阻断"
-      "9. 防爆破守护登录口：待确认"
+      "3. 软件更新与组件：成功"
+      "1. 系统时间与时区：已符合"
+      "6. SSH 密钥登录：保持现状"
+      "8. 防火墙安全配置：安全阻断"
+      "9. SSH 防爆破保护：待确认"
     )
     _EXEC_RESULT_STATES=(success_verified already_ok keep blocked unknown)
     _EXEC_RESULT_KEYS=(apt-all timezone ssh-key-optional ufw fail2ban)
@@ -173,6 +182,8 @@ render_key_guide() {
     _exec_target_user() { echo root; }
     _exec_target_home() { echo /root; }
     _exec_is_tty() { return 0; }
+    _EXEC_LOGIN_HOST=192.0.2.10
+    _EXEC_KEY_DEVICE=windows
     _exec_read_line() { _EXEC_READ_ANS=1; return 0; }
     _exec_print_step_header 6 "默认设置：换成密钥登录更安全，验证新连接能登录才关密码，带安全网；不懂可选跳过先学，后面还有防火墙和防爆破两步"
     echo ""

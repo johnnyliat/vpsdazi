@@ -35,13 +35,21 @@ assert_exit() { # name expected actual
 }
 
 # 1 语法与静态检查全部脚本
-SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh scripts/check-upstreams.sh scripts/test-safety-net.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh tests/test-golden.sh tests/test-fault.sh tests/test-compat.sh tests/test-safety.sh)
+SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh scripts/check-upstreams.sh scripts/test-safety-net.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh tests/test-golden.sh tests/test-fault.sh tests/test-compat.sh tests/test-safety.sh tests/test-v6-regression.sh)
 for f in "${SCRIPTS[@]}"; do
   if bash -n "$f" 2>/dev/null; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  # 静态检查跟随 source 一起查
-  if shellcheck -x "${SCRIPTS[@]}"; then ok "shellcheck 全部脚本"; else bad "shellcheck 全部脚本"; fi
+  # 静态检查跟随 source 一起查；逐文件跑降低峰值内存（全量一次跑
+  # 在小内存机器上会被 OOM 杀掉，覆盖范围不变）
+  _sc_ok=1
+  for f in "${SCRIPTS[@]}"; do
+    # bin/vpsdazi 跟随全部 core 一起查峰值内存过高（小内存机器 OOM）；
+    # core 已逐文件 -x 查过，入口只豁免未跟随提示 SC1091
+    if [ "$f" = "bin/vpsdazi" ]; then shellcheck --exclude=SC1091 "$f" || _sc_ok=0
+    else shellcheck -x "$f" || _sc_ok=0; fi
+  done
+  if [ "$_sc_ok" = 1 ]; then ok "shellcheck 全部脚本"; else bad "shellcheck 全部脚本"; fi
 else
   echo "skip - shellcheck 未安装，只做 bash -n"
 fi
@@ -120,9 +128,9 @@ assert_contains "check --plan 七模块方案" "$out" "VPS新开机一条龙优�
 assert_not_contains "check --plan 无未配置旧词" "$out" "未配置"
 assert_contains "check --plan 建议时区" "$out" "Asia/Shanghai"
 assert_contains "check --plan 只读预览" "$out" "只读预览，未执行系统修改"
-assert_contains "check --plan 防火墙新机默认" "$out" "新机默认"
+assert_contains "check --plan 防火墙统一默认" "$out" "防火墙默认放行 SSH+80/443"
 assert_contains "check --plan 防火墙默认SSH+80/443" "$out" "SSH+80/443"
-assert_contains "check --plan 防火墙有业务默认保留全部" "$out" "已有业务默认保留现有全部端口"
+assert_contains "check --plan 防火墙保留访问限制" "$out" "访问限制"
 assert_not_contains "check --plan 无只放行SSH旧口径" "$out" "只放行 SSH 实际端口"
 assert_contains "check --plan 极简基础包" "$out" "极简基础包缺：curl wget ufw"
 out=$(printf '' | "${BIN[@]}" check); assert_contains "check 管道只给方案不执行" "$out" "没有交互终端"
@@ -341,33 +349,39 @@ done
 case "$out" in *subscription*|*"BEGIN "*"PRIVATE"*) bad "report 不含敏感内容" ;; *) ok "report 不含敏感内容" ;; esac
 unset VPSDAZI_FIXTURE_DIR
 
-# 13 README 正式版一致（5.2.0：默认最佳调优推荐[1]跳过最后、模式判定切换、交接单/续跑/恢复、两层防火墙、自更新提示）
+# 13 README 与公开文档一致：结构/链接/安装命令/实际 CLI/安全边界语义检查，
+# 不绑定固定版本号与旧排版措辞（版本只在程序与 CHANGELOG 维护）。
 for cmd in "vpsdazi check --plan" "vpsdazi toolbox" "vpsdazi commands" "vpsdazi run" "vpsdazi wizard" "vpsdazi diagnose" "vpsdazi history" "vpsdazi doctor" "vpsdazi uninstall" "vpsdazi --version"; do
   if grep -qF "$cmd" README.md; then ok "README含 $cmd"; else bad "README含 $cmd"; fi
 done
 if grep -qF "bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)" README.md; then ok "README 一行安装命令"; else bad "README 一行安装命令"; fi
-if grep -qF "Debian/Ubuntu 全版本可用" README.md; then ok "README 支持 Debian/Ubuntu 版本"; else bad "README 支持版本"; fi
+if grep -qF "面向 Debian / Ubuntu" README.md; then ok "README 支持 Debian/Ubuntu 版本"; else bad "README 支持版本"; fi
 if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
-for absent in "只读预览" "公共预览" "待验收" "预留" "未验收"; do
-  if grep -qF "$absent" README.md; then bad "README 无旧表述 $absent"; else ok "README 无旧表述 $absent"; fi
+for absent in "只读预览" "公共预览" "待验收" "预留" "未验收" "候选" "UNPUBLISHED" "P0" "P1" "file://"; do
+  if grep -qF "$absent" README.md docs/beginner-guide.md docs/recovery-guide.md SECURITY.md; then bad "公开文档无旧表述 $absent"; else ok "公开文档无旧表述 $absent"; fi
 done
-for name in "让新手像有个老手在旁边一样" "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "**1/9**" "**8/9**" "**9/9**" "01 服务管理" "07 SSH、安全与时间" "必须 root" "3x-ui" "Speedtest CLI" "acme.sh" "常用精选里的工具只在常用精选出现，分类页不再重复列" "官方最新版原生运行" "不锁版本、不额外加参数" "[输入 y 才执行，回车=取消]" "放行四选一" "可选清理到上限内" "s-ui" "不另存输出日志" "危险操作" "单独确认" "Fork"; do
+for name in "actions/workflows/ci.yml/badge.svg?branch=main" "actions/workflows/integration.yml/badge.svg?branch=main" "docs/beginner-guide.md" "docs/recovery-guide.md" "SECURITY.md" "CHANGELOG.md" "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "系统时间与时区" "内存与网络优化" "软件更新与组件" "日志与磁盘保护" "自动安全更新" "SSH 密钥登录" "SSH 登录端口" "防火墙安全配置" "SSH 防爆破保护" "服务管理" "SSH、安全与时间" "root" "sudo -i" "3x-ui" "Speedtest CLI" "acme.sh" "s-ui" "原生菜单" "Fork" "交接单"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
-for name in "当前版本 \`5.2.0\`" "默认最佳调优，跳过在最后" "跳过这步，不设置" "按 \`s\` 切换推荐模式" "证据不完整时默认按已有业务保守推荐" "交接单" "恢复本次优化配置" "续跑" "先讲清两层" "默认设置密钥登录并关闭密码" "不直接关密码" "默认改到随机高位端口" "只问一次" "每天最多联网查一次" "不会自动更新" "首次打开" "只补极简包缺失" "保留现有全部端口"; do
-  if grep -qF "$name" README.md; then ok "README 5.2.0含 $name"; else bad "README 5.2.0含 $name"; fi
+for name in "上海时区" "tcpfit" "验证新连接后关闭密码" "随机高位端口" "SSH + 80/443" "保留已有开放端口及访问限制" "10 分钟内失败 10 次，封禁 1 小时" "每天最多联网查一次" "不会自动更新" "不锁版本、不额外加参数" "云安全组" "配置备份不是整机快照"; do
+  if grep -qF "$name" README.md; then ok "README默认语义含 $name"; else bad "README默认语义含 $name"; fi
 done
 for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明" "在分类里也会重复出现" "锁定审核版本" "隐私模式不生成" "只放行 SSH 实际端口" "默认暂不设置" "SSH 端口**默认不改**" "先讲清三层" "已有业务默认保持" "暂不启用"; do
   if grep -qF "$absent" README.md; then bad "README无旧入口 $absent"; else ok "README无旧入口 $absent"; fi
 done
-# README 结构：一键运行在怎么用之前，常用命令在说明之前
-install_line=$(grep -n '^## 一、快速开始' README.md | head -n1 | cut -d: -f1)
-usage_line=$(grep -n '^## 二、主菜单与使用顺序建议' README.md | head -n1 | cut -d: -f1)
-cmds_line=$(grep -n '^## 四、命令行快捷用法' README.md | head -n1 | cut -d: -f1)
-if [ -n "$install_line" ] && [ -n "$usage_line" ] && [ -n "$cmds_line" ] && [ "$install_line" -lt "$usage_line" ] && [ "$usage_line" -lt "$cmds_line" ]; then ok "README 结构快速开始→主菜单→命令行"; else bad "README 结构顺序（$install_line/$usage_line/$cmds_line）"; fi
-for row in "| \`11\` | **系统状态与磁盘** |" "| \`12\` | **网络检测与测速** |" "| \`18\` | **备份与数据迁移** |" "| \`10\` | **acme.sh** | 官方 master 最新版申请和自动续期 HTTPS 证书" "| \`8\` | **NextTrace** | 官方最新版路由追踪" "| \`15\` | **面板与应用安装** | **s-ui**"; do
+# README 结构：快速开始 → 三大功能 → 常用命令 → 更新与卸载
+install_line=$(grep -n '^## 快速开始' README.md | head -n1 | cut -d: -f1)
+usage_line=$(grep -n '^## 三大功能' README.md | head -n1 | cut -d: -f1)
+cmds_line=$(grep -n '^## 常用命令' README.md | head -n1 | cut -d: -f1)
+upd_line=$(grep -n '^## 更新与卸载' README.md | head -n1 | cut -d: -f1)
+if [ -n "$install_line" ] && [ -n "$usage_line" ] && [ -n "$cmds_line" ] && [ -n "$upd_line" ] && [ "$install_line" -lt "$usage_line" ] && [ "$usage_line" -lt "$cmds_line" ] && [ "$cmds_line" -lt "$upd_line" ]; then ok "README 结构快速开始→三大功能→常用命令→更新卸载"; else bad "README 结构顺序（$install_line/$usage_line/$cmds_line/$upd_line）"; fi
+for row in "| 01 | 3x-ui |" "| 10 | acme.sh |" "| 11 系统状态与磁盘 |" "| 12 网络检测与测速 |" "| 18 备份与数据迁移 |" "| 01 | 系统时间与时区 |" "| 09 | SSH 防爆破保护 |"; do
   if grep -qF "$row" README.md; then ok "README编号表含 $row"; else bad "README编号表含 $row"; fi
 done
+for doc in docs/beginner-guide.md docs/recovery-guide.md SECURITY.md CHANGELOG.md LICENSE; do
+  if [ -f "$doc" ]; then ok "公开文档存在 $doc"; else bad "公开文档存在 $doc"; fi
+done
+if grep -qF "vpsdazi history" docs/recovery-guide.md && grep -qF -- "--rollback" docs/recovery-guide.md && grep -qF "A 窗口" docs/beginner-guide.md && grep -qF "B 窗口" docs/beginner-guide.md; then ok "指南含恢复入口与 A/B 窗口"; else bad "指南恢复/A-B窗口"; fi
 if grep -q "MIT License" LICENSE; then ok "LICENSE MIT"; else bad "LICENSE MIT"; fi
 for wf in ci integration upstream-check; do
   if [ -f ".github/workflows/$wf.yml" ]; then ok "工作流 $wf 存在"; else bad "工作流 $wf 存在"; fi
@@ -388,9 +402,10 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "5.2.0" ]; then ok "正式版版本 5.2.0"; else bad "正式版版本 5.2.0（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "6.0.0" ]; then ok "版本 6.0.0"; else bad "版本 6.0.0（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
+if [ -n "$bin_ver" ] && grep -qF "$bin_ver" README.md; then bad "README 不绑定固定版本号 $bin_ver"; else ok "README 不绑定固定版本号"; fi
 
 # UI Logo 宽度降级与无色（参考源码字形）
 for w in 80 60 40; do
@@ -515,9 +530,9 @@ for w in 80 40; do
     _exec_print_option 1 "安装并启用（推荐，回车选它）" recommended
     _exec_command_box "ssh -p 30069 admin@192.0.2.10" 2
   ')
-  assert_contains "5.1.1 方案表 ${w}列标题" "$out" "9. 防爆破守护登录口"
+  assert_contains "5.1.1 方案表 ${w}列标题" "$out" "9. SSH 防爆破保护"
   assert_contains "5.1.1 方案表 ${w}列现状" "$out" "Fail2ban 未安装，SSH 端口 30069"
-  assert_contains "5.1.1 步骤头 ${w}列现状标签" "$out" "现状："
+  assert_contains "5.1.1 步骤头 ${w}列现状标签" "$out" "当前"
   assert_contains "5.1.1 命令框 ${w}列命令" "$out" "ssh -p 30069 admin@192.0.2.10"
   case "$out" in *$'\033'*) bad "5.1.1 NO_COLOR ${w}列无转义" ;; *) ok "5.1.1 NO_COLOR ${w}列无转义" ;; esac
   case "$out" in *unknown*) bad "5.1.1 方案表 ${w}列无 unknown" ;; *) ok "5.1.1 方案表 ${w}列无 unknown" ;; esac
@@ -560,7 +575,7 @@ if grep -q '选编号直接运行' core/ui.sh; then ok "首页工具箱直达文
 if grep -q 'tool_interpret' core/toolbox.sh; then bad "工具判读死代码已删"; else ok "工具判读死代码已删"; fi
 if grep -q 'scripts/check-upstreams.sh' .github/workflows/upstream-check.yml && grep -q 'schedule:' .github/workflows/upstream-check.yml; then ok "upstream定期巡检走check-upstreams脚本"; else bad "upstream URL"; fi
 if grep -q 'ssh-keygen -t ed25519' core/exec.sh; then ok "公钥电脑端命令"; else bad "公钥命令"; fi
-if grep -q '防火墙分两层，先分清再选' core/exec.sh && grep -q '开启防火墙，放行 SSH + 80/443' core/exec.sh && grep -q '开启防火墙，保留现有全部端口' core/exec.sh && grep -q '_exec_ufw_layers_text' core/exec.sh && grep -q '跳过这步，不设置' core/exec.sh; then ok "UFW两层+四选一（推荐[1]、跳过最后）"; else bad "UFW两层四选一"; fi
+if grep -q '防火墙分两层，先分清再选' core/exec.sh && grep -q '第一层云安全组（最外层）' core/exec.sh && grep -q '第二层 UFW（机器里面）' core/exec.sh && grep -q '开启防火墙，放行 SSH + 80/443' core/exec.sh && grep -q '并保留已有端口' core/exec.sh && grep -q '_exec_ufw_layers_text' core/exec.sh && grep -q '跳过这步，不设置' core/exec.sh; then ok "UFW两层+四选一（推荐[1]、跳过最后）"; else bad "UFW两层四选一"; fi
 # swap 在 apt-upgrade 前（plan_actions 顺序）
 swap_line=$(grep -n '内存兜底' core/rules.sh | tail -1 | cut -d: -f1)
 apt_line=$(grep -n 'apt-upgrade|' core/rules.sh | head -1 | cut -d: -f1)
@@ -594,7 +609,7 @@ if grep -q '覆盖替换吗？回车=不覆盖' core/toolbox.sh; then ok "archiv
 # shellcheck disable=SC2016 # 字面匹配脚本源码
 if grep -q 'catalog/locks.tsv' scripts/check-upstreams.sh && grep -q 'catalog/tools.tsv' scripts/check-upstreams.sh && grep -q '{tag}' scripts/check-upstreams.sh; then ok "check-upstreams覆盖locks+tools全目录"; else bad "check-upstreams"; fi
 # shellcheck disable=SC2016 # 字面匹配源码
-if grep -q 'case "$key" in ssh-key-optional|ufw|ssh-port|fail2ban) ;; \*) return 0 ;; esac' core/exec.sh; then ok "tcpfit不触发danger_stop"; else bad "danger_stop"; fi
+if grep -q 'case "$key" in ssh-key-optional|ssh-port|ufw) ;; \*) return 0 ;; esac' core/exec.sh && grep -q 'Fail2ban 步仍进入' core/exec.sh; then ok "tcpfit不触发danger_stop且Fail2ban仍进入自检"; else bad "danger_stop"; fi
 if grep -q 'sshd-session' core/detect.sh; then ok "sshd-session进程匹配"; else bad "sshd-session"; fi
 if grep -q 'iperf3/start_daemon boolean false' core/toolbox.sh && grep -q '5201 端口正在监听' bin/vpsdazi; then ok "iperf3 debconf预设+doctor告警"; else bad "iperf3加强"; fi
 if grep -qF 'VPSDAZI_BASE_PACKAGES=(sudo curl wget ca-certificates ufw)' core/detect.sh && grep -q 'VPSDAZI_BASE_PACKAGES' core/exec.sh && grep -q 'VPSDAZI_OPTIONAL_PACKAGES=(nano vim git htop tmux screen' core/detect.sh; then ok "极简五件+全能多装单一来源"; else bad "基础包来源"; fi
@@ -608,7 +623,7 @@ if grep -q 'tool_run_tty rsync -av -n --' core/toolbox.sh && grep -q 'tool_run_t
 # shellcheck disable=SC2016 # 字面匹配源码
 if grep -q 'chmod 755 "$STAGING"' install.sh; then ok "staging非root友好"; else bad "staging权限"; fi
 if grep -q 'apt-update-degraded' core/exec.sh; then ok "apt坏源降级"; else bad "apt降级"; fi
-if grep -q 'supported-derivative' core/detect.sh && grep -q '全版本可用' README.md; then ok "DebianUbuntu全版本"; else bad "全版本"; fi
+if grep -q 'supported-derivative' core/detect.sh && grep -q '面向 Debian / Ubuntu' README.md; then ok "DebianUbuntu全版本"; else bad "全版本"; fi
 if grep -q '未实测继续尝试' core/toolbox.sh; then ok "门禁放宽提示继续"; else bad "门禁放宽"; fi
 
 if grep -q 'D_TCPFIT_MANAGED' core/detect.sh; then ok "tcpfit所有权拆分"; else bad "tcpfit所有权"; fi
@@ -627,7 +642,7 @@ assert_not_contains "主菜单空回车不刷提醒" "$out" "输入 1 VPS新开�
 out=$(printf '2\n\n0\n0\n' | VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" "${BIN[@]}")
 assert_not_contains "脚本合集空回车不刷提醒" "$out" "请输入列表中的数字"
 if grep -qF '[19]' README.md docs/beginner-guide.md; then bad "文档无向导[19]残留"; else ok "文档无向导[19]残留"; fi
-if grep -qF '向导只走命令行' README.md && ! grep -qF "| \`19\` |" README.md; then ok "文档向导只走命令行无19菜单"; else bad "文档向导口径"; fi
+if grep -qF '任务向导（仅命令行' bin/vpsdazi && grep -qF 'vpsdazi wizard new' README.md && ! grep -qF "| 19 |" README.md; then ok "向导只走命令行无19菜单"; else bad "文档向导口径"; fi
 # shellcheck disable=SC2016 # 字面匹配源码
 if grep -q 'cmd_uninstall()' bin/vpsdazi && awk '/^cmd_uninstall\(\)/,/^}/' bin/vpsdazi | grep -q '必须以 root 用户运行此脚本' && awk '/^cmd_uninstall\(\)/,/^}/' bin/vpsdazi | grep -q 'state_mutation_lock'; then ok "卸载root门禁+全局锁"; else bad "卸载root门禁+全局锁"; fi
 # shellcheck disable=SC2016 # 字面匹配源码
@@ -664,7 +679,7 @@ assert_contains "巡检只报告不自动改" "$_up_out" "只报告不自动改"
 rm -rf "$_up_tmp"
 
 # 14 子测试串联：检测 / 执行 / 安装器 / 工具箱 / 黄金屏 / 故障注入 / 兼容矩阵
-for sub in test-detect test-exec test-install test-toolbox test-commands test-golden test-fault test-compat test-safety; do
+for sub in test-detect test-exec test-install test-toolbox test-commands test-golden test-fault test-compat test-safety test-v6-regression; do
   echo ""
   echo "== 子测试 $sub =="
   if bash "tests/$sub.sh"; then ok "子测试 $sub"; else bad "子测试 $sub"; fi

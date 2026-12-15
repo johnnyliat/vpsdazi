@@ -316,7 +316,7 @@ ui_paint() {
     if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
   done < <(ui_wrap_text "$value" "$indent")
 }
-# 选项配色单一来源（5.2.0）：编号黄色、推荐白色加粗、普通绿色、
+# 选项配色单一来源（6.0.0）：编号黄色、推荐白色加粗、普通绿色、
 # 危险红色。truecolor/256 色用近似色，16 色退回 1;33/1;37/32/31；
 # 是否上色仍由 ui_color_ok 把关（NO_COLOR/非 TTY/哑终端无 ANSI）。
 # 结果写入全局 _UI_OPT_NUM_STYLE/_UI_OPT_TEXT_STYLE，避免子 shell。
@@ -409,7 +409,8 @@ ui_command_box() { # 命令 [缩进]
   local indent="${2:-2}" w
   w=$(ui_width); w=$((w - indent - 2)); [ "$w" -lt 8 ] && w=8
   ui_rule "$w" "$indent"
-  ui_paint '1;33' "$1" "$((indent + 2))"
+  # Physical lines are data, not prose: never wrap, pad or color commands.
+  printf '%s\n' "$1"
   ui_rule "$w" "$indent"
 }
 ui_prompt() { if ui_color_ok; then printf '\033[1;38;2;255;230;0m%s\033[0m' "$1"; else printf '%s' "$1"; fi; }
@@ -420,7 +421,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-5.2.0}"
+  echo "${VPSDAZI_VERSION:-6.0.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -1830,17 +1831,35 @@ ui_hist_ssh_restore() {
     now=$(date +%s); remain="无法确认"
     case "$deadline" in ''|*[!0-9]*) ;; *)
       if [ "$now" -ge "$deadline" ]; then remain="已过恢复时刻，可能已自动恢复或正在恢复"
-      else remain="$((deadline - now)) 秒"; fi ;;
+      else remain="待自动恢复"; fi ;;
     esac
     case "$f" in */ufw-disable.state) label="UFW 自动关闭" ;; *) label="SSH 自动恢复" ;; esac
-    echo "$label｜模块：${module:-无法确认}｜启动：${armed:-无法确认}｜剩余：$remain｜定时器：${unit:-无法确认}.timer（状态文件 $f）"
+    echo "$label｜模块：${module:-无法确认}｜启动：${armed:-无法确认}｜状态：$remain｜定时器：${unit:-无法确认}.timer（状态文件 $f）"
     if [ -n "$unit" ] && command -v systemctl >/dev/null 2>&1; then
       echo "定时器实际状态：$(ui_zh_value "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)")；恢复 service 状态：$(ui_zh_value "$(systemctl is-active "${unit}.service" 2>/dev/null | head -n1)")"
     fi
-    echo "确认新登录方式可用、当前配置就是要保留的，才取消这一网；不取消则到时自动恢复旧配置。不要只停 timer，状态残留会让开机检查误判。"
-    printf '输入 1 由程序取消这一网自动恢复（回车=保留）：'
+    # Legacy state stores the rollback ports, not the intended committed target.
+    # A fresh login to the OLD port cannot authorize committing a pending migration.
+    if [ "$module" = ssh-port ] || [ "$module" = ssh-port-close ]; then
+      echo "端口迁移事务尚未结束，当前记录不能证明最终目标入口。保留自动恢复；完成恢复后重新迁移。"
+      continue
+    fi
+    echo "取消前必须重新验证独立登录。当前窗口保持打开。"
+    if ! declare -F _exec_ssh_snapshot_peers >/dev/null || ! declare -F _exec_ssh_second_conn_evidence >/dev/null; then
+      echo "缺少验证入口，保留自动恢复。"; continue
+    fi
+    local ports auth=any
+    ports=$(_exec_ssh_ports_known)
+    [ -n "$ports" ] || { echo "SSH 入口无法确认，保留自动恢复。"; continue; }
+    [ "$(_d D_SSH_PASSWORD unknown)" != no ] || auth=publickey
+    _exec_ssh_snapshot_peers "$ports"
+    _exec_ssh_login_guide "$ports" "$([ "$auth" = publickey ] && echo key || echo any)"
+    printf '新连接登录后输入 1 请求检查（回车=保留）：'
     IFS= read -r ans || ans=""
     if [ "$ans" = "1" ]; then
+      if [ "$(_exec_ssh_second_conn_evidence "$ports" "$auth" "$(_exec_target_user)")" != yes ]; then
+        echo "新连接证据不足，保留自动恢复。"; continue
+      fi
       if declare -F _exec_safety_cancel_state >/dev/null 2>&1; then
         _exec_safety_cancel_state "$f"; rc=$?
         case "$rc" in
