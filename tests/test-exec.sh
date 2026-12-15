@@ -475,7 +475,12 @@ if [ "$1" = "get" ]; then
       fi
       ;;
     maxretry|findtime|bantime) [ -f "$_jail" ] && sed -n "s/^$3 = //p" "$_jail" | head -1 ;;
-    ignoreip) [ -f "$_jail" ] && sed -n 's/^ignoreip = //p' "$_jail" | head -1 ;;
+    ignoreip)
+      # 真机真实格式（Debian 13 fail2ban-client get sshd ignoreip）：
+      # 树形前缀 + CIDR 规范化为网络地址（127.0.0.1/8 -> 127.0.0.0/8）
+      echo "These IP addresses/networks are ignored:"
+      [ -f "$_jail" ] && sed -n 's/^ignoreip = //p' "$_jail" | head -1 | tr ' ' '\n' | sed 's|127.0.0.1/8|127.0.0.0/8|' | sed 's/^/|- /'
+      ;;
     *) echo "ERROR: Invalid command" >&2; exit 255 ;;
   esac
   exit 0

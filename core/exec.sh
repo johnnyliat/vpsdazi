@@ -4848,20 +4848,39 @@ _exec_f2b_effective_ignoreip() {
   [ -n "$out" ] || return 1
   printf '%s\n' "$out" | grep -v '^The jail' | tr ',' ' ' | awk '{for(i=1;i<=NF;i++) print $i}'
 }
+# IPv4 CIDR 规范化到网络地址：Fail2ban 生效值把 127.0.0.1/8 显示为
+# 127.0.0.0/8（真机实测），逐字比对会误判未生效。非 IPv4 CIDR 原样返回。
+_exec_cidr_network() {
+  local ip=${1%/*} bits=${1##*/} o1 o2 o3 o4 n mask
+  case "$1" in */*) ;; *) printf '%s\n' "$1"; return 0 ;; esac
+  case "$bits" in ''|*[!0-9]*) printf '%s\n' "$1"; return 0 ;; esac
+  [ "$bits" -le 32 ] || { printf '%s\n' "$1"; return 0; }
+  IFS=. read -r o1 o2 o3 o4 <<EOF
+$ip
+EOF
+  case "$o1$o2$o3$o4" in ''|*[!0-9]*) printf '%s\n' "$1"; return 0 ;; esac
+  n=$(( (o1<<24) + (o2<<16) + (o3<<8) + o4 ))
+  if [ "$bits" -eq 0 ]; then mask=0; else mask=$(( (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF )); fi
+  n=$(( n & mask ))
+  printf '%d.%d.%d.%d/%d\n' $(( (n>>24)&255 )) $(( (n>>16)&255 )) $(( (n>>8)&255 )) $(( n&255 )) "$bits"
+}
 _exec_f2b_ignoreip_verified() { # expected_tokens...
-  local eff tok resolved
+  local eff tok resolved eff_norm e
   eff=$(_exec_f2b_effective_ignoreip) || return 1
   [ -n "$eff" ] || return 1
+  eff_norm=""
+  for e in $eff; do eff_norm="$eff_norm
+$(_exec_cidr_network "$e")"; done
   for tok in "$@"; do
     [ -n "$tok" ] || continue
-    if printf '%s\n' "$eff" | grep -Fxq "$tok"; then continue; fi
+    if printf '%s\n' "$eff_norm" | grep -Fxq "$(_exec_cidr_network "$tok")"; then continue; fi
     case "$tok" in
       *[!A-Za-z0-9._-]*|'') return 1 ;;
       *)
         resolved=$(getent hosts "$tok" 2>/dev/null | awk '{print $1}')
         [ -n "$resolved" ] || return 1
         printf '%s\n' "$resolved" | while IFS= read -r _ip; do
-          printf '%s\n' "$eff" | grep -Fxq "$_ip" && exit 0
+          printf '%s\n' "$eff_norm" | grep -Fxq "$_ip" && exit 0
           exit 1
         done || return 1 ;;
     esac
