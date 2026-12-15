@@ -1,5 +1,5 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 5.2.0 正式版一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 6.0.0 一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到独立版本目录、原子切换 current、
 #       切换后自检（--version + doctor），打开中文菜单。
@@ -27,36 +27,38 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="5.2.0"
+VPSDAZI_RELEASE_VERSION="6.0.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="443172206d85c433b7a7d3c4499b80973cf8ff39"
+VPSDAZI_PIN_COMMIT="fe386a4e04621db11a90e2a9d5c1d0a79a07b100"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md 45bd6bc976f413ccaeb20633277cfe89467714f3eff13df82d8a1a349d4e586e
-bin/vpsdazi 9da7547c22639fc22cd77af0ba3bc48977949e8c1b827208c000f959cbf1f45e
+README.md 53177d3f044d1ce776114bf33eb9ea39ea9b46506ed22d6582feddd59a10d2b4
+bin/vpsdazi f540b9983946da95a9cb89fd5274349095c0915c644068e0da23e3f240e345a8
 catalog/locks.tsv cf40420c67d4e51fc2222f66eb2c96dd72d6f7e1553b65300deccac600bd223d
 catalog/tools.tsv 978ebab7b9f99661367cfc605681f6a5ccdf9fc8610ecc457ce3a974b35306c0
 core/commands.sh b02bc31110d4398ecb9744d34d86af2495202eee7b8d1beac475dcc70c64a3ab
 core/detect.sh ef9b3c106294f33f68908b75ae0fff3f215fe8471f33c5d7dee78f52969540cb
 core/diagnostics.sh 9640590102e4558bf5f2009a5aaad0d6ed51565ee6fff53ed6b73f71e726d1da
-core/exec.sh 3d4de41c804477830e9ba9ce4c0dde5a57a7af7bb9d6b7cf0bff608da6db6f8e
-core/rules.sh ec2c726ffaf21ca94fa23799fd7e9703643e6a55d23beed34783d9966857e65b
+core/exec.sh 1bc1c2942a556aebd6534f7554fda0967ca9dda291615acff3b6f2f4b435f292
+core/rules.sh 2cf85fdbc1a9a484c17649637b867784aa5203386e0dc3560598948244dfa6d6
 core/state.sh cd360be8e0733b8ff847bf277e25b50384385679d59566a33b1598919850d8a0
 core/toolbox.sh d338c69ff520cdcb685f02366bc233f7bada3818841c01aafa254bf5321e4389
-core/ui.sh 6b92a25157764c8600df26962a083fd6cb8e4e4865e2723a747076ff6400487a
-docs/TEST_MATRIX.md d361254082ab997ded62dae172e6635e23e1d5c28d39b233c47c5e6c03331149
-docs/beginner-guide.md d9d990ee15f941f94d5a8b2a992283145e98ad90a5cccfeb9f999b84d643ff60
+core/ui.sh 624158812878c1d14335db99e49728f99f1d02b8bf1d191a1730a4da09c57ab1
+docs/ONECLICK_DESIGN.md f31c123635582f16d3244c2ee6ede6e2e90fa6b02c887cae5cc35c2181db9240
+docs/TEST_MATRIX.md 1a8c4519b3bb6b745404802587153aba387408882c047dcce0cafda4438f9485
+docs/V6_HANDOFF.md 1cd920f9d104c9c0b55db1406da3ce52c7987ce2c26a3cdf5b1943c1b7f2f83d
+docs/beginner-guide.md c170e8f2b6cf752bfeffe77f80787259bbb21617a84fa25b921bb875eb6a429d
 docs/history/audit-v201.md e245237a8ebeb8de9bf7b578789a37fcc101436834c4e85ef420cd8bafb21a86
 docs/history/handoff.md 5907fd3c971ed54b218b67bd0f46b25c38854d682d8a098b416279e0e69d4ef3
 docs/history/roadmap.md 487b9570c122c683504dc189c2ad4e8a399b33c07ed9e8d7f8deb8b3ccd9d99f
 docs/history/security-model.md 94ce544c338a0e1cd36264e25de0f38c86b1d5824884c6b10a7d0c458427090f
 docs/history/tool-selection.md ba389e07fa4e9d371567fbfee31946a22fa8fe45e74e89283d2bf7711de62c97
 docs/history/tool-source-audit.md 588612548bf27079a19a6920c7c3895da66ef716edb89ea330fe4ffaf17687fb
-docs/recovery-guide.md 50a3a6df936516fd3fd55f74766e957178081780aaf59f8dc6bc31d7f2d12656
+docs/recovery-guide.md a26115d0ff9d483f474a50f8b6edfbc32554eeb32cbbff944fa17eb795c8058d
 scripts/check-release.sh a3ef8d9061dd6c2376b15a272a6920dbf28faf38386fa4b5d222abf7f3535367
 scripts/check-upstreams.sh 5abad27653fd51334a9ff822fefe047deb4ffc6d6b583fd161ec61daef205353
 scripts/gen-manifest.sh 40dd56d58e66e3f01f7ce795251880fb7bc24a609c280eadea05cf5dbad129ae
