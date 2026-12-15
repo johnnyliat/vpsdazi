@@ -25,12 +25,13 @@ case "$cmd" in
     marker="${3:-}"
     [ -f "$state" ] || { echo "无此事务状态，拒绝取消" >&2; exit 1; }
     grep -qx "txid=$txid" "$state" || { echo "事务ID不匹配，拒绝取消" >&2; exit 1; }
-    [ -n "$marker" ] && [ -f "$marker" ] && grep -qx "verified=$txid" "$marker" \
-      || { echo "外部新连接未验证，禁止取消安全网" >&2; exit 1; }
+    if [ -z "$marker" ] || [ ! -f "$marker" ] || ! grep -qx "verified=$txid" "$marker"; then
+      echo "外部新连接未验证，禁止取消安全网" >&2; exit 1
+    fi
     systemctl stop "$unit.timer" >/dev/null 2>&1 || { echo "停 timer 失败，状态保留" >&2; exit 1; }
     rm -f "$state"
     echo "安全网已取消 txid=$txid" ;;
   status)
-    [ -f "$state" ] && cat "$state" && systemctl is-active "$unit.timer" 2>/dev/null || { echo "无安全网事务 $txid"; exit 1; } ;;
+    if [ -f "$state" ]; then cat "$state"; systemctl is-active "$unit.timer" 2>/dev/null; else echo "无安全网事务 $txid"; exit 1; fi ;;
   *) echo "用法: $0 arm|cancel|status <txid> ..." >&2; exit 2 ;;
 esac

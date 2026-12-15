@@ -25,18 +25,16 @@ export FAKE_LOG="$TMP/log" FAKE_STATE="$TMP/state"
 export VPSDAZI_TEST_SAFETY_DIR="$TMP/safety"
 echo '#!/bin/bash
 echo restored' > "$TMP/restore.sh"
-PATH="$TMP/bin:$PATH" bash scripts/test-safety-net.sh arm tx1 300 "$TMP/restore.sh" >/dev/null \
-  && ok "安全网 arm 启动独立 timer" || bad "安全网 arm"
-grep -q 'Persistent=true' "$FAKE_LOG" && ok "安全网 timer Persistent 跨重启" || bad "Persistent"
+if PATH="$TMP/bin:$PATH" bash scripts/test-safety-net.sh arm tx1 300 "$TMP/restore.sh" >/dev/null; then ok "安全网 arm 启动独立 timer"; else bad "安全网 arm"; fi
+if grep -q 'Persistent=true' "$FAKE_LOG"; then ok "安全网 timer Persistent 跨重启"; else bad "Persistent"; fi
 if PATH="$TMP/bin:$PATH" bash scripts/test-safety-net.sh cancel tx1 "" >/dev/null 2>&1; then
   bad "未外部验证禁止取消安全网"; else ok "未外部验证禁止取消安全网"; fi
 echo "verified=other" > "$TMP/marker"
 if PATH="$TMP/bin:$PATH" bash scripts/test-safety-net.sh cancel tx1 "$TMP/marker" >/dev/null 2>&1; then
   bad "事务ID不匹配禁止取消"; else ok "事务ID不匹配禁止取消"; fi
-[ -f "$TMP/state/timer-active" ] && ok "误取消后安全网仍运行" || bad "误取消后安全网仍运行"
+if [ -f "$TMP/state/timer-active" ]; then ok "误取消后安全网仍运行"; else bad "误取消后安全网仍运行"; fi
 echo "verified=tx1" > "$TMP/marker"
-PATH="$TMP/bin:$PATH" bash scripts/test-safety-net.sh cancel tx1 "$TMP/marker" >/dev/null \
-  && ok "外部验证后按事务ID取消" || bad "外部验证后取消"
+if PATH="$TMP/bin:$PATH" bash scripts/test-safety-net.sh cancel tx1 "$TMP/marker" >/dev/null; then ok "外部验证后按事务ID取消"; else bad "外部验证后取消"; fi
 # 清理纪律：测试脚本禁止 pkill/killall（会误杀非本测试恢复进程）
 if grep -RInE '\b(pkill|killall)\b' tests/ scripts/ | grep -v test-safety.sh | grep -q .; then
   bad "测试脚本无 pkill/killall"; else ok "测试脚本无 pkill/killall"; fi
@@ -77,6 +75,6 @@ PY
 rm -f "$TMP/state/allowed"
 out=$(python3 "$TMP/pty_test.py" "$TMP/state" 2>&1)
 case "$out" in *"RC=0"*) ok "PTY 一键补放行回车推荐成功" ;; *) bad "PTY 一键补放行（$out）" ;; esac
-[ -f "$TMP/state/allowed" ] && ok "PTY 补放行真实落规则" || bad "PTY 落规则"
+if [ -f "$TMP/state/allowed" ]; then ok "PTY 补放行真实落规则"; else bad "PTY 落规则"; fi
 echo "test-safety 通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]
