@@ -1405,7 +1405,8 @@ assert_file_contains "$FAKE_STATE/ufw-rules" "443/tcp ALLOW" "一条龙新机默
 flow_port=$(grep -oE "^[0-9]+/tcp ALLOW" "$FAKE_STATE/ufw-rules" | grep -v "^22/" | grep -v "^80/" | grep -v "^443/" | head -1 | cut -d/ -f1)
 if [ -n "$flow_port" ]; then ok "改端口同步 ufw allow 随机端口 $flow_port"; else not_ok "改端口同步 ufw allow 随机端口"; fi
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = $flow_port" "Fail2ban 只跟最终实际端口"
-if grep -q "^port = 22" "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"; then not_ok "Fail2ban 关旧后不再含22"; else ok "Fail2ban 关旧后不再含22"; fi
+# 精确匹配端口 22 本身：随机端口落在 22000-22999 时「port = 22xxx」不能被子串误判为含 22
+if grep -qE "^port = 22([,[:space:]]|$)" "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"; then not_ok "Fail2ban 关旧后不再含22"; else ok "Fail2ban 关旧后不再含22"; fi
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = ufw" "Fail2ban banaction=ufw"
 assert_exists "$VPSDAZI_STATE_DIR/baseline.txt" "一条龙保存基线"
 assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "oneclick" "一条龙 history 记录"
