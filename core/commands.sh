@@ -1335,6 +1335,7 @@ vpscmd_fw_ufw_enable() {
     return 0
   fi
   local rc=0
+  systemctl enable ufw >/dev/null 2>&1 || true
   ufw --force enable >/dev/null 2>&1 </dev/null || rc=$?
   state=$(vpscmd_ufw_state)
   if [ "$state" = "active" ]; then

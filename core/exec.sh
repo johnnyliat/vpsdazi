@@ -4795,6 +4795,10 @@ _exec_step7_target_ok() {
   if ! command -v ufw >/dev/null 2>&1 || ! LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
     _EXEC_TARGET_REASON="UFW 实际状态读不到或不是 active"; return 1
   fi
+  # 服务被 disable 时 ufw enable 只当次生效、重启即失效（真机实测）
+  if command -v systemctl >/dev/null 2>&1 && [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "enabled" ]; then
+    _EXEC_TARGET_REASON="UFW 服务未设开机自启，重启后防火墙会失效"; return 1
+  fi
   default_in=$(LC_ALL=C ufw status verbose 2>/dev/null | sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' | head -n1)
   case "$default_in" in deny|reject) ;; allow) _EXEC_TARGET_REASON="入站默认策略是 allow，等于没拦"; return 1 ;;
     *) _EXEC_TARGET_REASON="入站默认策略无法确认"; return 1 ;; esac
@@ -5150,6 +5154,7 @@ step_ufw() {
     _exec_hist "ufw" "rollback" "默认策略失败，恢复结果：$_EXEC_STEP_FAIL_CLASS，stderr：$_ufw_err"
     return 1
   fi
+  systemctl enable ufw >/dev/null 2>&1 || true
   if ! _ufw_err=$(ufw --force enable 2>&1 >/dev/null); then
     _exec_ufw_rollback_disable
     _exec_detail "启用 UFW 失败，已关闭并验证（已写入的放行规则保留在配置里）。UFW 原始报错：${_ufw_err:-无输出}。下一步：常见是规则文件损坏或内核模块缺失，先按报错修好再重跑这步，不要反复强开"
@@ -6386,6 +6391,7 @@ _exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败
         echo "UFW SSH 放行逐条核对失败（$fail），没有启用 UFW，避免锁死；先处理上面问题再手动启用并核对。" >&2
         return 1
       fi
+      systemctl enable ufw >/dev/null 2>&1 || true
       ufw --force enable >/dev/null 2>&1
       if ! LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
         echo "UFW 启用未验证，已关闭 UFW 避免锁死，请手动核对 ufw status 后再启用。" >&2
