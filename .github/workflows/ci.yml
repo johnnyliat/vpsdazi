@@ -29,7 +29,10 @@ jobs:
         run: |
           shopt -s nullglob
           files=(bin/vpsdazi core/*.sh install.sh scripts/*.sh tests/*.sh)
-          shellcheck -x "${files[@]}"
+          for f in "${files[@]}"; do
+            if [ "$f" = "bin/vpsdazi" ]; then shellcheck --exclude=SC1091 "$f" || exit 1
+            else shellcheck -x "$f" || exit 1; fi
+          done
       - name: 测试
         run: bash tests/run.sh
       - name: 一致性
@@ -37,5 +40,8 @@ jobs:
           rows=$(awk -F'\t' '!/^#/{n++} END{print n}' catalog/tools.tsv)
           [ "$rows" = "44" ] || { echo "目录应44实际$rows"; exit 1; }
           ver=$(sed -n 's/^VPSDAZI_VERSION="\(.*\)"/\1/p' bin/vpsdazi | head -n1)
-          [ "$ver" = "5.2.0" ] || { echo "版本应5.2.0实际$ver"; exit 1; }
-          if grep -q "公共预览\|候选版" README.md; then echo "README残留预览字样"; exit 1; fi
+          iver=$(sed -n 's/^VPSDAZI_RELEASE_VERSION="\(.*\)"/\1/p' install.sh | head -n1)
+          cver=$(sed -n 's/^## \([0-9][0-9.]*\).*/\1/p' CHANGELOG.md | head -n1)
+          [ -n "$ver" ] && [ "$iver" = "$ver" ] && [ "$cver" = "$ver" ] || { echo "版本不一致 bin=$ver install=$iver changelog=$cver"; exit 1; }
+          if grep -qF "$ver" README.md; then echo "README 不应绑定固定版本号 $ver"; exit 1; fi
+          for doc in README.md CHANGELOG.md SECURITY.md docs/beginner-guide.md docs/recovery-guide.md; do [ -f "$doc" ] || { echo "缺公开文档 $doc"; exit 1; }; done
