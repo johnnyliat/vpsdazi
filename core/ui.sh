@@ -109,7 +109,8 @@ ui_wrap_text() {
       else
         printf '%s%s\n' "$pad" "$line"; line=""; lw=0
       fi
-      [ "$ch" = ' ' ] && continue
+      # 折行后余行非空时空格是词间分隔，不能吞（UFW 等被拼成 UFW等）
+      if [ "$ch" = ' ' ] && [ -z "$line" ]; then continue; fi
     fi ;;
     esac
     line+=$ch; lw=$((lw+cw))
@@ -143,7 +144,7 @@ ui_rule() { # [宽度] [缩进]；默认全宽，首页与 Logo/副标题等宽�
   [ -n "${2:-}" ] && printf -v pad '%*s' "$2" ''
   printf -v line '%*s' "$w" ''
   line=${line// /─}
-  if ui_color_ok; then printf '%s\033[38;2;56;120;140m%s\033[0m\n' "$pad" "$line"; else printf '%s%s\n' "$pad" "$line"; fi
+  printf '%s' "$pad"; _ui_paint_span rule "$line"; printf '\n'
 }
 ui_title() {
   echo ""
@@ -300,18 +301,40 @@ ui_logo() {
   # 1 空行在 ui_home/ui_home_menu_items 里保持）。
   if [ "$w" -ge 71 ]; then ui_rule 69 2; else ui_rule; fi
 }
+# 颜色语义单一来源（6.1.0 收归 ui.sh）：标题青蓝加粗 1;36、提醒黄
+# 1;33、说明灰蓝 2、成功绿 1;32、危险红 1;31、推荐/重点白粗 1;37、
+# 分隔线 rule、输入提示 prompt。truecolor 用柔和色、256 色取近似、
+# 16 色退回基础码；是否上色由 ui_color_ok 把关（NO_COLOR/非 TTY/
+# TERM=dumb 无 ANSI）。未登记的样式（如 1 纯加粗）原样透传。
+# 结果写入全局 _UI_STYLE，避免子 shell。
+_UI_STYLE=""
+_ui_style_resolve() { # $1=语义样式
+  _UI_STYLE="$1"
+  case "$1" in
+    '1;36') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;0;220;210' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;80' ;; esac ;; esac ;;
+    '1;33') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;220;40' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;221' ;; esac ;; esac ;;
+    '2') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;185;205;230' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;153' ;; esac ;; esac ;;
+    '1;32') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;84;212;148' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;78' ;; esac ;; esac ;;
+    '1;31') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;238;99;108' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;204' ;; esac ;; esac ;;
+    '1;37') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;240;248;255' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;255' ;; esac ;; esac ;;
+    rule) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;56;120;140' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;66' ;; *) _UI_STYLE='36' ;; esac ;; esac ;;
+    prompt) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;230;0' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;220' ;; *) _UI_STYLE='1;33' ;; esac ;; esac ;;
+  esac
+}
+# 行内上色片段：不折行、不加换行，拼行用（分隔线/提示/信息行）。
+# 无颜色时原样输出，纯文本与上色版逐字一致。
+_ui_paint_span() { # 语义样式 文本
+  if ui_color_ok; then
+    _ui_style_resolve "$1"
+    printf '\033[%sm%s\033[0m' "$_UI_STYLE" "$2"
+  else
+    printf '%s' "$2"
+  fi
+}
 # Render wrapped text with colour applied after wrapping; ANSI never counts as width.
 ui_paint() {
   local style="$1" value="$2" indent="${3:-0}" line
-  # 3.0.4 柔和统一：标题柔和青（与首页信息标签同色）、简介灰蓝（truecolor/256 近似，16 色保留原码）
-  case "$style" in
-    '1;36') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;0;220;210' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;80' ;; esac ;; esac ;;
-    '1;33') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;255;220;40' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;221' ;; esac ;; esac ;;
-    '2') case "${COLORTERM:-}" in truecolor|24bit) style='38;2;185;205;230' ;; *) case "${TERM:-}" in *256color*) style='38;5;245' ;; esac ;; esac ;;
-    '1;32') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;84;212;148' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;78' ;; esac ;; esac ;;
-    '1;31') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;238;99;108' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;204' ;; esac ;; esac ;;
-    '1;37') case "${COLORTERM:-}" in truecolor|24bit) style='1;38;2;240;248;255' ;; *) case "${TERM:-}" in *256color*) style='1;38;5;255' ;; esac ;; esac ;;
-  esac
+  _ui_style_resolve "$style"; style="$_UI_STYLE"
   while IFS= read -r line; do
     if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
   done < <(ui_wrap_text "$value" "$indent")
@@ -389,6 +412,22 @@ ui_menu_item() { # 编号 标题 [说明] [recommended|danger]
   [ -z "$desc" ] || ui_paint '2' "$desc" $((5 + ${#n}))
   return 0
 }
+# 双列菜单同行两项（工具箱分类页）：左列定宽、右列紧随，编号黄、
+# 标题普通绿（分类是平级入口、非推荐项）。纯文本与旧自拼版逐字一致；
+# 调用方须先确认终端够宽，窄屏改走单列 ui_menu_item。
+ui_menu_item_pair() { # 编号1 标题1 编号2 标题2 左列定宽(显示宽)
+  local left="[$1] $2" pad="" nwide
+  nwide=$(ui_text_width "$left")
+  if [ "$nwide" -lt "$5" ]; then printf -v pad '%*s' $(($5 - nwide)) ''; else pad=' '; fi
+  if ui_color_ok; then
+    _ui_option_styles ''
+    printf '  \033[%sm[%s]\033[0m \033[%sm%s\033[0m%s\033[%sm[%s]\033[0m \033[%sm%s\033[0m\n' \
+      "$_UI_OPT_NUM_STYLE" "$1" "$_UI_OPT_TEXT_STYLE" "$2" "$pad" \
+      "$_UI_OPT_NUM_STYLE" "$3" "$_UI_OPT_TEXT_STYLE" "$4"
+  else
+    printf '  %s%s[%s] %s\n' "$left" "$pad" "$3" "$4"
+  fi
+}
 # Single-line name and short note; narrow screens wrap into indented rows.
 ui_tool_item() { # 编号 名称 说明 [recommended|danger]
   # 列表页单行：编号 + 名称 + 一句短说明；窄屏折行但不切英文单词。
@@ -413,7 +452,7 @@ ui_command_box() { # 命令 [缩进]
   printf '%s\n' "$1"
   ui_rule "$w" "$indent"
 }
-ui_prompt() { if ui_color_ok; then printf '\033[1;38;2;255;230;0m%s\033[0m' "$1"; else printf '%s' "$1"; fi; }
+ui_prompt() { _ui_paint_span prompt "$1"; }
 ui_pause() { # 结果看完按回车再返回（仅交互终端）
   [ -t 0 ] && [ -t 1 ] || return 0
   printf '按回车返回…'
@@ -421,7 +460,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-6.0.0}"
+  echo "${VPSDAZI_VERSION:-6.1.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -563,22 +602,24 @@ ui_pad_display() { # $1=文本 $2=目标显示宽，超宽原样顺延不截断
   printf '%s%s' "$text" "$pad"
 }
 ui_home_info_row() { # $1=标签 $2=值
-  local label="$1" value="$2" w line first=1
-  w=$(ui_width)
+  local label="$1" value="$2" line first=1 label_pad=""
+  # 标签青蓝加粗、冒号灰蓝、值白粗，全部走语义样式三档降级；
+  # 纯文本与旧版逐字一致（标签左对齐 8 列、值从第 12 列起）。
+  printf -v label_pad '%-8s' "$label"
   while IFS= read -r line; do
     if [ "$first" = 1 ]; then
-      if [ -z "$label" ] && ui_color_ok; then printf '           \033[1;38;2;240;248;255m%s\033[0m\n' "${line#           }"
-      elif [ -z "$label" ]; then printf '           %s\n' "${line#           }"
-      elif ui_color_ok; then printf '  \033[1;38;2;0;220;210m%-8s\033[0m\033[38;2;185;205;230m:\033[0m \033[1;38;2;240;248;255m%s\033[0m\n' "$label" "${line#           }"
-      else printf '  %-8s: %s\n' "$label" "${line#           }"; fi
+      if [ -z "$label" ]; then
+        printf '           '; _ui_paint_span '1;37' "${line#           }"; printf '\n'
+      else
+        printf '  '; _ui_paint_span '1;36' "$label_pad"
+        _ui_paint_span '2' ':'; printf ' '
+        _ui_paint_span '1;37' "${line#           }"; printf '\n'
+      fi
       first=0
-    elif ui_color_ok; then
-      printf '\033[1m%s\033[0m\n' "$line"
     else
-      printf '%s\n' "$line"
+      _ui_paint_span '1' "$line"; printf '\n'
     fi
   done < <(ui_wrap_text "$value" 11)
-  : "$w"
 }
 
 # 首页功能项数据驱动：新增功能只往列表加一项（编号|标题|窄屏说明|宽屏说明），
@@ -603,7 +644,9 @@ ui_home_menu_items() {
     if [ "$(ui_width)" -lt 50 ]; then desc="$desc_narrow"; else desc="$desc_wide"; fi
     [ "$first" -eq 1 ] || echo ""
     first=0
-    ui_menu_item "$key" "$title" "$desc"
+    # 三个入口平级：标题一律白色加粗、说明灰蓝，不标「推荐」字样，
+    # 借 recommended 的白粗样式，不代表其中某个更推荐。
+    ui_menu_item "$key" "$title" "$desc" recommended
   done
   echo ""
   # 尾部固定：[0] 退出与 [U] 卸载同一行，「载」与上方 [3] 标题末字「集」同列、右端齐平（显示宽 23-25）；
@@ -759,60 +802,41 @@ ui_home() {
 }
 # 输入 h 时由 bin 调用的详细说明
 ui_home_detail() {
+  # 整段走 ui_section/ui_dim 折行：小节标题青蓝加粗、正文灰蓝，
+  # 40 列不溢出；九步顺序与一条龙实际执行一致（时间在最前）。
   ui_title "详细说明（vpsdazi $(ui_version) 正式版）"
-  [ -n "${_UI_HOME_DETAIL_COUNTS:-}" ] && echo "  检查细项：$_UI_HOME_DETAIL_COUNTS"
+  [ -n "${_UI_HOME_DETAIL_COUNTS:-}" ] && ui_dim "检查细项：$_UI_HOME_DETAIL_COUNTS" 2
   echo ""
-  echo "  1 VPS新开机一条龙优化"
-  echo "    做什么：先体检这台机器，给出本机方案，你确认后按顺序执行九步："
-  echo "            1 更新软件源与组件、2 校正上海时间同步、3 限制日志防撑爆盘、"
-  echo "            4 内存网络性能优化、5 自动安全更新、6 密钥登录关闭密码、"
-  echo "            7 配置防火墙保安全、8 登录端口安全设置、9 防爆破守护登录口，"
-  echo "            最后给结果单。第 7 步先讲清云安全组/UFW/Fail2ban 三层，"
-  echo "            放行四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用）。"
-  echo "    好处：已经合适的项不折腾；改之前先备份，失败回滚该步。"
-  echo "    代价：会改系统配置、可能联网装包；改 SSH 和防火墙有把自己关在门外的"
-  echo "            风险，所以危险项单独确认，并留限时自动恢复。"
-  echo "    适合：刚买 VPS 的新手，或想把旧机器状态理清的人。"
-  echo "    说明：Debian/Ubuntu 全版本可用（衍生版未实测放行）；"
-  echo "            实测 Debian13 真机、Debian12/13 与 Ubuntu 22.04/24.04 容器，"
-  echo "            其余版本未实测。"
+  ui_section "1 VPS新开机一条龙优化"
+  ui_dim "做什么：先体检这台机器，给出本机方案，你确认后按顺序执行九步，最后给结果单：1 中国标准时间（上海时区）与同步；2 内存网络；3 更新软件与组件；4 日志上限；5 自动安全更新；6 密钥登录关密码；7 改 SSH 端口（验证后关旧 22）；8 防火墙四选一（[1] SSH 实际端口+80/443、[2] 只 SSH、[3] SSH+自定义端口、[4] 跳过）；9 防爆破。" 4
+  ui_dim "第 8 步会讲清云安全组和 UFW 两层：云安全组在云厂商后台，UFW 在这台机器里，两层都放行，端口才真正能从外面连进来。" 4
+  ui_dim "好处：已经合适的项不折腾；改之前先备份，失败回滚该步。" 4
+  ui_dim "代价：会改系统配置、可能联网装包；改 SSH 和防火墙有把自己关在门外的风险，所以危险项单独确认，并留限时自动恢复。" 4
+  ui_dim "适合：刚买 VPS 的新手，或想把旧机器状态理清的人。" 4
+  ui_dim "说明：Debian/Ubuntu 全版本可用（衍生版未实测放行）；实测 Debian 13 真机、Debian 12/13 与 Ubuntu 22.04/24.04 容器，其余版本未实测。" 4
   echo ""
-  echo "  2 精选常用VPS脚本合集"
-  echo "    做什么：常用精选 1-10 直接选，更多工具按 11-18 八类找；每个工具先看"
-  echo "            说明：好处、坏处和代价、适合谁、会不会改系统/联网/上传/耗流量。"
-  echo "    好处：不用到处复制来路不明的脚本；第三方工具按官方最推荐的命令"
-  echo "            原样运行最新版、保留原生菜单，不锁版本、不额外加参数，"
-  echo "            报告与测速以原生流程当场询问为准；危险项运行前单独确认。"
-  echo "            每个工具只留一个入口，常用精选不在分类页重复出现。"
-  echo "    代价：高风险的 DD 重装/换内核不在合集里一键执行；耗流量工具运行前确认。"
-  echo "    适合：想查 IP、测三网线路、跑分、管 3x-ui、做备份的人。"
+  ui_section "2 精选常用VPS脚本合集"
+  ui_dim "做什么：常用精选 1-10 直接选，更多工具按 11-18 八类找；每个工具先看说明：好处、坏处和代价、适合谁、会不会改系统/联网/上传/耗流量。" 4
+  ui_dim "好处：不用到处复制来路不明的脚本；第三方工具按官方最推荐的命令原样运行最新版、保留原生菜单，不锁版本、不额外加参数，报告与测速以原生流程当场询问为准；危险项运行前单独确认。每个工具只留一个入口，常用精选不在分类页重复出现。" 4
+  ui_dim "代价：高风险的 DD 重装/换内核不在合集里一键执行；耗流量工具运行前确认。" 4
+  ui_dim "适合：想查 IP、测三网线路、跑分、管 3x-ui、做备份的人。" 4
   echo ""
-  echo "  3 精选VPS常用命令合集"
-  echo "    做什么：七大分类中文菜单（服务管理、端口与防火墙、服务器状态、"
-  echo "            网络检测、软件管理、日志排查、SSH/安全与时间），调用系统"
-  echo "            原生命令完成日常管理，不用记命令、不用复制粘贴。"
-  echo "    好处：不下载第三方脚本、不自动装软件；查看直接执行，修改先确认、"
-  echo "            执行后重新读取真实状态验证；防火墙启用前核对 SSH 放行，"
-  echo "            无法确认就拒绝启用，防把自己关在门外。"
-  echo "    代价：必须 root 运行；改服务/防火墙/软件/时区/重启会真实影响机器，"
-  echo "            高风险操作二次确认。缺 UFW 等工具时对应功能不可用，不自动装。"
-  echo "    适合：不熟悉 Linux 命令、想自己看状态管服务查日志的新手。"
+  ui_section "3 精选VPS常用命令合集"
+  ui_dim "做什么：七大分类中文菜单，调用系统原生命令完成日常管理，不用记命令、不用复制粘贴。七类是：服务管理、端口与防火墙、服务器状态、网络检测、软件管理、日志排查、SSH/安全与时间。" 4
+  ui_dim "好处：不下载第三方脚本、不自动装软件；查看直接执行，修改先确认、执行后重新读取真实状态验证；防火墙启用前核对 SSH 放行，无法确认就拒绝启用，防把自己关在门外。" 4
+  ui_dim "代价：必须 root 运行；改服务/防火墙/软件/时区/重启会真实影响机器，高风险操作二次确认。没装 UFW 等工具时对应功能不可用，不自动装。" 4
+  ui_dim "适合：不熟悉 Linux 命令、想自己看状态管服务查日志的新手。" 4
   echo ""
-  echo "  急救命令"
-  echo "    vpsdazi history（恢复备份）· vpsdazi doctor（排查）"
+  ui_section "急救命令"
+  ui_dim "vpsdazi history（恢复备份）· vpsdazi doctor（排查）" 4
   echo ""
-  echo "  已有业务时怎么办"
-  echo "    普通项仍须整体确认；已有软件包升级先预览、单独危险确认；SSH/防火墙危险项"
-  echo "    逐个确认；Docker 已发布端口、未知监听或 SSH 入口未确认时，"
-  echo "    防火墙不自动接管（只预览，先逐个确认业务端口）。"
+  ui_section "已有业务时怎么办"
+  ui_dim "普通项仍须整体确认；已有软件包升级先预览、单独危险确认；SSH/防火墙危险项逐个确认；Docker 已发布端口、未知监听或 SSH 入口未确认时，防火墙不自动接管（只预览，先逐个确认业务端口）。" 4
   echo ""
-  echo "  找不到 vpsdazi 命令时"
-  echo "    搭子必须 root 运行，安装版命令在 /usr/local/bin/vpsdazi。"
-  echo "    先 sudo -i 切管理员，再敲 command -v vpsdazi 验证；"
-  echo "    还是找不到说明没装好或被删了，重跑一行安装命令重新安装即可。"
-  echo "    不要把搭子装到普通用户家目录再 sudo 运行家目录里的脚本。"
+  ui_section "找不到 vpsdazi 命令时"
+  ui_dim "搭子必须 root 运行，安装版命令在 /usr/local/bin/vpsdazi。先 sudo -i 切管理员，再敲 command -v vpsdazi 验证；还是找不到说明没装好或被删了，重跑一行安装命令重新安装即可。不要把搭子装到普通用户家目录再 sudo 运行家目录里的脚本。" 4
   echo ""
-  echo "原则：自动做该做的，不折腾已经好的；危险操作有保护，操作结束有解释。"
+  ui_paint '1;37' "原则：自动做该做的，不折腾已经好的；危险操作有保护，操作结束有解释。" 0
 }
 ui_status() {
   detect_collect
@@ -1518,7 +1542,9 @@ ui_hist_changes() {
         fi
       fi
       echo "  $when｜$module｜$path｜$state"
-    done < "$managed"
+    done <<EOF
+$(awk -F'\t' 'NF>=2 {line[$2]=$0; ord[$2]=NR} END {for (k in line) print ord[k] "\t" line[k]}' "$managed" | sort -n | cut -f2-)
+EOF
   else
     echo "  暂无受管文件记录。"
   fi
@@ -1878,6 +1904,10 @@ ui_hist_ssh_restore() {
 }
 
 ui_history_menu() {
+  # history 入口不经首页，D_* 检测变量为空：选 7 取消安全网要靠
+  # D_SSH_PORTS/D_SSH_PASSWORD 判定入口，不先检测会永远报「SSH 入口
+  # 无法确认」取消不了（真机实测）。进菜单先只读检测一次。
+  if declare -F detect_collect >/dev/null 2>&1; then detect_collect >/dev/null 2>&1 || true; fi
   local choice rc
   while true; do
     echo "== 操作记录与恢复 =="

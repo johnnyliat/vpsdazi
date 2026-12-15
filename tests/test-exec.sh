@@ -1124,34 +1124,36 @@ assert_eq "2" "$rc" "公钥回车跳过"
 
 # ---------- step_ssh_password_off ----------
 reset_case
-out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
+out=$(printf 'y\n1\n' | step_ssh_password_off 2>&1); rc=$?
 assert_eq "2" "$rc" "关密码无公钥拒绝"
 assert_contains "$out" "拒绝执行" "关密码无公钥说明原因"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "关密码拒绝时不写配置"
 reset_case
 seed_pubkey
 D_SSH_PUBKEY=unknown
-out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
+out=$(printf 'y\n1\n' | step_ssh_password_off 2>&1); rc=$?
 assert_eq "2" "$rc" "关密码公钥登录未确认拒绝"
 reset_case
 seed_pubkey
 out=$(printf '\n' | step_ssh_password_off 2>&1); rc=$?
 assert_eq "2" "$rc" "关密码危险确认回车取消"
-out=$(printf 'y\nnot-verified\n' | step_ssh_password_off 2>&1); rc=$?
-assert_eq "2" "$rc" "关密码未输入 verified 取消"
-assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "关密码取消不写配置"
+out=$(printf 'y\n\n\n' | step_ssh_password_off 2>&1); rc=$?
+assert_eq "0" "$rc" "关密码后新连接未确认改动生效但保留安全网"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "PasswordAuthentication no" "关密码未确认配置已写入待安全网恢复"
+assert_contains "$out" "保留安全网" "关密码未确认保留安全网不冒充完成"
 reset_case
 seed_pubkey
-out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
+out=$(printf 'y\n1\n' | step_ssh_password_off 2>&1); rc=$?
 assert_eq "0" "$rc" "关密码成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "PasswordAuthentication no" "关密码配置已写入"
 assert_file_contains "$FAKE_LOG" "systemd-run --collect --on-active=10min" "关密码挂 10 分钟自动恢复"
-assert_contains "$out" "vpsdazi doctor" "关密码提示用真实入口查看恢复状态"
+assert_contains "$out" "只验一次新连接" "关密码只验一次新连接"
+assert_contains "$out" "SSH 验证全过" "关密码验证全过文案"
 assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "ssh-password-off" "关密码有 history 记录"
 reset_case
 seed_pubkey
 touch "$FAKE_STATE/fail-sshd-t"
-out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
+out=$(printf 'y\n1\n' | step_ssh_password_off 2>&1); rc=$?
 assert_eq "1" "$rc" "关密码 sshd -t 失败该步失败"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "关密码校验失败回滚删配置"
 reset_case
@@ -1159,14 +1161,14 @@ seed_pubkey
 out=$(
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_has_systemd_run() { return 1; }
-  printf 'y\nverified\n\n' | step_ssh_password_off 2>&1
+  printf 'y\n1\n\n' | step_ssh_password_off 2>&1
 ); rc=$?
 assert_eq "2" "$rc" "关密码无自动恢复时再次确认回车取消"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "无安全网取消不写配置"
 out=$(
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_has_systemd_run() { return 1; }
-  printf 'y\nverified\ny\n' | step_ssh_password_off 2>&1
+  printf 'y\n1\ny\n' | step_ssh_password_off 2>&1
 ); rc=$?
 assert_eq "2" "$rc" "关密码无自动恢复禁止执行"
 assert_contains "$out" "拒绝修改 SSH" "无自动恢复禁止并给只读建议"
@@ -1211,7 +1213,8 @@ if [ -n "$allow_line" ] && [ -n "$reload_line" ] && [ "$allow_line" -lt "$reload
 else
   not_ok "改端口先 UFW 放行新端口再 restart"
 fi
-assert_contains "$out" "防失联注释" "改端口防失联注释"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "双监听防失联" "改端口防失联注释"
+assert_contains "$out" "自动关闭旧端口" "改端口验证后自动关旧说明"
 reset_case
 D_SSH_SOCKET=yes
 out=$(printf 'y\ny\n' | step_ssh_port 2>&1); rc=$?
@@ -1253,8 +1256,9 @@ assert_contains "$out" "第一层云安全组" "UFW 两层含云安全组"
 assert_contains "$out" "第二层 UFW" "UFW 两层含 UFW"
 case "$out" in *"第三层 Fail2ban"*) not_ok "UFW 说明删 Fail2ban 第三层" ;; *) ok "UFW 说明删 Fail2ban 第三层" ;; esac
 assert_contains "$out" "问一句" "UFW 两层说明保留问 AI 句"
-assert_contains "$out" "[1] 开启防火墙，放行 SSH + 80/443 并保留已有端口（推荐，回车选它）" "UFW 新机推荐挪 [1] SSH+80/443"
-assert_contains "$out" "[2] 开启防火墙，只放行 SSH" "UFW 其余选项顺延只 SSH"
+assert_contains "$out" "[1] 开启防火墙，放行 SSH 22 + 80/443（网站端口）（推荐，回车选它）" "UFW 新机推荐 [1] SSH实际端口+80/443"
+assert_contains "$out" "[2] 开启防火墙，只放行 SSH 22" "UFW [2] 只 SSH实际端口"
+assert_contains "$out" "[3] 开启防火墙，放行 SSH 22 + 自定义端口" "UFW [3] SSH+自定义"
 assert_contains "$out" "[4] 跳过这步，不设置" "UFW 跳过最后"
 assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW" "UFW 新机默认放行 SSH 实际端口"
 assert_file_contains "$FAKE_STATE/ufw-rules" "80/tcp ALLOW" "UFW 新机默认放行 80"
@@ -1281,7 +1285,7 @@ assert_eq "0" "$(cat "$FAKE_STATE/ufw-active")" "UFW 选4未启用"
 if grep -q "ufw --force enable" "$FAKE_LOG"; then not_ok "UFW 选4不 enable"; else ok "UFW 选4不 enable"; fi
 reset_case
 touch "$FAKE_STATE/fail-ufw-enable"
-out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
+out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "1" "$rc" "UFW 启用失败该步失败"
 assert_file_contains "$FAKE_LOG" "ufw disable" "UFW 启用失败回滚 disable"
 assert_eq "0" "$(cat "$FAKE_STATE/ufw-active")" "UFW 回滚后未启用"
@@ -1400,7 +1404,8 @@ assert_file_contains "$FAKE_STATE/ufw-rules" "80/tcp ALLOW" "一条龙新机默�
 assert_file_contains "$FAKE_STATE/ufw-rules" "443/tcp ALLOW" "一条龙新机默认放行443"
 flow_port=$(grep -oE "^[0-9]+/tcp ALLOW" "$FAKE_STATE/ufw-rules" | grep -v "^22/" | grep -v "^80/" | grep -v "^443/" | head -1 | cut -d/ -f1)
 if [ -n "$flow_port" ]; then ok "改端口同步 ufw allow 随机端口 $flow_port"; else not_ok "改端口同步 ufw allow 随机端口"; fi
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 22,$flow_port" "Fail2ban 按改后实际端口"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = $flow_port" "Fail2ban 只跟最终实际端口"
+if grep -q "^port = 22" "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"; then not_ok "Fail2ban 关旧后不再含22"; else ok "Fail2ban 关旧后不再含22"; fi
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = ufw" "Fail2ban banaction=ufw"
 assert_exists "$VPSDAZI_STATE_DIR/baseline.txt" "一条龙保存基线"
 assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "oneclick" "一条龙 history 记录"
@@ -1417,7 +1422,7 @@ out=$(
 ); rc=$?
 assert_eq "0" "$rc" "一条龙全部跳过成功"
 assert_contains "$out" "保持现状" "保持现状说明"
-assert_contains "$out" "本次流程已结束；保持现状的步没有改动" "全部跳过不冒充全部完成"
+assert_contains "$out" "结论：九步已走完；保持现状的步没有改动，跳过的步不算完成" "全部跳过不冒充全部完成"
 case "$out" in *"未验收"*"需要你处理"*|*"不能确认全部完成"*) not_ok "跳过不报未验收/无法判断" ;; *) ok "跳过不报未验收/无法判断" ;; esac
 assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "性能跳过 tcpfit 时 BBR 也跳"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "SSH 选跳过不改端口"
@@ -1510,7 +1515,7 @@ plan_out=$(plan_actions)
 assert_contains "$plan_out" "apply|apt-base" "计划：缺包补装为 apply"
 assert_contains "$plan_out" "apply|apt-upgrade" "计划：新机已有包升级随整体确认为 apply（Docker 在场不影响 APT 判断）"
 assert_contains "$plan_out" "apply|ufw" "计划：Docker 已发布时 UFW 四选一 apply"
-assert_contains "$plan_out" "默认保留全部已开端口" "计划：已有业务默认保留全部"
+assert_contains "$plan_out" "不自动放行监听端口" "计划：已有业务不自动放行"
 assert_contains "$plan_out" "keep|swap" "计划：内存大无 OOM 时 Swap 为 keep"
 reset_case
 D_PKG_MISSING="unknown"; D_SSH_PORTS="unknown"; D_SSH_PORTS_CONFIDENCE="unknown"
@@ -1540,13 +1545,15 @@ reset_case
 D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
 D_LISTENERS="22,8080"; D_LISTENER_DETAIL="tcp 0.0.0.0:22 sshd
 tcp 0.0.0.0:8080 app"
-out=$(printf '\n' | step_ufw 2>&1); rc=$?
-assert_eq "0" "$rc" "UFW Docker 已发布时回车默认保留全部启用"
-assert_contains "$out" "[1] 开启防火墙，放行 SSH + 80/443 并保留已有端口（推荐，回车选它）" "UFW 已有业务推荐挪 [1] 保留全部"
+out=$(printf '\n3\n8080\ny\n' | step_ufw 2>&1); rc=$?
+assert_eq "0" "$rc" "UFW Docker 已发布时回车重问后自定义启用"
+assert_contains "$out" "已有业务不设回车默认" "UFW 已有业务回车不默认启用"
+assert_contains "$out" "[1] 开启防火墙，放行 SSH 22 + 80/443（网站端口）" "UFW 已有业务 [1] SSH+80/443无回车推荐"
+case "$out" in *"[1] 开启防火墙，放行 SSH 22 + 80/443（网站端口）（推荐"*) not_ok "UFW 已有业务 [1] 不标回车推荐" ;; *) ok "UFW 已有业务 [1] 不标回车推荐" ;; esac
 assert_contains "$out" "防火墙分两层" "UFW 有业务也先讲两层"
-assert_file_contains "$FAKE_STATE/ufw-rules" "8080/tcp ALLOW" "UFW 有业务默认保留业务端口"
+assert_file_contains "$FAKE_STATE/ufw-rules" "8080/tcp ALLOW" "UFW 有业务自定义放行业务端口"
 assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW" "UFW 有业务保留 SSH"
-assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "UFW 有业务默认启用后已启用"
+assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "UFW 有业务明确选择后已启用"
 reset_case
 D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
 D_LISTENERS="22,8080"; D_LISTENER_DETAIL="tcp 0.0.0.0:22 sshd
@@ -1556,9 +1563,11 @@ assert_eq "0" "$rc" "UFW 有业务选2只 SSH 启用"
 if grep -q "8080/tcp ALLOW" "$FAKE_STATE/ufw-rules"; then not_ok "UFW 有业务选2不保留业务端口"; else ok "UFW 有业务选2不保留业务端口"; fi
 reset_case
 D_UNKNOWN_LISTENERS="9000"
-out=$(printf '\n' | step_ufw 2>&1); rc=$?
-assert_eq "0" "$rc" "UFW 未知监听属已知业务四选一启用"
-assert_contains "$out" "并保留已有端口（推荐" "UFW 未知监听默认保留全部"
+out=$(printf '\n2\n' | step_ufw 2>&1); rc=$?
+assert_eq "0" "$rc" "UFW 未知监听属已知业务回车重问后明确选只SSH启用"
+assert_contains "$out" "已有业务不设回车默认" "UFW 未知监听回车不默认"
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW" "UFW 未知监听只SSH放行SSH"
+if grep -q "9000/tcp ALLOW" "$FAKE_STATE/ufw-rules"; then not_ok "UFW 未知监听不自动放行9000"; else ok "UFW 未知监听不自动放行9000"; fi
 reset_case
 D_NAT_STATE=unknown
 out=$(printf '\n' | step_ufw 2>&1); rc=$?
@@ -1576,10 +1585,11 @@ if grep -q "8080" "$FAKE_STATE/ufw-rules"; then not_ok "UFW Docker业务端口�
 assert_contains "$out" "Docker" "UFW Docker绕过明示"
 reset_case
 touch "$FAKE_STATE/fail-ufw-enable"
-out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
-assert_contains "$out" "部分修改保留" "UFW 启用失败关闭验证后为部分保留（规则保留）"
-step_ufw <<<"y" >/dev/null 2>&1
-assert_contains "$_EXEC_STEP_FAIL_CLASS" "partial" "UFW 启用失败分类 partial"
+out=$(printf '\n' | step_ufw 2>&1); rc=$?
+assert_eq "1" "$rc" "UFW 启用失败该步失败（回滚分类）"
+assert_contains "$out" "规则已恢复到启用前原样" "UFW 启用失败回滚恢复启用前规则"
+step_ufw <<<"" >/dev/null 2>&1
+assert_eq "restored" "$_EXEC_STEP_FAIL_CLASS" "UFW 启用失败分类 restored"
 
 # 失败三分类文案与结果记录
 reset_case
@@ -1613,9 +1623,9 @@ assert_eq "[1/9] 系统时间与时区" "$(printf '%s\n' "$out" | grep -m1 '^\[1
 assert_contains "$out" "tcpfit 调优" "方案含 tcpfit 性能调优"
 assert_contains "$out" "改到随机高位端口" "方案 SSH 默认改随机高位"
 assert_contains "$out" "跳过这步，不设置" "方案每步跳过最后"
-assert_contains "$out" "默认开启最佳调优" "方案页口径默认最佳调优"
+case "$out" in *"默认开启最佳调优"*|*"判定依据"*|*"SSH 端口证据"*) not_ok "方案页无旧口径词" ;; *) ok "方案页无旧口径词" ;; esac
 assert_contains "$out" "当前推荐模式：新机" "方案页写清推荐模式"
-assert_contains "$out" "判定依据" "方案页写清判定依据"
+assert_contains "$out" "SSH 实际端口：22（改端口、防火墙、防爆破都按这个实际端口，不猜 22）" "方案页实际端口一句话"
 assert_contains "$out" "反复试登录" "方案 Fail2ban 用途"
 assert_contains "$out" "日志与磁盘保护" "方案日志分档建议"
 
@@ -1659,7 +1669,7 @@ assert_contains "${_EXEC_RESULTS[0]}" "安全阻断" "八分记录文案由状�
 
 reset_case
 seed_pubkey
-out=$(printf 'y\nverified\nverified\n' | step_ssh_password_off 2>&1); rc=$?
+out=$(printf 'y\n1\n' | step_ssh_password_off 2>&1); rc=$?
 assert_eq "0" "$rc" "关密码+协助取消安全网成功"
 assert_contains "$out" "安全网已在修改前启动并验证存在" "SSH timer 注册后验证存在"
 assert_contains "$out" "自动恢复已取消并验证" "SSH 验证后程序协助取消恢复"
@@ -1668,7 +1678,7 @@ assert_file_contains "$FAKE_LOG" "timed-restore-fired" "超时恢复命令含执
 reset_case
 seed_pubkey
 touch "$FAKE_STATE/fail-timer-verify"
-out=$(printf 'y\nverified\n' | step_ssh_password_off 2>&1); rc=$?
+out=$(printf 'y\n1\n' | step_ssh_password_off 2>&1); rc=$?
 assert_contains "$out" "验证不存在" "SSH timer 验证失败明说无安全网"
 assert_contains "$out" "拒绝修改 SSH" "SSH timer 验证失败中止修改"
 reset_case
@@ -1717,7 +1727,7 @@ out=$(
 ); rc=$?
 assert_contains "$out" "基线保存失败" "baseline 失败明说"
 case "$out" in *"基线已保存"*) not_ok "baseline 失败不报已保存" ;; *) ok "baseline 失败不报已保存" ;; esac
-assert_contains "$out" "本次流程已结束；保持现状的步没有改动" "全部跳过不标全部完成"
+assert_contains "$out" "结论：九步已走完；保持现状的步没有改动，跳过的步不算完成" "全部跳过不标全部完成"
 
 assert_eq "complete" "$(_exec_result_disposition bbr blocked blocked)" "没开 BBR（不适用）不判失败"
 assert_eq "complete" "$(_exec_result_disposition swap blocked blocked)" "没装 ZRAM（容器不适用）不判失败"
@@ -1735,7 +1745,7 @@ assert_contains "$plan_out" "不是安全必需" "时区偏好不伪装安全必
 
 # ---------- v1.1 第五份：一条龙专项 ----------
 # 1) UFW 保护模式更严：Docker 在场/未知业务/自定义规则/NAT/额外监听
-#    已知业务计划+执行四选一，默认保留全部已开端口；证据不足才拦截
+#    已知业务计划+执行四选一，无回车默认须明确选；证据不足才拦截
 for _case in docker protect custom nat extra rules; do
   reset_case
   case "$_case" in
@@ -1749,13 +1759,14 @@ tcp 0.0.0.0:8080 app" ;;
   esac
   plan_out=$(plan_actions)
   assert_contains "$plan_out" "apply|ufw" "UFW 已知业务计划四选一：$_case"
-  assert_contains "$plan_out" "默认保留全部已开端口" "UFW 已知业务计划默认保留全部：$_case"
+  assert_contains "$plan_out" "不自动放行监听端口" "UFW 已知业务计划不自动放行：$_case"
   assert_contains "$plan_out" "预览将保留：SSH 22" "UFW 计划预览展示将保留端口：$_case"
-  out=$(printf '\n' | step_ufw 2>&1); rc=$?
-  assert_eq "0" "$rc" "UFW 已知业务回车默认保留全部启用：$_case"
-  assert_contains "$out" "[1] 开启防火墙，放行 SSH + 80/443 并保留已有端口（推荐，回车选它）" "UFW 已知业务推荐 [1] 保留全部：$_case"
+  out=$(printf '\n1\n' | step_ufw 2>&1); rc=$?
+  assert_eq "0" "$rc" "UFW 已知业务回车重问后明确选1启用：$_case"
+  assert_contains "$out" "已有业务不设回车默认" "UFW 已知业务回车不默认：$_case"
+  assert_contains "$out" "[1] 开启防火墙，放行 SSH 22 + 80/443（网站端口）" "UFW 已知业务 [1] SSH+80/443：$_case"
   assert_contains "$out" "将放行保留：SSH 端口 22" "UFW 执行预览保留端口：$_case"
-  assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "UFW 已知业务默认启用后已启用：$_case"
+  assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "UFW 已知业务明确选择后已启用：$_case"
 done
 reset_case
 plan_out=$(plan_actions)
@@ -1763,24 +1774,24 @@ assert_contains "$plan_out" "apply|ufw" "UFW 干净新机仍可启用"
 assert_contains "$plan_out" "预览将保留" "UFW 干净新机计划也展示保留端口"
 assert_contains "$plan_out" "默认 SSH+80/443" "UFW 干净新机计划默认 SSH+80/443"
 
-# 2) SSH 六项成功标准：全过才 success_verified，缺一 unknown
+# 2) SSH 验证成功标准：关后只验一次新连接，全过才 success_verified，缺一 unknown
 reset_case
 seed_pubkey
-step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\nverified\nverified'; rc=$?
-assert_eq "0" "$rc" "SSH 六项全过执行成功"
-assert_eq "success_verified" "$_EXEC_STEP_STATE" "SSH 六项全过标 success_verified"
+step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\n1'; rc=$?
+assert_eq "0" "$rc" "SSH 验证全过执行成功"
+assert_eq "success_verified" "$_EXEC_STEP_STATE" "SSH 验证全过标 success_verified"
 assert_contains "$(cat "$WORK/ssh-out")" "实际监听已验证" "SSH 实际监听验证"
-assert_contains "$(cat "$WORK/ssh-out")" "六项验证全过" "SSH 六项全过文案"
+assert_contains "$(cat "$WORK/ssh-out")" "SSH 验证全过（语法、实际配置、实际监听、新连接、安全网已取消）" "SSH 验证全过文案"
 reset_case
 seed_pubkey
-step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\nverified'; rc=$?
+step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\n\n\n'; rc=$?
 assert_eq "0" "$rc" "SSH 保留安全网改动生效"
-assert_eq "unknown" "$_EXEC_STEP_STATE" "SSH 缺第二连接/取消不标 success_verified"
-assert_contains "$_EXEC_STEP_DETAIL" "第二条独立连接验证" "SSH 缺项写清第二连接"
+assert_eq "unknown" "$_EXEC_STEP_STATE" "SSH 缺新连接验证不标 success_verified"
+assert_contains "$_EXEC_STEP_DETAIL" "新连接验证" "SSH 缺项写清新连接验证"
 reset_case
 seed_pubkey
 touch "$FAKE_STATE/fail-ss"
-step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\nverified\nverified'; rc=$?
+step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\n1'; rc=$?
 assert_eq "2" "$rc" "SSH 实际监听读不到不关密码"
 assert_eq "blocked" "$_EXEC_STEP_STATE" "SSH 实际监听读不到标 blocked"
 assert_contains "$_EXEC_STEP_DETAIL" "实际监听" "SSH 缺项写清实际监听"
@@ -1899,7 +1910,7 @@ out=$(
 assert_contains "$out" "本次优化结果" "结束结果单"
 assert_contains "$out" "按回车结束" "结果单停住等回车"
 assert_contains "$out" "完整记录：" "结果单记录位置"
-assert_contains "$out" "本次流程已结束；保持现状的步没有改动" "跳过结果单不冒充完成"
+assert_contains "$out" "结论：九步已走完；保持现状的步没有改动，跳过的步不算完成" "跳过结果单不冒充完成"
 
 # 7) 不加清单 grep 自查：核心三文件无这些默认行为
 for _pat in 'warp-cli' 'xanmod' 'liquorix' \
@@ -2200,7 +2211,8 @@ assert_contains "$out" "由搭子按推荐兜底补上" "tcpfit兜底询问出�
 # 可选步默认跳过文案与 EOF 安全
 if grep -q '设置密钥登录并关闭密码' core/exec.sh && grep -q '开启自动安全更新' core/exec.sh && grep -q '跳过这步，不设置' core/exec.sh; then ok "5.2.0 默认设置/开启、跳过最后"; else not_ok "5.2.0 默认设置/开启、跳过最后"; fi
 # shellcheck disable=SC2016 # 查源码字面量
-if grep -q 'vpsdazi-key-' core/exec.sh && grep -q 'DesktopDirectory' core/exec.sh && grep -qF 'rm -rf "$key_dir"' core/exec.sh; then ok "私钥显眼目录与删整目录"; else not_ok "私钥目录"; fi
+# shellcheck disable=SC2016 # 查源码字面量
+if grep -q 'vpsdazi-key-' core/exec.sh && grep -q 'DesktopDirectory' core/exec.sh && grep -qF 'basename "$key_dir")-ed25519' core/exec.sh && grep -qF 'rm -rf "$_EXEC_TEMP_KEY_DIR"' core/exec.sh; then ok "私钥唯一文件名与验证后删整目录"; else not_ok "私钥目录"; fi
 if grep -q 'Allowed-Origins' core/exec.sh; then not_ok "unattended不手写Origins"; else ok "unattended不手写Origins"; fi
 if grep -q 'daemon-reexec 失败仅提示' core/exec.sh; then ok "daemon-reexec容错不连坐"; else not_ok "daemon-reexec容错"; fi
 # unattended 已有配置不覆盖
@@ -2426,7 +2438,7 @@ assert_eq "22/udp,53/tcp,53/udp,8080/tcp,51820/udp" "$out" "A6 保留清单按�
 out=$(_exec_ufw_preview)
 assert_contains "$out" "51820/udp" "A6 预览写明udp保留"
 case "$out" in *"UDP 不在内"*) not_ok "A6 预览不再说UDP不在内" ;; *) ok "A6 预览不再说UDP不在内" ;; esac
-# A6 真放行+验证按协议：业务机知情继续，udp 只放 udp 不放 tcp
+# A6 真放行+验证按协议：业务机明确自定义，udp 只放 udp 不放 tcp
 reset_case
 D_PROTECT_MODE=yes; D_PROTECT_REASONS=non-system-service
 D_LISTENERS="22,51820,8080"
@@ -2434,10 +2446,11 @@ D_LISTENER_DETAIL="tcp 0.0.0.0:22 sshd
 udp 0.0.0.0:51820 wg
 tcp 0.0.0.0:8080 app"
 D_UNKNOWN_LISTENERS=none
-out=$(printf '\n' | step_ufw 2>&1); rc=$?
-assert_eq "0" "$rc" "A6 业务机回车默认保留全部启用UFW成功"
-assert_file_contains "$FAKE_STATE/ufw-rules" "51820/udp ALLOW" "A6 UDP业务端口放行udp"
-assert_file_contains "$FAKE_STATE/ufw-rules" "8080/tcp ALLOW" "A6 TCP业务端口放行tcp"
+out=$(printf '\n3\n51820/udp,8080\ny\n' | step_ufw 2>&1); rc=$?
+assert_eq "0" "$rc" "A6 业务机回车重问后自定义启用UFW成功"
+assert_contains "$out" "已有业务不设回车默认" "A6 业务机回车不默认"
+assert_file_contains "$FAKE_STATE/ufw-rules" "51820/udp ALLOW" "A6 UDP业务端口自定义放行udp"
+assert_file_contains "$FAKE_STATE/ufw-rules" "8080/tcp ALLOW" "A6 TCP业务端口自定义放行tcp"
 assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW" "A6 SSH只放行tcp"
 if grep -q "51820/tcp ALLOW" "$FAKE_STATE/ufw-rules"; then not_ok "A6 UDP端口不误放tcp" ; else ok "A6 UDP端口不误放tcp"; fi
 
@@ -2455,7 +2468,7 @@ _EXEC_STEP_CONFIRMED=""
 # R2 UFW 启用失败报真实 stderr，不吞错误
 reset_case
 touch "$FAKE_STATE/fail-ufw-enable"
-out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
+out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "1" "$rc" "R2 UFW启用失败该步失败"
 assert_contains "$out" "problem running ufw-init" "R2 UFW失败报真实stderr原因"
 # R3 时区对但 NTP 未同步不标已符合
@@ -2513,8 +2526,9 @@ assert_contains "$out" "重新进入 tcpfit" "5.0 已调好性能有重进入口
 assert_contains "$out" "重新核对" "5.0 已开防火墙有重核入口"
 assert_contains "$out" "[1] 只补极简包缺失，不整体升级（推荐，回车选它）" "5.2.0 业务机 apt [1] 只补极简缺失"
 assert_contains "$out" "全能包 + 整体升级（多装 vim/htop/git 等）" "5.2.0 全能包选项文案缩短"
-assert_contains "$out" "nano/vim/git/htop" "5.2.0 全能包名单移入建议"
-assert_contains "$out" "默认开启最佳调优" "5.2.0 业务机默认最佳调优口径"
+assert_contains "$out" "nano、vim、git、htop" "5.2.0 全能包名单移入建议"
+case "$out" in *"默认开启最佳调优"*) not_ok "5.2.0 业务机方案无旧调优口径" ;; *) ok "5.2.0 业务机方案无旧调优口径" ;; esac
+assert_contains "$out" "SSH 实际端口：22（改端口、防火墙、防爆破都按这个实际端口，不猜 22）" "5.2.0 业务机方案实际端口一句话"
 assert_contains "$out" "保持现状" "5.0 保持现状状态呈现"
 assert_eq "成功" "$(_exec_state_label success_verified)" "5.0 八分 成功"
 assert_eq "已符合" "$(_exec_state_label already_ok)" "5.0 八分 已符合"
@@ -2590,15 +2604,24 @@ _exec_ssh_reload; rc=$?
 if [ "$rc" -ne 0 ]; then ok "B1 两者都不active reload 如实失败"; else not_ok "B1 两者都不active reload 如实失败"; fi
 if grep -Eq 'systemctl (start|restart)' "$FAKE_LOG"; then not_ok "B1 reload 不擅自启动服务"; else ok "B1 reload 不擅自启动服务"; fi
 
-# B2 关旧双门：第二连接成功 + 安全网 timer 已确认取消，缺一阻断保留双监听
+# B2 关旧一次验证：新连接已验证、安全网尚未取消（keep-net）即自动关旧，无第二次确认
 reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
 printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
-_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=no
-out=$(printf 'y\n' | _exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 2>&1)
-assert_contains "$out" "安全阻断" "B2 timer未取消关旧安全阻断"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 22" "B2 阻断保留双监听旧端口"
-# B2 删旧放行双门：关旧事务第二连接过但取消 timer 失败，不删旧 UFW 放行
+_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=pending
+out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 </dev/null 2>&1)
+assert_contains "$out" "现在自动关闭旧端口 22（不用再验一次）" "B2 一次验证后自动关旧无第二次确认"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 2222" "B2 自动关旧只留新端口"
+if grep -qx 'Port 22' "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"; then not_ok "B2 自动关旧已删旧端口行"; else ok "B2 自动关旧已删旧端口行"; fi
+# B2 未验证保留双监听
+reset_case
+mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
+printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
+_EXEC_SSH_SECOND_CONN=unknown; _EXEC_SSH_TIMER_CANCELLED=no
+out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 </dev/null 2>&1)
+assert_contains "$out" "还没验证能登录，旧端口 22 先保留双监听" "B2 未验证保留双监听"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 22" "B2 未验证保留旧端口"
+# B2 关旧不删旧放行：自动关旧后原有 UFW 放行保留不误删
 reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
 printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
@@ -2606,10 +2629,10 @@ echo 1 > "$FAKE_STATE/ufw-active"
 printf '22/tcp ALLOW IN Anywhere\n22/tcp (v6) ALLOW IN Anywhere (v6)\n2222/tcp ALLOW IN Anywhere\n2222/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"
 touch "$FAKE_STATE/peer-extra" "$FAKE_STATE/fail-stop-timer"
 _EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes
-out=$(printf 'y\n1\n' | _exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 2>&1)
-if grep -q '^22/tcp ALLOW' "$FAKE_STATE/ufw-rules"; then ok "B2 取消timer未确认不删旧放行"; else not_ok "B2 取消timer未确认不删旧放行"; fi
-assert_contains "$out" "不删旧" "B2 删旧放行阻断说明人话"
-# B2+B7 双门齐全：关旧成功且原有规则保留不误删
+out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 </dev/null 2>&1)
+if grep -q '^22/tcp ALLOW' "$FAKE_STATE/ufw-rules"; then ok "B2 自动关旧不删旧放行"; else not_ok "B2 自动关旧不删旧放行"; fi
+assert_contains "$out" "原有防火墙规则保留" "B2 关旧保留规则说明人话"
+# B2+B7 一次验证自动关旧成功且原有规则保留不误删
 reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
 printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
@@ -2617,7 +2640,7 @@ echo 1 > "$FAKE_STATE/ufw-active"
 printf '22/tcp ALLOW IN Anywhere\n22/tcp (v6) ALLOW IN Anywhere (v6)\n2222/tcp ALLOW IN Anywhere\n2222/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"
 touch "$FAKE_STATE/peer-extra"
 _EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes
-out=$(printf 'y\n1\n' | _exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 2>&1)
+out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 </dev/null 2>&1)
 assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW" "B7 关旧保留原有防火墙规则不误删"
 assert_file_contains "$FAKE_STATE/ufw-rules" "2222/tcp ALLOW" "B7 关旧保留新端口放行"
 assert_contains "$out" "原有防火墙规则保留" "B7 关旧说明保留规则"
@@ -2787,7 +2810,7 @@ mkdir -p "$VPSDAZI_SYSROOT/etc/default"
 printf 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
 D_IPV6_GLOBAL=yes
 touch "$FAKE_STATE/fail-ufw-enable"
-out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
+out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "1" "$rc" "C6 exec启用失败该步失败"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/default/ufw" "IPV6=no" "C6 exec启用失败IPV6恢复原配置"
 if grep -q 'IPV6=yes' "$VPSDAZI_SYSROOT/etc/default/ufw"; then not_ok "C6 exec失败不留IPV6=yes"; else ok "C6 exec失败不留IPV6=yes"; fi
@@ -2866,40 +2889,46 @@ cat > "$KEYBIN/hostname" <<'EOF'
 exit 0
 EOF
 chmod +x "$KEYBIN/ssh-keygen" "$KEYBIN/hostname"
-run_generated_key() { # $1=删除选择输入（空=回车，EOF=不给）
+run_generated_key() { # $1=下载确认输入（1=已下载保存，空=回车未下载，EOF=不给）
   reset_case
-  D_SSH_PASSWORD=no; D_SSH_PORTS=30069; D_SSH_PORTS_CONFIDENCE=confirmed
+  mkdir -p "$VPSDAZI_SYSROOT/etc/ssh"; touch "$VPSDAZI_SYSROOT/etc/ssh/ssh_host_ed25519_key.pub"
   (
     # shellcheck disable=SC2329
     _exec_ssh_snapshot_peers() { :; }
     # shellcheck disable=SC2329
     _exec_ssh_second_conn_evidence() { echo yes; }
     # shellcheck disable=SC2329
-    step_ssh_password_off() { _EXEC_STEP_STATE="already_ok"; return 0; }
+    step_ssh_password_off() { _EXEC_STEP_STATE="success_verified"; _EXEC_SSH_SECOND_CONN="yes"; echo "新连接验证成功（桩）"; return 0; }
     PATH="$KEYBIN:$PATH"; export PATH
     if [ "$1" = "EOF" ]; then
-      printf '1\n192.0.2.10\n1\n1\n' | step_ssh_key_optional 2>"$WORK/gen-err"
+      printf '1\n192.0.2.10\n2\n' | step_ssh_key_optional 2>"$WORK/gen-err"
     else
-      printf '1\n192.0.2.10\n1\n1\n%s\n' "$1" | step_ssh_key_optional 2>"$WORK/gen-err"
+      printf '1\n192.0.2.10\n2\n%s\n' "$1" | step_ssh_key_optional 2>"$WORK/gen-err"
     fi
   )
 }
-out=$(run_generated_key ""); rc=$?
-assert_eq "0" "$rc" "5.1.1 生成密钥全流程成功"
+out=$(run_generated_key "1"); rc=$?
+assert_eq "0" "$rc" "6.1.0 生成密钥全流程成功"
 for _t in "下载私钥 · 在自己的设备上操作" "A 窗口" "B 窗口" "DesktopDirectory" "scp -P" \
-          "私钥是秘密文件" "新连接验证" "ControlMaster=no" "ControlPath=none" \
-          "④ 验证成功：删除还是保留服务器临时私钥" "[1] 删除服务器临时私钥（推荐，回车选它）" \
-          "[2] 保留备份" "已删除服务器临时私钥目录"; do
-  assert_contains "$out" "$_t" "5.1.1 密钥指引含「$_t」"
+          "[1] 第三方图形客户端（Termius、FinalShell、Xshell 等）" "[2] Windows 电脑（PowerShell）" \
+          "[3] macOS 电脑（终端）" "[4] Linux 电脑（终端）" "[5] 手机或平板" "[6] 暂不下载，保留原登录方式" \
+          "私钥已下载保存好请输入 1" "私钥是秘密文件" "服务器身份指纹" \
+          "验证成功后，程序会自动删除服务器上的临时私钥" "服务器临时私钥已自动删除"; do
+  assert_contains "$out" "$_t" "6.1.0 密钥指引含「$_t」"
 done
+if printf '%s\n' "$out" | grep -qE 'vpsdazi-key-[0-9]{8}-[A-Za-z0-9]+-ed25519'; then ok "6.1.0 私钥唯一文件名（目录名-ed25519）"; else not_ok "6.1.0 私钥唯一文件名（目录名-ed25519）"; fi
+assert_eq "1" "$(printf '%s\n' "$out" | grep -c '服务器身份指纹')" "6.1.0 指纹只显示一行"
+case "$out" in *"SFTP"*|*"删除还是保留"*|*"[2] 保留备份"*) not_ok "6.1.0 不解释SFTP且无删除保留菜单" ;; *) ok "6.1.0 不解释SFTP且无删除保留菜单" ;; esac
 if grep -q 'integer expression' "$WORK/gen-err"; then not_ok "5.1.1 生成密钥无 integer 噪音"; else ok "5.1.1 生成密钥无 integer 噪音"; fi
-if find "$VPSDAZI_SYSROOT" -maxdepth 4 -name 'vpsdazi-key-*' | grep -q .; then not_ok "5.1.1 回车删除后密钥目录不存在"; else ok "5.1.1 回车删除后密钥目录不存在"; fi
-out=$(run_generated_key "2"); rc=$?
-assert_contains "$out" "保留服务器临时私钥备份" "5.1.1 选保留明示路径"
-if find "$VPSDAZI_SYSROOT" -maxdepth 4 -name 'vpsdazi-key-*' -type d | grep -q .; then ok "5.1.1 选保留目录还在"; else not_ok "5.1.1 选保留目录还在"; fi
+if find "$VPSDAZI_SYSROOT" -maxdepth 4 -name 'vpsdazi-key-*' | grep -q .; then not_ok "6.1.0 验证成功自动删临时私钥目录"; else ok "6.1.0 验证成功自动删临时私钥目录"; fi
+out=$(run_generated_key ""); rc=$?
+assert_eq "2" "$rc" "6.1.0 未确认下载不关密码"
+assert_contains "$out" "私钥还没确认下载保存，密码登录保持原样" "6.1.0 未下载明示保留路径不关密码"
+if find "$VPSDAZI_SYSROOT" -maxdepth 4 -name 'vpsdazi-key-*' -type d | grep -q .; then ok "6.1.0 未确认下载临时私钥还在"; else not_ok "6.1.0 未确认下载临时私钥还在"; fi
 out=$(run_generated_key "EOF"); rc=$?
-assert_contains "$out" "按保留处理" "5.1.1 删除选择 EOF 按保留不误删"
-if find "$VPSDAZI_SYSROOT" -maxdepth 4 -name 'vpsdazi-key-*' -type d | grep -q .; then ok "5.1.1 EOF 密钥目录还在"; else not_ok "5.1.1 EOF 密钥目录还在"; fi
+assert_eq "2" "$rc" "6.1.0 下载确认 EOF 不关密码"
+assert_contains "$out" "私钥还没确认下载保存" "6.1.0 下载确认 EOF 按未下载不误删"
+if find "$VPSDAZI_SYSROOT" -maxdepth 4 -name 'vpsdazi-key-*' -type d | grep -q .; then ok "6.1.0 EOF 密钥目录还在"; else not_ok "6.1.0 EOF 密钥目录还在"; fi
 # 删除失败如实报：假 rm 对密钥目录失败
 cat > "$KEYBIN/rm" <<EOF
 #!/bin/sh
@@ -2948,7 +2977,7 @@ echo 1 > "$FAKE_STATE/ufw-active"
 printf '22/tcp ALLOW IN Anywhere\n30069/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
 touch "$FAKE_STATE/peer-extra"
 _EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes
-out=$(printf 'y\n1\n' | _exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 30069 2>&1)
+out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 30069 </dev/null 2>&1)
 assert_contains "$out" "旧 SSH 监听 22 已关闭" "5.1.1 关旧 22 成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 30069" "5.1.1 关旧后只留新端口"
 D_SSH_PORTS=30069; D_SSH_PORTS_CONFIDENCE=confirmed; D_SSH_SESSION_PORT=22; D_FAIL2BAN=absent
@@ -3002,7 +3031,8 @@ _EXEC_MODE_OVERRIDE=""
 plan_out=$(_exec_print_plan 2>&1)
 assert_contains "$plan_out" "默认按已有业务保守推荐" "5.2.0 方案页说明 unknown 默认已有业务"
 assert_contains "$plan_out" "证据不完整" "5.2.0 方案页业务依据中文"
-assert_contains "$plan_out" "SSH 端口证据：22" "5.2.0 方案页 SSH 端口证据"
+assert_contains "$plan_out" "SSH 实际端口：22（改端口、防火墙、防爆破都按这个实际端口，不猜 22）" "6.1.0 方案页 SSH 实际端口一句话"
+case "$plan_out" in *"SSH 端口证据"*|*"判定依据"*) not_ok "6.1.0 方案页无证据/判定旧词" ;; *) ok "6.1.0 方案页无证据/判定旧词" ;; esac
 reset_case
 D_PROTECT_MODE=yes; D_PROTECT_REASONS="has-docker,non-system-service"
 plan_out=$(_exec_print_plan 2>&1)
@@ -3033,8 +3063,8 @@ for _t in "[1] 极简包 + 整体升级（推荐，回车选它）" "[1] 设为�
           "[1] 按磁盘大小设日志上限（超限时单独确认清理）（推荐，回车选它）" \
           "[1] 进入 tcpfit 调优（新机选一键调优）（推荐，回车选它）" \
           "[1] 开启自动安全更新（推荐，回车选它）" \
-          "[1] 设置密钥登录并关闭密码（验证能登录才关，带安全网）（推荐，回车选它）" \
-          "[1] 开启防火墙，放行 SSH + 80/443 并保留已有端口（推荐，回车选它）" \
+          "[1] 设置密钥登录并关闭密码（关后只验一次新连接）（推荐，回车选它）" \
+          "[1] 开启防火墙，放行 SSH 22 + 80/443（网站端口）（推荐，回车选它）" \
           "[1] 改到随机高位端口" "[1] 安装并启用（推荐，回车选它）"; do
   assert_contains "$out" "$_t" "5.2.0 新机默认 [1]：$_t"
 done
@@ -3042,7 +3072,7 @@ assert_eq "9" "$(printf '%s\n' "$out" | grep -cE '^  \[[0-9]\] 跳过这步，�
 assert_eq "9" "$(printf '%s\n' "$out" | grep -c '^  当前$')" "5.2.0 每步当前一句话"
 assert_eq "9" "$(printf '%s\n' "$out" | grep -c '^  推荐$')" "5.2.0 每步推荐一句话"
 assert_eq "9" "$(printf '%s\n' "$out" | grep -c '^  提醒$')" "5.2.0 每步提醒一句话"
-# 已有业务默认 [1] 随模式：第1只补缺失、第4基础调优、第7保留全部
+# 已有业务默认随模式：第3只补缺失、第2基础调优、第8四选一无回车默认
 reset_case
 out=$(
   # shellcheck disable=SC2329
@@ -3053,7 +3083,9 @@ out=$(
 assert_eq "0" "$rc" "5.2.0 已有业务全跳过成功"
 assert_contains "$out" "[1] 只补极简包缺失，不整体升级（推荐，回车选它）" "5.2.0 已有业务第3步默认只补缺失"
 assert_contains "$out" "[1] 进入 tcpfit 调优（已有业务选基础调优）（推荐，回车选它）" "5.2.0 已有业务第2步默认进 tcpfit 基础"
-assert_contains "$out" "[1] 开启防火墙，放行 SSH + 80/443 并保留已有端口（推荐，回车选它）" "5.2.0 已有业务第8步默认保留全部"
+assert_contains "$out" "[1] 开启防火墙，放行 SSH 22 + 80/443（网站端口）" "6.1.0 已有业务第8步四选一"
+assert_contains "$out" "请明确输入选项数字" "6.1.0 已有业务第8步无回车默认须明确选"
+case "$out" in *"[1] 开启防火墙，放行 SSH 22 + 80/443（网站端口）（推荐"*) not_ok "6.1.0 已有业务第8步不标回车推荐" ;; *) ok "6.1.0 已有业务第8步不标回车推荐" ;; esac
 # 模式切换全流程：已有业务按 s 切新机，默认随模式、事实不变
 reset_case
 out=$(
@@ -3063,9 +3095,9 @@ out=$(
   printf 's\n\n2\n2\n4\n2\n2\n2\n3\n4\n2\n\n' | run_oneclick 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "5.2.0 模式切换全流程成功"
-assert_contains "$out" "检测到已有业务迹象（有业务服务在跑）" "5.2.0 切换后检测事实仍展示"
+assert_contains "$out" "这台机器已有业务（有业务服务在跑）" "5.2.0 切换后检测事实仍展示"
 assert_contains "$out" "[1] 极简包 + 整体升级（推荐，回车选它）" "5.2.0 切新机后第3步默认随模式"
-assert_contains "$out" "[1] 开启防火墙，放行 SSH + 80/443 并保留已有端口（推荐，回车选它）" "5.2.0 切新机后第8步默认随模式"
+assert_contains "$out" "[1] 开启防火墙，放行 SSH 22 + 80/443（网站端口）（推荐，回车选它）" "6.1.0 切新机后第8步回车推荐随模式"
 # EOF 全程：开始后 EOF 每步跳过/保持，不写系统文件
 reset_case
 out=$(
@@ -3102,16 +3134,16 @@ assert_eq "0" "$rc" "5.2.0 第8步自选合法端口执行"
 assert_contains "$out" "NEWPORT=27182" "5.2.0 第8步自选端口传入执行"
 out=$(_exec_step8_custom_port 8 "登录端口安全设置" "ssh-port" fake_step8 22 </dev/null 2>&1); rc=$?
 assert_eq "2" "$rc" "5.2.0 第8步自选 EOF 跳过不改"
-# 关旧端口 EOF 按保留双监听，不默认关
+# 关旧未验证（验证输入 EOF）保留双监听+安全网，不默认关
 reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
 printf 'Port 22\nPort 30069\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
-_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes
+_EXEC_SSH_SECOND_CONN=unknown; _EXEC_SSH_TIMER_CANCELLED=no
 out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 30069 </dev/null 2>&1)
-assert_contains "$out" "按保留双监听处理" "5.2.0 关旧 EOF 保留双监听"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 22" "5.2.0 关旧 EOF 不关旧端口"
+assert_contains "$out" "还没验证能登录，旧端口 22 先保留双监听" "6.1.0 关旧未验证保留双监听"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 22" "6.1.0 关旧未验证不关旧端口"
 
-# P0: 当前密钥会话不直接关密码（临时云密钥风险），重连验证后才关
+# P0: 当前密钥会话说明临时密钥风险后直接关密码、只验一次最终状态（不预验证）
 reset_case
 seed_pubkey
 { printf 'Dec 14 20:00:00 fake sshd-session[100]: Accepted publickey for root from 203.0.113.7 port 51000 ssh2\n'; _jp=54324; while [ "$_jp" -le 54440 ]; do printf 'Dec 14 20:01:00 fake sshd-session[101]: Accepted publickey for root from 203.0.113.9 port %s ssh2\n' "$_jp"; if [ "$_jp" = 54324 ]; then _jp=54402; else _jp=$((_jp + 1)); fi; done; } > "$FAKE_STATE/journal-accepted"
@@ -3119,13 +3151,14 @@ export SSH_CONNECTION="203.0.113.7 51000 198.51.100.2 22"
 assert_eq "publickey" "$(_exec_ssh_session_auth)" "5.2.0 会话密钥登录证据匹配"
 out=$(printf '\n' | step_ssh_key_optional 2>&1); rc=$?
 assert_eq "2" "$rc" "5.2.0 已密钥会话回车不关密码"
-assert_contains "$out" "不直接关密码" "5.2.0 已密钥会话说明临时密钥风险"
+assert_contains "$out" "可能是云厂商的临时密钥" "6.1.0 已密钥会话说明临时密钥风险"
+assert_contains "$out" "关密码后会只验一次新连接" "6.1.0 已密钥会话关后只验一次"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "5.2.0 回车未验证不写关密码配置"
 rm -f "$FAKE_STATE/peer-seen"
-# 输入：设备选择 1、重连确认 1、关密码确认 y、安全网取消确认 1
-out=$(printf '1\n1\ny\n1\n' | step_ssh_key_optional 2>&1); rc=$?
-assert_eq "0" "$rc" "5.2.0 重连验证核实后关密码成功"
-assert_contains "$out" "已核实新连接是密钥登录" "5.2.0 新连接认证方式已核实"
+# 输入：关密码危险确认 y、新连接验证 1（只验一次最终状态）
+out=$(printf 'y\n1\n' | step_ssh_key_optional 2>&1); rc=$?
+assert_eq "0" "$rc" "6.1.0 已密钥会话关密码后一次验证成功"
+assert_contains "$out" "程序已核对到新的成功登录" "6.1.0 新连接认证方式已核实"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "PasswordAuthentication no" "5.2.0 验证后关密码写入"
 unset SSH_CONNECTION
 # 证据不匹配（客户端端口对不上）：不猜，走正常选项 [1]验证 [4]跳过
@@ -3136,7 +3169,7 @@ export SSH_CONNECTION="203.0.113.7 51000 198.51.100.2 22"
 assert_eq "unknown" "$(_exec_ssh_session_auth)" "5.2.0 会话证据端口不匹配 unknown"
 out=$(printf '4\n' | step_ssh_key_optional 2>&1); rc=$?
 assert_eq "2" "$rc" "5.2.0 有公钥选4跳过密钥步"
-assert_contains "$out" "[1] 验证已有密钥登录，验证后关闭密码（推荐，回车选它）" "5.2.0 有公钥密码会话 [1] 验证已有"
+assert_contains "$out" "[1] 用已有密钥登录，关闭密码（关后只验一次新连接）（推荐，回车选它）" "6.1.0 有公钥密码会话 [1] 用已有密钥关密码"
 assert_contains "$out" "[2] 生成新密钥" "5.2.0 有公钥 [2] 生成新"
 assert_contains "$out" "[3] 粘贴你已有的公钥" "5.2.0 有公钥 [3] 粘贴"
 assert_contains "$out" "[4] 跳过这步，不设置" "5.2.0 有公钥跳过最后"
@@ -3299,9 +3332,10 @@ assert_file_contains "$VPSDAZI_STATE_DIR/handover.txt" "密码登录 已关闭" 
 assert_file_contains "$VPSDAZI_STATE_DIR/handover.txt" "防火墙放行清单：30069/tcp 443/tcp 80/tcp" "5.2.0 交接单放行清单"
 assert_file_contains "$VPSDAZI_STATE_DIR/handover.txt" "Swap：1024 MB" "5.2.0 交接单 Swap"
 assert_file_contains "$VPSDAZI_STATE_DIR/handover.txt" "BBR：已开" "5.2.0 交接单 BBR"
-assert_file_contains "$VPSDAZI_STATE_DIR/handover.txt" "业务存活复检：存活" "5.2.0 交接单业务复检"
+if grep -q "业务存活复检" "$VPSDAZI_STATE_DIR/handover.txt"; then not_ok "6.1.0 交接单无业务复检行"; else ok "6.1.0 交接单无业务复检行"; fi
 assert_file_contains "$VPSDAZI_STATE_DIR/handover.txt" "备份与记录：" "5.2.0 交接单备份位置"
-assert_file_contains "$VPSDAZI_STATE_DIR/handover.txt" "证据说明：" "5.2.0 交接单证据一句话"
+assert_file_contains "$VPSDAZI_STATE_DIR/handover.txt" "说明：以上是结束时重新检测的真实状态" "6.1.0 交接单说明一句话"
+if grep -q "证据说明：" "$VPSDAZI_STATE_DIR/handover.txt"; then not_ok "6.1.0 交接单无证据说明旧词"; else ok "6.1.0 交接单无证据说明旧词"; fi
 assert_contains "$out" "交接单已存" "5.2.0 交接单展示存档路径"
 assert_eq "600" "$(stat -c %a "$VPSDAZI_STATE_DIR/handover.txt")" "5.2.0 交接单权限 600"
 
@@ -3603,7 +3637,7 @@ mkdir -p "$VPSDAZI_SYSROOT/etc/ufw"
 printf '### tuple ### deny tcp 23 0.0.0.0/0 any 0.0.0.0/0 in\n-A ufw-user-input -p tcp --dport 23 -j DROP\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
 out=$(printf '2\n\n' | step_ufw 2>&1); rc=$?
 assert_eq "0" "$rc" "C1 P0-01 异常场景 UFW 已启用待验证"
-assert_contains "$out" "规则核对有异常" "C1 P0-01 异常明说走第二连接"
+assert_contains "$out" "规则核对有异常" "C1 P0-01 异常明说走新连接验证"
 assert_contains "$out" "DENY/REJECT" "C1 P0-01 异常原因写清"
 assert_exists "$VPSDAZI_STATE_DIR/ufw-disable.state" "C1 P0-01 异常保留安全网状态"
 # 集成：库存 before.rules 简单场景仍直接生效
@@ -3611,11 +3645,10 @@ reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ufw"
 printf -- '-A ufw-before-input -i lo -j ACCEPT\n-A ufw-before-input -m conntrack --ctstate INVALID -j DROP\n-A ufw-not-local -j DROP\n' > "$VPSDAZI_SYSROOT/etc/ufw/before.rules"
 printf -- '-A ufw6-before-input -m rt --rt-type 0 -j DROP\n' > "$VPSDAZI_SYSROOT/etc/ufw/before6.rules"
-touch "$FAKE_STATE/peer-extra"
-out=$(printf '\n1\n' | step_ufw 2>&1); rc=$?
+out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "0" "$rc" "C1 P0-01 简单场景启用成功"
 assert_contains "$out" "规则核对全通过" "C1 P0-01 简单场景规则核对全通过"
-assert_contains "$out" "首次启用仍须测试新的 SSH 登录" "C1 P0-01 首次启用仍须新连接验证"
+assert_contains "$out" "不用再开新连接验证" "C1 P0-01 核对全过零新登录直接生效"
 assert_absent "$VPSDAZI_STATE_DIR/ufw-disable.state" "C1 P0-01 简单场景安全网已取消删状态"
 
 # P1-07 ignoreip DEFAULT+sshd 两段合并
@@ -3831,12 +3864,12 @@ _EXEC_LOGIN_HOST=""
 # SSH Include 位置冲突：Match 内 Include / Include 前冲突指令都阻断不写配置
 reset_case; seed_pubkey
 printf 'Match User root\n  Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config"
-step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\nverified\nverified'; rc=$?
+step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\n1'; rc=$?
 assert_eq "2" "$rc" "SSH Include 在 Match 内阻断关密码"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "SSH Include 在 Match 内不写配置"
 reset_case; seed_pubkey
 printf 'PasswordAuthentication yes\nInclude /etc/ssh/sshd_config.d/*.conf\nPort 22\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config"
-step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\nverified\nverified'; rc=$?
+step_ssh_password_off >"$WORK/ssh-out" 2>&1 <<< $'y\n1'; rc=$?
 assert_eq "2" "$rc" "SSH Include 前冲突指令阻断关密码"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "SSH Include 前冲突不写配置"
 # 密钥指纹不匹配：新连接证据不通过

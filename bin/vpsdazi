@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="6.0.0"
+VPSDAZI_VERSION="6.1.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -162,9 +162,9 @@ menu_tool_detail() {
     yabs|ecs) remind='提醒：耗时耗流量，跑分期间 CPU 和磁盘负载高。' ;;
     tcpquality) remind='提醒：按上游原生流程运行，测速与报告以它当场询问为准。' ;;
     speedtest) remind='提醒：测速会消耗流量，结果会生成测速链接。' ;;
-    xui) remind='提醒：上游英文提问一路回车是默认（SQLite、随机端口）。' ;;
+    xui) remind='提醒：按上游当场提问选择，选项以当时版本为准；与 s-ui 同机时注意 2096 端口可能冲突，冲突改其中一个。' ;;
     tcpfit) remind='提醒：进菜单会先自装到系统并改网络参数，可回滚。' ;;
-    sui) remind='提醒：sing-box 节点面板；已装直接进原生 s-ui 菜单，未装走官方 install.sh 装最新版。' ;;
+    sui) remind='提醒：sing-box 节点面板；已装直接进原生 s-ui 菜单，未装走官方 install.sh 装最新版；与 3x-ui 同机时注意 2096 端口可能冲突，冲突改其中一个。' ;;
   esac
   [ -z "$remind" ] || ui_wrap_text "$remind" 2
   echo ""
@@ -177,19 +177,12 @@ menu_toolbox_home() {
   echo ""
   ui_section '更多实用工具'
   # 60 列起分类双列：左列定宽 33 + 右列最长 20 + 缩进 2 = 55，不超 60。
+  # 双列渲染收归 ui.sh（ui_menu_item_pair），此处只给编号与标题。
   if [ "$(ui_width)" -ge 60 ]; then
-    local a b left pad nwide
+    local a b
     for a in 11 13 15 17; do
-      b=$((a+1)); left="[$a] $(menu_group_title "$a")"
-      nwide=$(ui_text_width "$left")
-      printf -v pad '%*s' "$((33-nwide))" ''
-      # 双列同行沿用 ui_option 配色：编号黄、普通项绿（分类非推荐项）
-      if ui_color_ok; then
-        _ui_option_styles ''
-        printf '  \033[%sm[%s]\033[0m \033[%sm%s\033[0m%s\033[%sm[%s]\033[0m \033[%sm%s\033[0m\n' \
-          "$_UI_OPT_NUM_STYLE" "$a" "$_UI_OPT_TEXT_STYLE" "$(menu_group_title "$a")" "$pad" \
-          "$_UI_OPT_NUM_STYLE" "$b" "$_UI_OPT_TEXT_STYLE" "$(menu_group_title "$b")"
-      else printf '  %s%s[%s] %s\n' "$left" "$pad" "$b" "$(menu_group_title "$b")"; fi
+      b=$((a+1))
+      ui_menu_item_pair "$a" "$(menu_group_title "$a")" "$b" "$(menu_group_title "$b")" 33
     done
   else
     for i in 11 12 13 14 15 16 17 18; do ui_menu_item "$i" "$(menu_group_title "$i")" ''; done

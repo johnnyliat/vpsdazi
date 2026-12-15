@@ -35,7 +35,7 @@ assert_exit() { # name expected actual
 }
 
 # 1 语法与静态检查全部脚本
-SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh scripts/check-upstreams.sh scripts/test-safety-net.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh tests/test-golden.sh tests/test-fault.sh tests/test-compat.sh tests/test-safety.sh tests/test-v6-regression.sh)
+SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh scripts/check-upstreams.sh scripts/test-safety-net.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh tests/test-golden.sh tests/test-fault.sh tests/test-compat.sh tests/test-safety.sh tests/test-v6-regression.sh tests/test-v61-regression.sh)
 for f in "${SCRIPTS[@]}"; do
   if bash -n "$f" 2>/dev/null; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
@@ -128,9 +128,9 @@ assert_contains "check --plan 七模块方案" "$out" "VPS新开机一条龙优�
 assert_not_contains "check --plan 无未配置旧词" "$out" "未配置"
 assert_contains "check --plan 建议时区" "$out" "Asia/Shanghai"
 assert_contains "check --plan 只读预览" "$out" "只读预览，未执行系统修改"
-assert_contains "check --plan 防火墙统一默认" "$out" "防火墙默认放行 SSH+80/443"
-assert_contains "check --plan 防火墙默认SSH+80/443" "$out" "SSH+80/443"
-assert_contains "check --plan 防火墙保留访问限制" "$out" "访问限制"
+assert_contains "check --plan 防火墙统一默认" "$out" "防火墙默认放行 SSH 实际端口+80/443"
+assert_contains "check --plan 防火墙默认SSH+80/443" "$out" "SSH 实际端口+80/443"
+assert_contains "check --plan 防火墙保留访问限制" "$out" "已有规则保留不扩大"
 assert_not_contains "check --plan 无只放行SSH旧口径" "$out" "只放行 SSH 实际端口"
 assert_contains "check --plan 极简基础包" "$out" "极简基础包缺：curl wget ufw"
 out=$(printf '' | "${BIN[@]}" check); assert_contains "check 管道只给方案不执行" "$out" "没有交互终端"
@@ -151,7 +151,7 @@ out=$("${BIN[@]}" diagnose oom); assert_contains "排查OOM" "$out" "OOM"
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/unknown-business"
 out=$("${BIN[@]}" check --plan)
 assert_contains "已有业务判定依据与模式" "$out" "当前推荐模式：已有业务"
-assert_contains "已有业务判定依据列明" "$out" "判定依据：检测到已有业务迹象"
+assert_contains "已有业务判定依据列明" "$out" "这台机器已有业务"
 assert_contains "SSH端口不猜" "$out" "猜"
 assert_contains "已有Swap保留" "$out" "2048"
 
@@ -363,7 +363,7 @@ done
 for name in "actions/workflows/ci.yml/badge.svg?branch=main" "actions/workflows/integration.yml/badge.svg?branch=main" "docs/beginner-guide.md" "docs/recovery-guide.md" "SECURITY.md" "CHANGELOG.md" "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "系统时间与时区" "内存与网络优化" "软件更新与组件" "日志与磁盘保护" "自动安全更新" "SSH 密钥登录" "SSH 登录端口" "防火墙安全配置" "SSH 防爆破保护" "服务管理" "SSH、安全与时间" "root" "sudo -i" "3x-ui" "Speedtest CLI" "acme.sh" "s-ui" "原生菜单" "Fork" "交接单"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
-for name in "上海时区" "tcpfit" "验证新连接后关闭密码" "随机高位端口" "SSH + 80/443" "保留已有开放端口及访问限制" "10 分钟内失败 10 次，封禁 1 小时" "每天最多联网查一次" "不会自动更新" "不锁版本、不额外加参数" "云安全组" "配置备份不是整机快照"; do
+for name in "上海时区" "tcpfit" "关闭密码后只验一次新连接" "随机高位端口" "SSH 实际端口+80/443" "已有规则保留" "10 分钟内失败 10 次，封禁 1 小时" "每天最多联网查一次" "不会自动更新" "不锁版本、不额外加参数" "云安全组" "配置备份不是整机快照"; do
   if grep -qF "$name" README.md; then ok "README默认语义含 $name"; else bad "README默认语义含 $name"; fi
 done
 for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明" "在分类里也会重复出现" "锁定审核版本" "隐私模式不生成" "只放行 SSH 实际端口" "默认暂不设置" "SSH 端口**默认不改**" "先讲清三层" "已有业务默认保持" "暂不启用"; do
@@ -402,7 +402,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "6.0.0" ]; then ok "版本 6.0.0"; else bad "版本 6.0.0（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "6.1.0" ]; then ok "版本 6.1.0"; else bad "版本 6.1.0（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 if [ -n "$bin_ver" ] && grep -qF "$bin_ver" README.md; then bad "README 不绑定固定版本号 $bin_ver"; else ok "README 不绑定固定版本号"; fi
@@ -575,7 +575,7 @@ if grep -q '选编号直接运行' core/ui.sh; then ok "首页工具箱直达文
 if grep -q 'tool_interpret' core/toolbox.sh; then bad "工具判读死代码已删"; else ok "工具判读死代码已删"; fi
 if grep -q 'scripts/check-upstreams.sh' .github/workflows/upstream-check.yml && grep -q 'schedule:' .github/workflows/upstream-check.yml; then ok "upstream定期巡检走check-upstreams脚本"; else bad "upstream URL"; fi
 if grep -q 'ssh-keygen -t ed25519' core/exec.sh; then ok "公钥电脑端命令"; else bad "公钥命令"; fi
-if grep -q '防火墙分两层，先分清再选' core/exec.sh && grep -q '第一层云安全组（最外层）' core/exec.sh && grep -q '第二层 UFW（机器里面）' core/exec.sh && grep -q '开启防火墙，放行 SSH + 80/443' core/exec.sh && grep -q '并保留已有端口' core/exec.sh && grep -q '_exec_ufw_layers_text' core/exec.sh && grep -q '跳过这步，不设置' core/exec.sh; then ok "UFW两层+四选一（推荐[1]、跳过最后）"; else bad "UFW两层四选一"; fi
+if grep -q '防火墙分两层，先分清再选' core/exec.sh && grep -q '第一层云安全组（最外层）' core/exec.sh && grep -q '第二层 UFW（机器里面）' core/exec.sh && grep -q '开启防火墙，放行 SSH ' core/exec.sh && grep -qF "放行 SSH \$ports + 80/443" core/exec.sh && grep -qF "SSH \$ports + 自定义端口" core/exec.sh && grep -q '_exec_ufw_layers_text' core/exec.sh && grep -q '跳过这步，不设置' core/exec.sh; then ok "UFW两层+四选一（推荐[1]、跳过最后）"; else bad "UFW两层四选一"; fi
 # swap 在 apt-upgrade 前（plan_actions 顺序）
 swap_line=$(grep -n '内存兜底' core/rules.sh | tail -1 | cut -d: -f1)
 apt_line=$(grep -n 'apt-upgrade|' core/rules.sh | head -1 | cut -d: -f1)
@@ -591,7 +591,7 @@ iperf_out2=$(VPSDAZI_TEST_MODE=1 bash -c '. core/toolbox.sh; tool_iperf3_guard_b
 case "$iperf_out2" in *"after=no"*) case "$iperf_out2" in *警告*) bad "iperf3新启清理无警告 $iperf_out2" ;; *) ok "iperf3新启已清理验证（静默）" ;; esac ;; *) bad "iperf3新启 $iperf_out2" ;; esac
 if grep -q '内核不支持 BBR（可用算法无 bbr）' core/exec.sh; then ok "BBR内核不支持如实"; else bad "BBR如实"; fi
 if ! grep -q '_exec_already_record' core/exec.sh && ! grep -q '_exec_print_nine_plan' core/exec.sh; then ok "编排统一死代码清理"; else bad "编排统一"; fi
-if grep -q '恭喜：已经是密钥登录、密码与键盘交互已关闭' core/exec.sh; then ok "公钥步识别密码已关"; else bad "公钥已关"; fi
+if grep -q '已经是密钥登录、密码与键盘交互已关闭，保持现状' core/exec.sh; then ok "公钥步识别密码已关"; else bad "公钥已关"; fi
 
 # 2.2.2 追加断言：隔离/xui/deps/acme/archive/upstreams/danger_stop/sshd-session
 iso_tmp=$(mktemp -d); mkdir -p "$iso_tmp/root/etc" "$iso_tmp/outside"; ln -s "$iso_tmp/outside" "$iso_tmp/root/etc/link"
@@ -679,7 +679,7 @@ assert_contains "巡检只报告不自动改" "$_up_out" "只报告不自动改"
 rm -rf "$_up_tmp"
 
 # 14 子测试串联：检测 / 执行 / 安装器 / 工具箱 / 黄金屏 / 故障注入 / 兼容矩阵
-for sub in test-detect test-exec test-install test-toolbox test-commands test-golden test-fault test-compat test-safety test-v6-regression; do
+for sub in test-detect test-exec test-install test-toolbox test-commands test-golden test-fault test-compat test-safety test-v6-regression test-v61-regression; do
   echo ""
   echo "== 子测试 $sub =="
   if bash "tests/$sub.sh"; then ok "子测试 $sub"; else bad "子测试 $sub"; fi

@@ -557,6 +557,17 @@ detect_basic() {
     v=$(ro awk '/^nameserver/{print $2}' "$p" | paste -sd, -)
     [ -n "$v" ] && D_DNS="$v"
   fi
+  # NSS hosts 未含 dns/resolve 时系统解析可能根本不用 resolv.conf，
+  # 只报 nameserver 会误导排查；读不到 nsswitch 不猜、不加注。
+  p=$(detect_sys_path /etc/nsswitch.conf)
+  if [ -r "$p" ] && [ "$D_DNS" != "unknown" ]; then
+    v=$(ro awk '/^hosts:/{print; exit}' "$p")
+    case " $v " in
+      *' dns '*|*' dns['*|*' resolve '*|*' resolve['*) ;;
+      '  ') ;;
+      *) [ -n "$v" ] && D_DNS="$D_DNS（NSS hosts 未含 dns，系统解析可能不用它）" ;;
+    esac
+  fi
   if command -v timedatectl >/dev/null 2>&1; then
     v=$(ro timedatectl show -p Timezone --value); [ -n "$v" ] || v=$(detect_timezone_fallback || true); [ -n "$v" ] && D_TIMEZONE="$v"
     # 同步判定两件齐：NTP 开关开着 且 已对准。只看 NTPSynchronized 会把
@@ -605,16 +616,17 @@ detect_basic() {
     [ -e "$(detect_sys_path "$_hp")" ] && D_HAS_NGINX="yes"
   done
   command -v nginx >/dev/null 2>&1 && D_HAS_NGINX="yes"
-  # tcpfit 所有权拆分：已安装（D_TCPFIT）≠ 管理 Swap/BBR
-  # （D_TCPFIT_MANAGED）。只有调优记录/sysctl 配置痕迹才算管理；
-  # 只装未调优不跳过搭子 Swap/BBR。
+  # tcpfit 所有权拆分：已安装（D_TCPFIT）≠ 已调优/管理 Swap/BBR
+  # （D_TCPFIT_MANAGED）。进菜单自装、/etc/tcpfit 等目录痕迹只算
+  # 装过，不算调优过；只有 sysctl 调优配置痕迹才算管理，未真
+  # 调优不跳过搭子 Swap/BBR 兜底。
   D_TCPFIT="no"; D_TCPFIT_MANAGED="no"
-  if command -v tcpfit >/dev/null 2>&1 || [ -e "$(detect_sys_path /usr/local/bin/tcpfit)" ]; then
+  if command -v tcpfit >/dev/null 2>&1 || [ -e "$(detect_sys_path /usr/local/bin/tcpfit)" ] \
+     || [ -e "$(detect_sys_path /etc/tcpfit)" ] \
+     || [ -e "$(detect_sys_path /var/lib/tcpfit)" ]; then
     D_TCPFIT="yes"
   fi
-  if [ -e "$(detect_sys_path /etc/tcpfit)" ] \
-     || [ -e "$(detect_sys_path /var/lib/tcpfit)" ] \
-     || [ -e "$(detect_sys_path /etc/sysctl.d/99-tcpfit.conf)" ] \
+  if [ -e "$(detect_sys_path /etc/sysctl.d/99-tcpfit.conf)" ] \
      || grep -rqs 'tcpfit' "$(detect_sys_path /etc/sysctl.d)" 2>/dev/null; then
     D_TCPFIT="yes"; D_TCPFIT_MANAGED="yes"
   fi

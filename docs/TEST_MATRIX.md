@@ -71,7 +71,7 @@
 
 | 项目 | 本地模拟 | CI 容器 | 真机 | 备注 |
 | --- | --- | --- | --- | --- |
-| 第 7 步防火墙三层说明 + 放行四选一 | NOT TESTED | NOT TESTED | NOT TESTED | 只 SSH / SSH+80/443（新机默认）/ 再加已开全部端口（已有业务默认）/ 暂不启用；规则核对全通过直接生效、异常才第二终端验证，待真机逐项验 |
+| 第 8 步防火墙三层说明 + 放行四选一 | NOT TESTED | NOT TESTED | NOT TESTED | SSH实际端口+80/443（推荐）/ 只 SSH / SSH+自定义 / 跳过；已有业务明确选、无回车默认；规则核对全过直接生效、异常才新连接验证，待真机逐项验 |
 | 菜单去重 | NOT TESTED | NOT TESTED | NOT TESTED | 常用精选 1–10 不在分类 11–18 重复、分类间不重复，待菜单逐项核对 |
 | s-ui（分类 15） | NOT TESTED | NOT TESTED | NOT TESTED | 未装官方 install.sh 装最新版、已装进原生 s-ui 菜单，待真机验 |
 | 第三方官方最新版原生运行 | NOT TESTED | NOT TESTED | NOT TESTED | 3x-ui/IPQuality（-I）/TcpQuality/NodeQuality/tcpfit/WARP/流媒体解锁/NextTrace/Speedtest/acme 及分类内 NetQuality（-N）/HardwareQuality（-H）/YABS/ECS 等官方命令原样、原生交互、报告当场选，待逐项真跑 |

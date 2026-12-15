@@ -1352,11 +1352,12 @@ case "$out" in *DOCKER_INSTALL_CONFIRM*) bad "P1-08 服务存在时不进安装�
 
 # 分类双列配色走 ui_option 同色逻辑，不硬编码 truecolor
 _c2_home=$(sed -n '/^menu_toolbox_home()/,/^}/p' "$ROOT/bin/vpsdazi")
-if printf '%s' "$_c2_home" | grep -q '_ui_option_styles' \
-   && ! printf '%s' "$_c2_home" | grep -q '38;2;'; then
-  ok "分类双列配色走_ui_option_styles无硬编码"
+if printf '%s' "$_c2_home" | grep -q 'ui_menu_item_pair' \
+   && ! printf '%s' "$_c2_home" | grep -q '38;2;' \
+   && sed -n '/^ui_menu_item_pair()/,/^}/p' "$ROOT/core/ui.sh" | grep -q '_ui_option_styles'; then
+  ok "分类双列配色走ui_menu_item_pair无硬编码"
 else
-  bad "分类双列配色走_ui_option_styles无硬编码"
+  bad "分类双列配色走ui_menu_item_pair无硬编码"
 fi
 # 对抗审阅 P1-04：恢复带 WAL 内容、cfg/cert 软链接拒绝
 if command -v sqlite3 >/dev/null 2>&1; then

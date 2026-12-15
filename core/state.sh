@@ -224,6 +224,30 @@ state_recent() {
   if [ -f "$f" ]; then cat "$f"; fi
 }
 
+# 记录一次最近使用：最近在前、去重、最多留 10 个。只写状态目录，
+# 加锁+临时文件原子更新（与收藏同一套）。ID 校验同收藏。
+state_record_recent() {
+  local id="${1:-}" dir f tmp
+  if ! printf '%s' "$id" | grep -Eq '^[a-z0-9][a-z0-9-]*$'; then
+    return 2
+  fi
+  dir=$(state_ensure_dir) || return 1
+  f="$dir/recent.txt"
+  _state_lock || return 1
+  tmp=$(mktemp "$dir/.recent.XXXXXX") || { _state_unlock; return 1; }
+  { printf '%s\n' "$id"
+    if [ -f "$f" ]; then grep -vx "$id" "$f" 2>/dev/null; fi
+  } | head -n 10 > "$tmp"
+  chmod 600 "$tmp" 2>/dev/null
+  if ! mv "$tmp" "$f"; then
+    rm -f "$tmp"
+    _state_unlock
+    return 1
+  fi
+  _state_unlock
+  return 0
+}
+
 
 # 追加一条变更历史：时间|module|action|detail。加锁追加，不改旧记录。
 history_append() {

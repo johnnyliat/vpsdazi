@@ -4162,6 +4162,12 @@ _tool_run_inner() {
   TOOL_RAN_UPSTREAM=0
   tool_run_dispatch "$@"
   local rc=$?
+  # 真正跑过的工具记入最近使用（拒绝/取消 rc=2 且上游没跑不记）；
+  # 记录失败不影响工具本身结果。
+  if { [ "$rc" -ne 2 ] || [ "${TOOL_RAN_UPSTREAM:-0}" -eq 1 ]; } && [ -n "${1:-}" ] \
+     && declare -F state_record_recent >/dev/null 2>&1; then
+    state_record_recent "$1" >/dev/null 2>&1 || true
+  fi
   # 真正执行过（成功/失败，含上游自己退出 2）停住等回车，不闪退；
   # 不做无意义总结，退出码与判读已在执行层打印。拒绝/取消不停。
   if { [ "$rc" -ne 2 ] || [ "${TOOL_RAN_UPSTREAM:-0}" -eq 1 ]; } && [ -n "${1:-}" ]; then
@@ -4311,6 +4317,8 @@ EOF
           ;;&
         apt-base)
           tool_require_fn step_apt_base "更新与基础包" || return 1
+          # 单独入口只补极简五件，不沿用一条龙里选过的全能包模式
+          _EXEC_PKG_MODE="lean"
           step_apt_base; return $? ;;
         timezone-sync)
           tool_require_fn step_timezone "时区与时间同步" || return 1
@@ -4414,11 +4422,11 @@ tool_first_use_intro() {
   if declare -F ui_dim >/dev/null 2>&1; then
     ui_dim "第一次打开，先说三句：这是帮你把 VPS 配好、用好、管好的搭子，改动前会先确认、改后会验证。" 2
     ui_dim "拿不准就直接回车：回车等于选推荐项，推荐项都是相对稳妥的选法。" 2
-    ui_dim "不想做某一步不用硬做：每步最后都有「跳过这步，不设置」，选它就保持现状。" 2
+    ui_dim "不想做某一步不用硬做：未符合的步最后一项是「跳过这步，不设置」；已符合的步没有跳过项，选保持现状即可。" 2
   else
     echo "  第一次打开，先说三句：这是帮你把 VPS 配好、用好、管好的搭子，改动前会先确认、改后会验证。"
     echo "  拿不准就直接回车：回车等于选推荐项，推荐项都是相对稳妥的选法。"
-    echo "  不想做某一步不用硬做：每步最后都有「跳过这步，不设置」，选它就保持现状。"
+    echo "  不想做某一步不用硬做：未符合的步最后一项是「跳过这步，不设置」；已符合的步没有跳过项，选保持现状即可。"
   fi
   tool_state_write_file welcome-seen.txt "seen $(date '+%Y-%m-%d' 2>/dev/null)" || true
   return 0

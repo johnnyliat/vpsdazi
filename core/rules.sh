@@ -144,7 +144,7 @@ plan_generate() {
   local disk_free="${D_DISK_FREE_GB:-unknown}"
 
   case "$level" in
-    supported) echo "ok|系统版本|${D_OS_PRETTY:-未知系统} 是 Debian/Ubuntu（全版本可用，实测 Debian13 真机与四版本容器），可执行一条龙" ;;
+    supported) echo "ok|系统版本|${D_OS_PRETTY:-未知系统} 是 Debian/Ubuntu（全版本可用，实测 Debian 13 真机与四版本容器），可执行一条龙" ;;
     supported-derivative) echo "ok|系统版本|衍生发行版（ID_LIKE 含 Debian/Ubuntu）未实测，按 Debian/Ubuntu 方式可用，失败如实报错" ;;
     *) echo "later|系统版本|未识别为 Debian/Ubuntu，只做只读体检，不写入" ;;
   esac
@@ -262,12 +262,12 @@ plan_generate() {
   elif [ "$ssh_conf" = "partial" ]; then
     echo "later|SSH 登录|SSH 端口 ${D_SSH_PORTS} 只有一类证据，启用防火墙或改 SSH 前请先核对这个端口确实能登录"
   else
-    echo "ok|SSH 登录|实际监听端口 ${D_SSH_PORTS} 已确认（多处证据一致）；默认保留端口，改端口由你指定并第二终端验证"
+    echo "ok|SSH 登录|实际监听端口 ${D_SSH_PORTS} 已确认（多处证据一致）；默认保留端口，改端口验证新端口后自动关旧端口"
   fi
   case "${D_SSH_PASSWORD:-unknown}" in
     yes)
       if [ "${D_SSH_PUBKEY:-unknown}" = "yes" ]; then
-        echo "suggest|SSH 认证|密码登录开着且已有公钥，建议第二终端验证公钥登录成功后，再考虑关闭密码"
+        echo "suggest|SSH 认证|密码登录开着且已有公钥，建议关密码后用新连接验证密钥登录（只验一次）"
       else
         echo "suggest|SSH 认证|密码登录开着，建议配公钥并验证成功后再考虑关闭密码；不要粘贴私钥到服务器"
       fi
@@ -297,9 +297,9 @@ plan_generate() {
       if [ "$ssh_conf" = "unknown" ] || [ "${D_SSH_PORTS:-unknown}" = "unknown" ]; then
         echo "later|防火墙|SSH 端口无法确认，先确认 SSH 入口再启用防火墙，顺序不能反，否则可能把自己关在门外。$(_plan_ufw_preview)"
       elif [ -n "$ufw_block" ]; then
-        echo "later|防火墙|已有业务：第 7 步先讲清三层（云安全组在最外、UFW 在机器里、Fail2ban 盯登录日志），放行四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用），有业务默认保留全部已开端口。情况：${ufw_block_reason}。$(_plan_ufw_preview)"
+        echo "later|防火墙|已有业务：第 8 步先讲清两层（云安全组在最外、UFW 在机器里），放行四选一（SSH 实际端口+80/443 / 只 SSH / SSH+自定义端口 / 跳过），已有业务明确选、不设回车默认，不自动放行监听端口。情况：${ufw_block_reason}。$(_plan_ufw_preview)"
       else
-        echo "suggest|防火墙|第 7 步先讲清三层（云安全组在最外、UFW 在机器里、Fail2ban 盯登录日志），放行四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用），新机默认 SSH+80/443；规则核对全通过直接生效，有异常才要第二终端验证。$(_plan_ufw_preview)"
+        echo "suggest|防火墙|第 8 步先讲清两层（云安全组在最外、UFW 在机器里），放行四选一（SSH 实际端口+80/443 / 只 SSH / SSH+自定义端口 / 跳过），新机默认 SSH+80/443；规则核对全通过直接生效，有异常才要新连接验证。$(_plan_ufw_preview)"
       fi
       ;;
     nftables|iptables)
@@ -424,7 +424,7 @@ plan_actions() {
   local is_container=no
   if declare -F detect_is_container_virt >/dev/null 2>&1 && detect_is_container_virt "${D_VIRT:-unknown}"; then is_container=yes; fi
   if [ "${D_TCPFIT_MANAGED:-unknown}" = "yes" ]; then
-    echo "blocked|swap|内存兜底（Swap/ZRAM）|检测到 tcpfit 调优记录：Swap 可能由 tcpfit 管理，搭子不自动接管、不重复创建；用 tcpfit 自身状态/快照/回滚管理，搭子只记录验收"
+    echo "blocked|swap|内存兜底（Swap/ZRAM）|检测到 tcpfit 调优配置：Swap 可能由 tcpfit 管理，搭子不自动接管、不重复创建；用 tcpfit 自身状态/快照/回滚管理，搭子只记录验收"
   elif [ "$is_container" = "yes" ]; then
     echo "blocked|swap|内存兜底（Swap/ZRAM）|容器环境由宿主机管理，本机改不了（不适用，不算失败）"
   elif [ "${D_ZRAM:-unknown}" = "yes" ]; then
@@ -524,7 +524,7 @@ plan_actions() {
   # BBR：常用调优（不保证每条线路都改善）默认直接开（apply，随普通项整体确认，不单独提示）；
   # 内核不支持/容器不适用不判失败；不承诺改善跨境
   if [ "${D_TCPFIT_MANAGED:-unknown}" = "yes" ]; then
-    echo "blocked|bbr|BBR|检测到 tcpfit 调优记录：BBR/TCP 参数可能由 tcpfit 管理，搭子不自动接管覆盖；用 tcpfit 自身快照/回滚，搭子只记录验收"
+    echo "blocked|bbr|BBR|检测到 tcpfit 调优配置：BBR/TCP 参数可能由 tcpfit 管理，搭子不自动接管覆盖；用 tcpfit 自身快照/回滚，搭子只记录验收"
   elif [ "${D_BBR:-unknown}" = "bbr" ]; then
     echo "keep|bbr|BBR|已启用 BBR，保持现状"
   elif [ "$is_container" = "yes" ]; then
@@ -541,13 +541,13 @@ plan_actions() {
   echo "optional|ssh-pubkey|添加 SSH 公钥|你粘贴公钥才添加，直接回车跳过；私钥永远不要发到服务器"
   case "${D_SSH_PASSWORD:-unknown}" in
     no) echo "keep|ssh-password-off|关闭 SSH 密码登录|密码登录已经关闭，保持现状" ;;
-    yes) echo "optional|ssh-password-off|关闭 SSH 密码登录|前提：已用密钥在第二终端登录成功；成功标准六项全过才标已完成验证（语法、有效配置、实际监听、第二条独立连接、限时恢复已验证、确认后取消），缺一标未确认" ;;
+    yes) echo "optional|ssh-password-off|关闭 SSH 密码登录|关密码后只验一次新连接（最终状态）；语法、实际配置、实际监听、新连接、安全网全过才标已完成验证，缺一标未确认" ;;
     *) echo "unknown|ssh-password-off|关闭 SSH 密码登录|无法确认密码登录状态，先确认再决定" ;;
   esac
   if [ "$ssh_ports" = "unknown" ] || [ "$ssh_conf" = "unknown" ]; then
     echo "blocked|ssh-port|改 SSH 端口（可选）|无法确认 SSH 当前监听端口，不知道旧入口就不改"
   else
-    echo "optional|ssh-port|改 SSH 端口（可选）|回车默认不改，y 随机高位、数字自选；改也是新旧双监听，旧端口保留到你验证新端口后；成功标准六项全过才标已完成验证，缺一标未确认"
+    echo "optional|ssh-port|改 SSH 端口（可选）|新旧双监听过渡，新端口只验一次、验证成功自动关旧端口；全过才标已完成验证，缺一标未确认"
   fi
 
   # UFW 保护模式（计划层拦截，exec 执行层再拦一次）：Docker 在场/
@@ -564,9 +564,9 @@ plan_actions() {
   elif [ "$ufw_state" = "unknown" ]; then
     echo "unknown|ufw|UFW 防火墙|证据不足只预览不启用：${ufw_reason}。先把这些确认清楚再启用，免得把自己或业务关在门外。$(_plan_ufw_preview)"
   elif [ -n "$ufw_block" ]; then
-    echo "apply|ufw|UFW 防火墙|已有业务：第 7 步讲清三层后四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用），默认保留全部已开端口；情况：${ufw_reason}。$(_plan_ufw_preview)"
+    echo "apply|ufw|UFW 防火墙|已有业务：第 8 步讲清两层后四选一（SSH 实际端口+80/443 / 只 SSH / SSH+自定义端口 / 跳过），明确选、不自动放行监听端口；情况：${ufw_reason}。$(_plan_ufw_preview)"
   else
-    echo "apply|ufw|UFW 防火墙|新机：第 7 步讲清三层后四选一（只 SSH / SSH+80/443 / 再加已开全部端口 / 暂不启用），默认 SSH+80/443，先放行再默认拒绝入站，规则核对全通过直接生效。$(_plan_ufw_preview)"
+    echo "apply|ufw|UFW 防火墙|新机：第 8 步讲清两层后四选一（SSH 实际端口+80/443 / 只 SSH / SSH+自定义端口 / 跳过），默认 SSH+80/443，先放行再默认拒绝入站，规则核对全通过直接生效。$(_plan_ufw_preview)"
   fi
 
   # Fail2ban 与认证联动：密码开或关都默认建议、已有保持、无法确认先查

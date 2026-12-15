@@ -140,10 +140,9 @@ vpscmd_critical_service() { # 输出后果说明，非关键返回 1
   esac
 }
 
-# 红色警告（复用 ui_error 的红色，但不是报错）
+# 红色警告（走 ui.sh 危险红语义色三档降级，但不是报错；无缩进）
 vpscmd_warn_red() {
-  if ui_color_ok; then printf '\033[1;38;2;255;60;80m警告：%s\033[0m\n' "$1";
-  else printf '警告：%s\n' "$1"; fi
+  ui_paint '1;31' "警告：$1" 0
 }
 
 # ---------- 输入验证 ----------
@@ -488,7 +487,7 @@ vpscmd_ssh_port_display() {
     if [ "$VPSCMD_SSH_CONFLICT" = "yes" ]; then
       ui_dim "生效配置与实际监听不一致，无法判断哪个是真的，不猜端口。" 2
     else
-      ui_dim "没有查到足够证据，不猜端口。" 2
+      ui_dim "没有查到足够的信息来核对，不猜端口。" 2
     fi
     [ -n "$VPSCMD_SSH_EV_CONFIG" ] && ui_dim "生效配置：$VPSCMD_SSH_EV_CONFIG" 4
     [ -n "$VPSCMD_SSH_EV_LISTEN" ] && ui_dim "实际监听：$VPSCMD_SSH_EV_LISTEN" 4
@@ -511,14 +510,14 @@ vpscmd_ssh_port_display() {
       elif [ -n "$VPSCMD_SSH_EV_LISTEN" ] && [ -n "$VPSCMD_SSH_EV_SESSION" ]; then
         ui_dim "已确认：实际监听与当前会话一致。" 2
       else
-        ui_dim "已确认：多处证据一致。" 2
+        ui_dim "已确认：几处核对结果一致。" 2
       fi
       ;;
     partial)
       if [ -z "$VPSCMD_SSH_EV_CONFIG" ] && [ -z "$VPSCMD_SSH_EV_LISTEN" ] && [ -z "$VPSCMD_SSH_EV_SOCKET" ]; then
         ui_notice "部分确认：只有当前会话记录，没有查到配置或实际监听，动防火墙前请再核对。" 2
       else
-        ui_notice "部分确认：只有一类当前证据，动防火墙前请再核对。" 2
+        ui_notice "部分确认：只有一处核对结果，动防火墙前请再核对。" 2
       fi
       ;;
   esac
@@ -754,7 +753,7 @@ vpscmd_fw_rule_change() {
     # SSH 端口拿不准时更不能放行删除：unknown/partial 且删 TCP 规则
     if [ "$VPSCMD_SSH_CONFIDENCE" != "confirmed" ] && [ "$proto" != "udp" ]; then
       if [ "$(vpscmd_ufw_state)" = "active" ]; then
-        vpscmd_result skipped "拒绝删除：无法确认 SSH 实际登录端口（证据：$VPSCMD_SSH_EVIDENCE），UFW 启用中删 TCP 放行规则可能把自己关在门外。先到「07 SSH、安全与时间」确认 SSH 端口再删。"
+        vpscmd_result skipped "拒绝删除：无法确认 SSH 实际登录端口（核对结果：$VPSCMD_SSH_EVIDENCE），UFW 启用中删 TCP 放行规则可能把自己关在门外。先到「07 SSH、安全与时间」确认 SSH 端口再删。"
         return 0
       fi
       vpscmd_warn_red "无法确认 SSH 实际登录端口，这个端口可能就是登录端口，删掉放行后启用 UFW 会失联。"
@@ -963,7 +962,7 @@ vpscmd_ufw_safety_arm() {
   local unit state hist restore_cmd dir deadline tmp
   unit="vpsdazi-ufw-restore-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')-$$"
   dir=$(state_dir); hist="$dir/history.log"
-  restore_cmd="ufw disable; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$dir/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
+  restore_cmd="ufw disable; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$dir/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
   if ! systemd-run --collect --on-active=10min --unit="$unit" /bin/sh -c "$restore_cmd" >/dev/null 2>&1; then
     echo "警告：UFW 自动回退调度失败，没有安全网。"
     return 1
@@ -1215,7 +1214,7 @@ vpscmd_fw_ufw_enable() {
   vpscmd_ssh_evidence
   vpscmd_ssh_port_display
   if [ "$VPSCMD_SSH_CONFIDENCE" != "confirmed" ] || [ "$VPSCMD_SSH_PORTS" = "unknown" ]; then
-    vpscmd_result skipped "SSH 实际端口无法可靠确认（证据不足或冲突），禁止启用 UFW。先核对 sshd 配置与监听，再回来启用。"
+    vpscmd_result skipped "SSH 实际端口无法可靠确认（核对信息不足或互相冲突），禁止启用 UFW。先核对 sshd 配置与监听，再回来启用。"
     return 0
   fi
   # 2) 现有规则与默认策略
@@ -1354,7 +1353,7 @@ vpscmd_fw_ufw_enable() {
     fi
     echo "UFW 已启用，重新查询状态为已启用，SSH 双栈放行行齐全。"
     echo "另外开一个终端新建 SSH 连接验证还能登录（现有连接不断不算验证，不要关当前窗口）。"
-    echo "注意：配了 ControlMaster 连接复用时请用 ssh -o ControlMaster=no 新开连接，复用旧连接不算新证据。"
+    echo "注意：配了 ControlMaster 连接复用时请用 ssh -o ControlMaster=no 新开连接，复用旧连接不算新的登录核对。"
     local _ans="" _try=0 _ev=""
     while [ "$_try" -lt 3 ]; do
       _try=$((_try + 1))
@@ -1373,14 +1372,14 @@ vpscmd_fw_ufw_enable() {
           ufw status verbose 2>/dev/null | head -n 20
           return 0
         fi
-        echo "程序没核对到新 SSH 会话证据（结果：$_ev），输入 1 本身不作证据，不取消安全网。保持新终端连着再输入 1 重试（第 $_try/3 次）。"
+        echo "程序没核对到新的 SSH 登录（核对结果：$_ev），光输入 1 不算数，不取消安全网。保持新终端连着再输入 1 重试（第 $_try/3 次）。"
         _ans="retry"
         continue
       fi
       break
     done
     state_mutation_unlock
-    vpscmd_result unknown "UFW 已启用但新终端验证未齐（证据：${_ev:-未声明}），10 分钟安全网保留、到时自动关闭 UFW。确认新连接能登录后运行 vpsdazi history 选 7 由程序取消安全网（不要只停 timer）。"
+    vpscmd_result unknown "UFW 已启用但新终端登录还没核对通过（核对结果：${_ev:-未声明}），10 分钟安全网保留、到时自动关闭 UFW。确认新连接能登录后运行 vpsdazi history 选 7 由程序取消安全网（不要只停 timer）。"
     ufw status verbose 2>/dev/null | head -n 20
   elif [ "$state" = "unknown" ]; then
     state_mutation_unlock
@@ -2315,7 +2314,7 @@ vpscmd_f2b_whitelist_display() {
 vpscmd_ssh_status() {
   ui_section "SSH 服务状态"
   if ! vpscmd_systemd_ok; then
-    ui_notice "systemd 不可用，无法查询 SSH 服务状态；端口证据见下一项。"
+    ui_notice "systemd 不可用，无法查询 SSH 服务状态；端口核对见下一项。"
   else
     local unit found=0
     for unit in ssh.service sshd.service ssh.socket sshd.socket; do
@@ -2595,7 +2594,7 @@ vpscmd_choose() { # <标题> <一行简介> <条目...>
   local -a items=("$@")
   ui_clear
   ui_title_compact "$title"
-  [ -n "$desc" ] && ui_paint '2' "$desc" 2
+  [ -n "$desc" ] && ui_dim "$desc" 2
   echo ""
   local i
   for i in "${!items[@]}"; do

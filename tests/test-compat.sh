@@ -67,7 +67,7 @@ fx=$(make_fixture ssh-socket "ssh_socket=yes")
 out=$(run_bin "$fx" status)
 assert_contains "ssh.socket status 显示套接字激活" "$out" "套接字激活 是"
 out=$(run_bin "$fx" check --plan)
-assert_contains "ssh.socket 方案 SSH 端口证据" "$out" "SSH 端口证据：22"
+assert_contains "ssh.socket 方案 SSH 实际端口" "$out" "SSH 实际端口：22"
 
 # ---- Docker 共存：已有业务判定 + 发布端口绕 UFW 提示 ----
 fx=$(make_fixture docker "has_docker=yes" "docker_published=0.0.0.0:8080" \
