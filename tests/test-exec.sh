@@ -3629,7 +3629,13 @@ printf 'unit=vpsdazi-ssh-restore-y\ndeadline_epoch=%s\n' "$(( $(date +%s) + 600 
 touch "$FAKE_STATE/timer-vpsdazi-ssh-restore-y.timer"
 # fake systemctl 对 vpsdazi-*.service 恒 inactive，临时覆盖成 active
 out=$(
-  systemctl() { case "$*" in *"is-active vpsdazi-ssh-restore-y.service") echo active;; *"is-active"*) echo inactive;; *) echo "systemctl $*" >> "$FAKE_LOG";; esac; }
+  systemctl() {
+    case "$*" in
+      *is-active*vpsdazi-ssh-restore-y.service*) echo active ;;
+      *is-active*) echo inactive ;;
+      *) echo "systemctl $*" >> "$FAKE_LOG" ;;
+    esac
+  }
   _exec_safety_cancel_state "$VPSDAZI_STATE_DIR/ssh-restore-port.state"; echo "rc=$?"
 )
 assert_contains "$out" "rc=2" "审阅 恢复 service 执行中取消返回2"

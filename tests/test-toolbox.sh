@@ -1302,7 +1302,12 @@ out=$(
   # shellcheck disable=SC2329
   tool_is_tty() { return 0; }
   # shellcheck disable=SC2329
-  docker() { case "${1:-}" in --version) echo "Docker version fake" ;; ps) return 1 ;; esac; }
+  docker() {
+    case "${1:-}" in
+      --version) echo "Docker version fake" ;;
+      ps) return 1 ;;
+    esac
+  }
   # shellcheck disable=SC2329
   tool_systemctl() { return 1; }
   # shellcheck disable=SC2329
@@ -1325,7 +1330,7 @@ out=$(
   # shellcheck disable=SC2329
   tool_is_tty() { return 0; }
   # shellcheck disable=SC2329
-  docker() { case "${1:-}" in --version) echo "Docker version fake" ;; ps) return 1 ;; esac; }
+  docker() { case "${1:-}" in (--version) echo "Docker version fake" ;; (ps) return 1 ;; esac; }
   # shellcheck disable=SC2329
   tool_systemctl() { return 1; }
   # shellcheck disable=SC2329
