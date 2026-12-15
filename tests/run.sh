@@ -35,7 +35,7 @@ assert_exit() { # name expected actual
 }
 
 # 1 语法与静态检查全部脚本
-SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh scripts/check-upstreams.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh tests/test-golden.sh tests/test-fault.sh tests/test-compat.sh)
+SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh scripts/check-upstreams.sh scripts/test-safety-net.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh tests/test-golden.sh tests/test-fault.sh tests/test-compat.sh tests/test-safety.sh)
 for f in "${SCRIPTS[@]}"; do
   if bash -n "$f" 2>/dev/null; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
@@ -664,7 +664,7 @@ assert_contains "巡检只报告不自动改" "$_up_out" "只报告不自动改"
 rm -rf "$_up_tmp"
 
 # 14 子测试串联：检测 / 执行 / 安装器 / 工具箱 / 黄金屏 / 故障注入 / 兼容矩阵
-for sub in test-detect test-exec test-install test-toolbox test-commands test-golden test-fault test-compat; do
+for sub in test-detect test-exec test-install test-toolbox test-commands test-golden test-fault test-compat test-safety; do
   echo ""
   echo "== 子测试 $sub =="
   if bash "tests/$sub.sh"; then ok "子测试 $sub"; else bad "子测试 $sub"; fi

@@ -166,7 +166,7 @@ confirm_yes() { echo "confirm_yes:$1"; return 0; }
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { echo "confirm_danger:$1"; return 0; }
 step_apt_base() { echo "STEP apt-base"; return 0; }
-# shellcheck disable=SC2034  # D_* 由 toolbox.sh 的只读函数消费
+# shellcheck disable=SC2034,SC2329  # 测试桩：D_* 由 toolbox.sh 只读函数消费，函数间接调用
 detect_collect() {
   D_OS_PRETTY="Debian GNU/Linux 13"; D_OS_ID="debian"; D_OS_VERSION="13"
   D_ARCH="x86_64"; D_KERNEL="test"; D_VIRT="kvm"; D_CPU="2"; D_LOAD="0.1"
