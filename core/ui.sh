@@ -731,6 +731,16 @@ ui_home() {
     ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk: $disk_text"
     ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $(ui_pad_display "$pw_text" "$col2v")UFW: $ufw_state"
   fi
+  # 失联级危险：UFW 已启用但 SSH 端口无放行，红色封死警告
+  if [ "$ufw_state" = "已启用" ] && declare -F _exec_entry_invariant_check >/dev/null 2>&1; then
+    _exec_entry_invariant_check "$ssh_ports"; _home_ufw_rc=$?
+    if [ "$_home_ufw_rc" -eq 1 ]; then
+      ui_paint '1;31' "严重警告：UFW 已启用，但 SSH 端口 ${_EXEC_UFW_SSH_DANGER} 无有效放行，新连接会被拦，有失联风险。不要关当前窗口，先 ufw allow ${_EXEC_UFW_SSH_DANGER%%,*}/tcp 并另开终端验证能登录。按 f 一键补放行。" 2
+      [ -n "${_EXEC_ENTRY_DOCKER_NOTE:-}" ] && ui_paint '1;33' "$_EXEC_ENTRY_DOCKER_NOTE" 2
+    elif [ "$_home_ufw_rc" -eq 2 ]; then
+      ui_paint '1;33' "提醒：SSH 端口放行无法确认，不当正常；手动 ufw status numbered 核对当前 SSH 端口有 ALLOW 行。" 2
+    fi
+  fi
   if [ "$(ui_width)" -ge 50 ]; then
     ui_home_info_row "TG" "https://t.me/JohnnyMsgBot"
     ui_home_info_row "GitHub" "https://github.com/johnnyliat/vpsdazi"

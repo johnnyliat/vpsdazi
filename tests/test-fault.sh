@@ -499,7 +499,9 @@ C1_OUT=$(FAKE_SYSTEMD_STATE="$WORK/systemd-state" PATH="$C1_BIN:$PATH" bash -c '
   echo "ipt_rollback_ok_rc=$? v4=$(grep -cx 27182 "$FAKE_SYSTEMD_STATE/iptables-rules" || true) v6_pre=$(grep -cx 27182 "$FAKE_SYSTEMD_STATE/ip6tables-rules")"
   # .ssh 软链接：写 authorized_keys 路径核查拒绝
   mkdir -p "'"$WORK"'/elsewhere-c1"
-  ln -s "'"$WORK"'/elsewhere-c1" "$VPSDAZI_SYSROOT/root/.ssh"
+  _tu_home=$(_exec_target_home)
+  mkdir -p "$VPSDAZI_SYSROOT$_tu_home"
+  ln -s "'"$WORK"'/elsewhere-c1" "$VPSDAZI_SYSROOT$_tu_home/.ssh"
   _exec_ak_write_path_safe >/dev/null 2>&1
   echo "ak_symlink_rc=$?"
 ')

@@ -2137,6 +2137,122 @@ _exec_ufw_allow_in_anywhere() { # port [proto] [v6only]：默认只认 IPv4 行
   fi
 }
 
+
+# UFW 已启用但当前 SSH 端口无有效放行 = 失联级危险（原机事故根因：
+# sshd 监听 22、UFW 无 SSH 放行、默认 DROP）。doctor/首页/第7步共用。
+# 返回 0=未启用或放行齐全，1=确证缺放行/被遮蔽（端口在
+# _EXEC_UFW_SSH_DANGER），2=无法确认（绝不当正常）。
+_EXEC_UFW_SSH_DANGER=""
+_exec_ufw_ssh_allow_state() { # ports
+  local ports="$1" p rc danger="" unknown=no need_v6=no st
+  _EXEC_UFW_SSH_DANGER=""
+  case "$ports" in ''|unknown|*[!0-9,]*) return 2 ;; esac
+  command -v ufw >/dev/null 2>&1 || return 0
+  st=$(LC_ALL=C ufw status 2>/dev/null | head -n1)
+  case "$st" in
+    'Status: inactive') return 0 ;;
+    'Status: active') ;;
+    *) return 2 ;;
+  esac
+  if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
+     || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then need_v6=yes; fi
+  local old_ifs="${IFS-$' \t\n'}"; IFS=','
+  # shellcheck disable=SC2206
+  local -a plist=($ports)
+  IFS="$old_ifs"
+  for p in "${plist[@]}"; do
+    p=$(printf '%s' "$p" | tr -d ' ')
+    _exec_is_number "$p" || { unknown=yes; continue; }
+    _exec_ufw_allow_in_anywhere "$p" tcp; rc=$?
+    case "$rc" in 0) ;; 1|3) danger="${danger:+$danger,}$p" ;; *) unknown=yes ;; esac
+    if [ "$need_v6" = "yes" ]; then
+      _exec_ufw_allow_in_anywhere "$p" tcp v6only; rc=$?
+      case "$rc" in 0) ;; 1|3) case ",$danger," in *",$p,"*) ;; *) danger="${danger:+$danger,}$p" ;; esac ;; *) unknown=yes ;; esac
+    fi
+  done
+  if [ -n "$danger" ]; then _EXEC_UFW_SSH_DANGER="$danger"; return 1; fi
+  [ "$unknown" = "yes" ] && return 2
+  return 0
+}
+# 恢复/回滚顺序铁律：先加恢复后端口放行并逐条验证，才允许删旧放行。
+# UFW 未启用时不写规则；已启用时任一端口加/验失败返回1，
+# 调用方必须保留旧放行、不删。
+_exec_ufw_ensure_ssh_allow() { # ports
+  local ports="$1" p rc need_v6=no st fail=no
+  case "$ports" in ''|unknown|*[!0-9,]*) return 2 ;; esac
+  command -v ufw >/dev/null 2>&1 || return 0
+  st=$(LC_ALL=C ufw status 2>/dev/null | head -n1)
+  case "$st" in 'Status: inactive') return 0 ;; 'Status: active') ;; *) return 2 ;; esac
+  if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
+     || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then need_v6=yes; fi
+  local old_ifs="${IFS-$' \t\n'}"; IFS=','
+  # shellcheck disable=SC2206
+  local -a plist=($ports)
+  IFS="$old_ifs"
+  for p in "${plist[@]}"; do
+    p=$(printf '%s' "$p" | tr -d ' ')
+    _exec_is_number "$p" || { fail=yes; continue; }
+    ufw allow "$p/tcp" >/dev/null 2>&1 || fail=yes
+    _exec_ufw_allow_in_anywhere "$p" tcp; rc=$?; [ "$rc" -eq 0 ] || fail=yes
+    if [ "$need_v6" = "yes" ]; then
+      _exec_ufw_allow_in_anywhere "$p" tcp v6only; rc=$?; [ "$rc" -eq 0 ] || fail=yes
+    fi
+  done
+  [ "$fail" = "no" ]
+}
+# 统一入口不变式守卫（全部路径共用）：UFW 已启用时，当前/恢复后
+# SSH 端口必须有有效入站放行；缺放行/被遮蔽=封死（rc1），读不到=
+# 无法确认（rc2，绝不当正常）。Docker 已发布端口可能绕过 UFW，
+# 明示但不算 SSH 放行证据。
+_EXEC_ENTRY_DOCKER_NOTE=""
+_exec_entry_invariant_check() { # ports
+  local rc; _EXEC_ENTRY_DOCKER_NOTE=""
+  _exec_ufw_ssh_allow_state "$1"; rc=$?
+  case ",${D_DOCKER_PUBLISHED:-}," in
+    *",${1%%,*},"*|*":${1%%,*},"*|*":${1%%,*} "*)
+      _EXEC_ENTRY_DOCKER_NOTE="Docker 已发布端口含 ${1%%,*}，可能绕过 UFW 常规规则；这不算 SSH 放行证据，仍须 UFW ALLOW 行。" ;;
+    *)
+      case "${D_DOCKER_PUBLISHED:-}" in ''|none|unknown) ;;
+        *) _EXEC_ENTRY_DOCKER_NOTE="Docker 已发布端口 ${D_DOCKER_PUBLISHED} 可能绕过 UFW 常规规则，逐个确认来源限制；不算 SSH 放行证据。" ;;
+      esac ;;
+  esac
+  return $rc
+}
+# 一键补放行：交互确认后加放行、逐条验证、再过不变式；非交互不改。
+_exec_entry_fix_offer() { # ports
+  local ports="$1" ans rc
+  _exec_entry_invariant_check "$ports"; rc=$?
+  [ "$rc" -eq 0 ] && { echo "SSH 入口放行已核对齐全。"; return 0; }
+  if [ "$rc" -eq 2 ]; then
+    echo "SSH 入口放行无法确认，不自动改；手动 ufw status numbered 核对 $ports 有 ALLOW 行。"
+    return 2
+  fi
+  _exec_print_danger "严重警告：UFW 已启用，但 SSH 端口 ${_EXEC_UFW_SSH_DANGER} 无有效放行，新连接会被拦，有失联风险。不要关当前窗口。" 2
+  [ -n "$_EXEC_ENTRY_DOCKER_NOTE" ] && echo "  $_EXEC_ENTRY_DOCKER_NOTE"
+  if ! _exec_is_tty; then
+    echo "非交互不自动补放行。手动执行：ufw allow ${_EXEC_UFW_SSH_DANGER%%,*}/tcp，再另开终端验证能登录。"
+    return 1
+  fi
+  _exec_print_option 1 "一键补放行 ${_EXEC_UFW_SSH_DANGER} 并验证（推荐，回车选它）" recommended
+  _exec_print_option 2 "先不处理（保留警告，不要关当前窗口）"
+  printf '  请选择 [1-2]：'
+  _exec_read_line || return 1
+  ans="$_EXEC_READ_ANS"
+  case "$ans" in ''|1) ;; *) echo "未补放行，严重警告保留。"; return 1 ;; esac
+  if ! _exec_ufw_ensure_ssh_allow "$ports"; then
+    _exec_print_danger "补放行加/验失败，警告保留；不要关当前窗口，手动 ufw status numbered 核对。" 2
+    return 1
+  fi
+  _exec_entry_invariant_check "$ports"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    _exec_print_danger "补放行后不变式仍未通过（rc=$rc），警告保留；不要关当前窗口。" 2
+    return 1
+  fi
+  _exec_print_success "已补放行并验证：SSH $ports 的 UFW ALLOW 行齐全。请另开终端登录一次确认，再关旧窗口。" 2
+  _exec_hist "entry-invariant" "fix" "补放行 $ports 并验证"
+  return 0
+}
+
 # 删 UFW 放行规则：按 status numbered 的编号逐条删原始规则，
 # 不用 ufw delete allow <裸端口>——原规则可能是 allow 22（tcp+udp）、
 # OpenSSH 应用名或带注释，裸端口规格对不上会删错/删不掉。
@@ -2267,7 +2383,7 @@ _exec_ssh_login_example() { # ports
   _host=$(_exec_ssh_session_host)
   [ -n "$_host" ] || _host="你的服务器IP"
   case "$_host" in *:*) _host="[$_host]" ;; esac
-  printf 'ssh -p %s %s@%s' "${_port:-22}" "$_user" "$_host"
+  printf 'ssh -o ControlMaster=no -o ControlPath=none -p %s %s@%s' "${_port:-22}" "$_user" "$_host"
 }
 
 # 第二终端验证指引（通用，不假设你用什么终端软件）：命令里已填
@@ -2647,6 +2763,7 @@ _exec_ssh_safety_net_arm() {
     return 1
   fi
   unit="vpsdazi-ssh-restore-${module}-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')-$$"
+  hist="$(state_dir)/history.log"
   local statefile fired
   statefile=$(_exec_ssh_state_file "$module")
   fired="${statefile}.${unit}.fired"
@@ -2658,9 +2775,33 @@ _exec_ssh_safety_net_arm() {
   else
     restore_cmd="cp -a '$backup' '$conf'"
   fi
-  [ -n "$extra" ] && restore_cmd="$restore_cmd; $extra"
+  if true; then
+    # 恢复顺序铁律：先给恢复后端口加放行并验证，才删旧/新端口放行；
+    # 关旧端口安全网 extra 为空时同样重加旧+新放行，防恢复双监听被拦。
+    # 加/验失败保留全部放行（宁多一条，不锁死），核验标 unverified。
+    local _allow_first="" _ep
+    case "$expect_ports" in ''|unknown|*[!0-9,]*) ;;
+      *)
+        _allow_first="_af=ok; if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then"
+        local _oifs="${IFS-$' \t\n'}"; IFS=','
+        # shellcheck disable=SC2206
+        local -a _eparr=($expect_ports)
+        IFS="$_oifs"
+        for _ep in "${_eparr[@]}"; do
+          _ep=$(printf '%s' "$_ep" | tr -d ' ')
+          case "$_ep" in ''|*[!0-9]*) continue ;; esac
+          _allow_first="$_allow_first ufw allow $_ep/tcp >/dev/null 2>&1 || _af=fail; ufw status numbered 2>/dev/null | grep -E '(ALLOW|LIMIT)( IN)? +Anywhere' | grep -Eq '(^| )$_ep(/tcp)?( |\()|OpenSSH' || _af=fail;"
+        done
+        if [ -n "$extra" ]; then
+          _allow_first="$_allow_first fi; if [ \"\$_af\" = ok ]; then $extra; else echo vpsdazi-restore-allow-failed-retain-all >> '$hist' 2>/dev/null || true; fi"
+        else
+          _allow_first="$_allow_first fi; [ \"\$_af\" = ok ] || echo vpsdazi-restore-allow-failed-retain-all >> '$hist' 2>/dev/null || true"
+        fi
+        ;;
+    esac
+    if [ -n "$_allow_first" ]; then restore_cmd="$restore_cmd; $_allow_first"; else restore_cmd="$restore_cmd; $extra"; fi
+  fi
   restore_cmd="$restore_cmd; $(_exec_ssh_apply_cmd)"
-  hist="$(state_dir)/history.log"
   # 定时恢复真验证：文件恢复 + sshd -t + service/socket 生效 +
   # 原端口真监听 + 防火墙状态，全过才清状态；缺一保留状态供核查。
   local listen_cmd="_l=fail" _p
@@ -2681,6 +2822,23 @@ _exec_ssh_safety_net_arm() {
       ;;
   esac
   [ -n "$fw_verify" ] || fw_verify="_fw=ok"
+  # fw_verify 增旧/恢复后端口放行校验：UFW 已启用时每个 expect 端口
+  # 必须有 ALLOW 行，缺一 _fw=fail，不清安全网状态。
+  case "$expect_ports" in ''|unknown|*[!0-9,]*) ;;
+    *)
+      fw_verify="$fw_verify; if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then"
+      _oifs2="${IFS-$' \t\n'}"; IFS=','
+      # shellcheck disable=SC2206
+      _eparr2=($expect_ports)
+      IFS="$_oifs2"
+      for _ep in "${_eparr2[@]}"; do
+        _ep=$(printf '%s' "$_ep" | tr -d ' ')
+        case "$_ep" in ''|*[!0-9]*) continue ;; esac
+        fw_verify="$fw_verify ufw status numbered 2>/dev/null | grep -E '(ALLOW|LIMIT)( IN)? +Anywhere' | grep -Eq '(^| )$_ep(/tcp)?( |\()|OpenSSH' || _fw=fail;"
+      done
+      fw_verify="$fw_verify fi; true"
+      ;;
+  esac
   if [ "$backup" = "none" ]; then
     restore_cmd="$restore_cmd; $listen_cmd; $fw_verify; if [ ! -e '$conf' ] && sshd -t 2>/dev/null && [ \"\$_a\" = ok ] && [ \"\$_l\" = ok ] && [ \"\$_fw\" = ok ]; then _v=verified; else _v=unverified; fi"
   else
@@ -3263,6 +3421,19 @@ _exec_ssh_port_rollback() { # conf backup new_port ufw_added old_ports
   local conf="$1" backup="$2" new_port="$3" ufw_added="$4" old_ports="${5:-}"
   local fw_ok=yes
   _EXEC_ROLLBACK_VERIFIED="no"
+  # 顺序铁律：先给恢复后端口加放行并验证，再删新端口放行；
+  # 加/验失败或新连接证据不足，保留全部放行不删、不算恢复完成。
+  if [ "$ufw_added" = "yes" ] && [ "${_EXEC_SSH_FW_TYPE:-ufw}" = "ufw" ]; then
+    if ! _exec_ufw_ensure_ssh_allow "$old_ports"; then
+      echo "严重警告：恢复后端口 $old_ports 的 UFW 放行加/验失败，保留新端口 $new_port 放行不删，避免锁死；不要关当前窗口，手动 ufw allow ${old_ports%%,*}/tcp 并核对 ALLOW 行。"
+      _exec_hist "ssh-port" "rollback-retain" "旧端口放行加/验失败，保留 $new_port 放行"
+      ufw_added="retain"; fw_ok=no
+    elif [ "$(_exec_ssh_second_conn_evidence "$old_ports" any "$(_exec_target_user)" existing)" != "yes" ]; then
+      echo "恢复后端口 $old_ports 放行已加并验证，但还没核对到新连接登录证据，保留新端口 $new_port 放行不删，恢复不算完成；另开终端用 $old_ports 登录成功后再清理 $new_port 放行。"
+      _exec_hist "ssh-port" "rollback-retain" "新连接未验证，保留 $new_port 放行"
+      ufw_added="retain"; fw_ok=no
+    fi
+  fi
   if [ "${_EXEC_SSH_FW_TYPE:-ufw}" = "iptables" ] \
      && { [ "$ufw_added" = "yes" ] || [ -n "${_EXEC_SSH_IPT_V4_PRE:-}${_EXEC_SSH_IPT_V6_PRE:-}" ]; }; then
     # 双栈分别处理：只删本次新增，原有放行保留并验证还在
@@ -4627,6 +4798,14 @@ _exec_step7_target_ok() {
   if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ] && [ "$ipv6_cfg" != "yes" ]; then
     _EXEC_TARGET_REASON="本机有全局 IPv6 但 UFW IPV6 开关未确认开启"; return 1
   fi
+  _exec_entry_invariant_check "$ports"; rc=$?
+  if [ "$rc" -eq 1 ]; then
+    _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH ${_EXEC_UFW_SSH_DANGER}/tcp 无有效放行（或被 DENY/REJECT 遮蔽），新连接会被拦，有失联风险${_EXEC_ENTRY_DOCKER_NOTE:+。$_EXEC_ENTRY_DOCKER_NOTE}"
+    return 1
+  elif [ "$rc" -eq 2 ]; then
+    _EXEC_TARGET_REASON="SSH 放行无法确认，不当已符合${_EXEC_ENTRY_DOCKER_NOTE:+。$_EXEC_ENTRY_DOCKER_NOTE}"
+    return 1
+  fi
   local old_ifs="${IFS-$' \t\n'}"; IFS=','
   # shellcheck disable=SC2206
   local -a plist=($ports)
@@ -4636,17 +4815,17 @@ _exec_step7_target_ok() {
     _exec_ufw_allow_in_anywhere "$p" tcp; rc=$?
     case "$rc" in
       0) ;;
-      3) _EXEC_TARGET_REASON="SSH $p/tcp 被更靠前 DENY/REJECT 遮蔽"; return 1 ;;
+      3) _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH $p/tcp 被更靠前 DENY/REJECT 遮蔽，新连接会被拦，有失联风险"; return 1 ;;
       2) _EXEC_TARGET_REASON="SSH $p/tcp 放行规则读不到"; return 1 ;;
-      *) _EXEC_TARGET_REASON="SSH $p/tcp 无入站 ALLOW Anywhere"; return 1 ;;
+      *) _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH $p/tcp 无入站 ALLOW Anywhere，新连接会被拦，有失联风险"; return 1 ;;
     esac
     if [ "$ipv6_cfg" = "yes" ] || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then
       _exec_ufw_allow_in_anywhere "$p" tcp v6only; rc=$?
       case "$rc" in
         0) ;;
-        3) _EXEC_TARGET_REASON="SSH $p/tcp IPv6 被 DENY/REJECT 遮蔽"; return 1 ;;
+        3) _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH $p/tcp IPv6 被 DENY/REJECT 遮蔽，新连接会被拦，有失联风险"; return 1 ;;
         2) _EXEC_TARGET_REASON="SSH $p/tcp IPv6 放行读不到"; return 1 ;;
-        *) _EXEC_TARGET_REASON="SSH $p/tcp 无 IPv6 ALLOW Anywhere"; return 1 ;;
+        *) _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH $p/tcp 无 IPv6 ALLOW Anywhere，新连接会被拦，有失联风险"; return 1 ;;
       esac
     fi
   done
@@ -4787,8 +4966,12 @@ step_ufw() {
     if _exec_step7_target_ok; then
       _EXEC_STEP_STATE="already_ok"
       _exec_detail "UFW 已开、入站默认拒绝，SSH $ports 双栈放行与规则异常已核对，保持现状不动现有规则；只放行实际需要的端口（80/443 不默认开放）"
+    elif case "$_EXEC_TARGET_REASON" in 严重警告*) true ;; *) false ;; esac && _exec_entry_fix_offer "$ports" && _exec_step7_target_ok; then
+      _EXEC_STEP_STATE="success_verified"
+      _exec_detail "已一键补放行 SSH $ports 并验证，UFW 入站默认拒绝与规则异常核对通过；请另开终端登录一次确认"
     else
       _EXEC_STEP_STATE="unknown"
+      case "$_EXEC_TARGET_REASON" in 严重警告*) _exec_print_danger "$_EXEC_TARGET_REASON。不要关当前窗口，先放行当前 SSH 端口并另开终端验证能登录。" 2 ;; esac
       _exec_detail "UFW 已启用，但目标核对未通过：$_EXEC_TARGET_REASON。不冒充已验收、不擅自改现有规则，请按上面原因人工核对（ufw status verbose / ufw status numbered）"
     fi
     _exec_hist "ufw" "keep" "已启用只提示，不动规则（目标核对：${_EXEC_TARGET_REASON:-通过}）"
@@ -6269,7 +6452,7 @@ exec_snapshot_restore() { # dir
   return $rc
 }
 _exec_snapshot_restore_locked() {
-  local dir="$1" pre_dir rc=0
+  local dir="$1" pre_dir rc=0 cur_ports snap_ports union_ports ev ans p
   if ! _exec_safety_net_gate; then
     echo "安全网还在倒计时，已暂停恢复，没有覆盖任何文件。" >&2
     return 2
@@ -6290,6 +6473,17 @@ _exec_snapshot_restore_locked() {
   fi
   pre_dir="$_EXEC_SNAPSHOT_DIR"
   echo "现状已备份为快照：$pre_dir（恢复错了还能再退回来）"
+  # 顺序铁律：切监听/覆盖 UFW 规则文件前，先给快照+当前 SSH 端口
+  # 加放行并验证；加/验失败不覆盖任何文件，保留全部放行。
+  cur_ports=$(_d D_SSH_PORTS unknown)
+  snap_ports=$(_exec_snapshot_meta "$dir" ssh_ports)
+  union_ports=$(printf '%s,%s' "$snap_ports" "$cur_ports" | tr ',' '\n' | grep -E '^[0-9]+$' | sort -un | paste -sd, -)
+  _exec_ssh_snapshot_peers "$union_ports"
+  if [ -n "$union_ports" ] && ! _exec_ufw_ensure_ssh_allow "$union_ports"; then
+    _exec_print_danger "严重警告：恢复前给 SSH 端口 $union_ports 加 UFW 放行/验证失败，已停止恢复，没有覆盖文件；保留全部放行，不要关当前窗口，手动 ufw status numbered 核对。" 2
+    _exec_hist "snapshot" "restore-blocked" "恢复前放行加/验失败 $union_ports"
+    return 1
+  fi
   if ! _exec_snapshot_apply_files "$dir"; then
     echo "文件恢复未全部成功，尝试退回恢复前现状……" >&2
     if _exec_snapshot_apply_files "$pre_dir" && _exec_snapshot_ssh_apply "$pre_dir"; then
@@ -6301,6 +6495,13 @@ _exec_snapshot_restore_locked() {
     return 1
   fi
   echo "配置文件已恢复并逐项验证（校验和/链接目标/权限/属主）。"
+  # 规则文件已被快照覆盖：切 SSH 监听前再加/验快照+当前放行，
+  # 防 user.rules 恢复删掉唯一 SSH 放行（原机事故同类）。
+  if [ -n "$union_ports" ] && ! _exec_ufw_ensure_ssh_allow "$union_ports"; then
+    _exec_print_danger "严重警告：文件恢复后 SSH 端口 $union_ports 放行加/验失败，不切 SSH 监听；保留全部放行，不要关当前窗口，手动补放行并另开终端验证。现状快照：$pre_dir" 2
+    _exec_hist "snapshot" "restore-partial" "文件恢复后放行加/验失败 $union_ports"
+    return 1
+  fi
   if ! _exec_snapshot_ssh_apply "$dir"; then
     echo "SSH 恢复验证未通过，退回恢复前现状（不锁死优先）……" >&2
     if _exec_snapshot_apply_files "$pre_dir" && _exec_snapshot_ssh_apply "$pre_dir"; then
@@ -6313,10 +6514,52 @@ _exec_snapshot_restore_locked() {
   fi
   _exec_snapshot_ufw_apply "$dir" || rc=1
   _exec_snapshot_services_apply "$dir" || rc=1
+  # 完成门：新连接验证成功才算恢复完成；验证不了保留当前端口放行不删。
+  if [ "$rc" -eq 0 ]; then
+    ev=$(_exec_ssh_second_conn_evidence "$snap_ports" any "$(_exec_target_user)" existing)
+    if [ "$ev" != "yes" ] && _exec_is_tty; then
+      echo "最后验证：不要关当前窗口，另开终端用恢复后的 SSH 端口 $snap_ports 登录一次，登录成功且保持连接再回来。"
+      printf '第二终端已登录请输入 1（回车=未验证，保留旧放行）：'
+      _exec_read_line && ans="$_EXEC_READ_ANS" || ans=""
+      if [ "$ans" = "1" ]; then
+        ev=$(_exec_ssh_second_conn_evidence "$snap_ports" any "$(_exec_target_user)")
+        [ "$ev" = "yes" ] || ev=$(_exec_ssh_second_conn_evidence "$snap_ports" any "$(_exec_target_user)" existing)
+      fi
+    fi
+    if [ "$ev" = "yes" ]; then
+      echo "新连接验证通过：已核对到恢复后端口 $snap_ports 的成功登录证据。"
+      if _exec_ufw_ensure_ssh_allow "$snap_ports"; then
+        local _oifs3="${IFS-$' \t\n'}"; IFS=','
+        # shellcheck disable=SC2206
+        local -a _curarr=($cur_ports)
+        IFS="$_oifs3"
+        for p in "${_curarr[@]}"; do
+          p=$(printf '%s' "$p" | tr -d ' ')
+          _exec_is_number "$p" || continue
+          case ",$snap_ports," in *",$p,"*) continue ;; esac
+          if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
+            if _exec_ufw_delete_allow_rules "$p"; then
+              echo "已删除恢复前独有端口 $p 的 UFW 放行（新连接验证后才删）。"
+            else
+              echo "提醒：恢复前独有端口 $p 放行没删干净，保留不影响登录，手动 ufw status numbered 核对删除。"
+              rc=1
+            fi
+          fi
+        done
+      else
+        echo "快照端口放行复验失败，保留全部放行不删。"
+        rc=1
+      fi
+    else
+      _exec_ufw_ensure_ssh_allow "$union_ports" || true
+      echo "新连接还没验证成功（证据：$ev），恢复不算完成：保留当前端口 $cur_ports 放行不删。不要关当前窗口，另开终端用 $snap_ports 登录成功后再清理旧放行。"
+      rc=1
+    fi
+  fi
   if command -v detect_collect >/dev/null 2>&1; then detect_collect; fi
   echo "恢复后真实状态：SSH 端口 $(_exec_val "$(_d D_SSH_PORTS unknown)")（密码登录 $(case "$(_d D_SSH_PASSWORD unknown)" in yes) echo 开着 ;; no) echo 已关闭 ;; *) echo 无法确认 ;; esac)）｜防火墙 $(_exec_zh "$(_d D_FW unknown)")｜Fail2ban $(_exec_zh "$(_d D_FAIL2BAN unknown)")｜时区 $(_exec_val "$(_d D_TIMEZONE unknown)")"
   echo "说明：日志上限/文件数上限/sysctl 类配置已恢复文件，相关服务重启或机器重启后完全生效；Swap 只恢复了 fstab 文件，正在用的 Swap 没关；已装的包不卸载。"
-  echo "最后一步：不要先关当前窗口，另开一个终端用恢复后的 SSH 端口登录一次，能登录再关旧窗口。"
+  echo "不要先关当前窗口；新连接验证通过前保留旧放行，能登录再关旧窗口。"
   if [ "$rc" -eq 0 ]; then
     echo "回滚完成并验证。恢复前现状快照保留：$pre_dir"
     _exec_hist "snapshot" "restore-ok" "$(basename "$dir")"
@@ -8205,7 +8448,7 @@ _run_oneclick_locked() {
           esac
         elif [ "$(_d D_FW unknown)" = "ufw-active" ]; then
           _exec_print_step_header "$n" "UFW 已启用但目标核对未通过，进屏核对说明"
-          echo "  提醒：UFW 已启用但目标核对未通过：$_EXEC_TARGET_REASON，这步不当已符合，进屏核对说明。"
+          case "$_EXEC_TARGET_REASON" in 严重警告*) _exec_print_danger "$_EXEC_TARGET_REASON。这步不当已符合，不要关当前窗口。" 2 ;; *) echo "  提醒：UFW 已启用但目标核对未通过：$_EXEC_TARGET_REASON，这步不当已符合，进屏核对说明。" ;; esac
           _EXEC_STEP_CONFIRMED="yes"; _exec_run_step "$title" "$fn" "$key" "apply"; rc=$?
         elif _exec_ufw_block_reason >/dev/null && [ "${_EXEC_UFW_BLOCK_STATE:-}" = "unknown" ]; then
           _exec_print_step_header "$n" "防火墙状态证据不足，先核对说明，不给选项误导"

@@ -1530,7 +1530,9 @@ echo 1 > "$FAKE_STATE/ufw-active"
 D_FW="ufw-active"; D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
 out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "0" "$rc" "UFW 已开有 Docker 仍不关只提示"
-if [ -s "$FAKE_STATE/ufw-rules" ]; then not_ok "UFW 已开不动规则（Docker）"; else ok "UFW 已开不动规则（Docker）"; fi
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW Anywhere" "UFW 封死一键补 SSH 放行（Docker）"
+if grep -q "8080" "$FAKE_STATE/ufw-rules"; then not_ok "UFW Docker业务端口不擅自放行"; else ok "UFW Docker业务端口不擅自放行"; fi
+assert_contains "$out" "Docker" "UFW Docker绕过明示"
 reset_case
 touch "$FAKE_STATE/fail-ufw-enable"
 out=$(printf 'y\n' | step_ufw 2>&1); rc=$?
@@ -2701,7 +2703,7 @@ printf 'Accepted publickey for root from 203.0.113.9 port 54322 ssh2\n' > "$FAKE
 assert_eq "yes" "$(_exec_ssh_second_conn_evidence 2222 publickey root existing)" "5.0.1 关旧后已存在第二连接认账"
 assert_eq "no" "$(_exec_ssh_second_conn_evidence 2222 publickey root)" "5.0.1 非关旧事务仍要求新连接"
 SSH_CONNECTION="203.0.113.9 54321 198.51.100.2 22"
-assert_contains "$(_exec_ssh_login_example 35280)" "ssh -p 35280" "5.0.1 登录命令示例含新端口"
+assert_contains "$(_exec_ssh_login_example 35280)" "ControlMaster=no -o ControlPath=none -p 35280" "5.0.1 登录命令示例含新端口"
 assert_contains "$(_exec_ssh_login_example 35280)" "198.51.100.2" "5.0.1 登录命令示例含服务器地址"
 # 5.0.1 5355 对外监听也是系统 LLMNR，不进保留清单
 reset_case
@@ -3186,6 +3188,8 @@ echo 1 > "$FAKE_STATE/ufw-active"; touch "$FAKE_STATE/fail2ban-active"
 out=$(
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329
+  _exec_ssh_second_conn_evidence() { echo yes; }
   printf 'y\n' | exec_snapshot_restore "$snap_dir" 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "5.2.0 快照回滚成功"
@@ -3684,6 +3688,81 @@ _EXEC_RESULTS=(); _EXEC_RESULT_STATES=(); _EXEC_RESULT_KEYS=(); _EXEC_RESULT_PLA
 out=$(_exec_handover_emit 2>&1); rc=$?
 assert_eq "1" "$rc" "审阅 交接单落盘失败返回失败"
 assert_contains "$out" "交接单没存成" "审阅 交接单落盘失败明说"
+
+
+# 入口不变式守卫：封死判定/双栈/DENY遮蔽/Docker明示/socket端口
+reset_case; set_d_defaults
+echo 1 > "$FAKE_STATE/ufw-active"; : > "$FAKE_STATE/ufw-rules"
+D_SSH_PORTS=22; D_FW=ufw-active; D_SSH_PORTS_CONFIDENCE=confirmed; D_DOCKER_PUBLISHED=none
+_exec_entry_invariant_check 22; rc=$?
+assert_eq "1" "$rc" "守卫 UFW启用SSH无放行封死rc1"
+assert_eq "22" "$_EXEC_UFW_SSH_DANGER" "守卫 封死端口记录"
+if _exec_step7_target_ok; then not_ok "守卫 第7步封死不当已符合"; else ok "守卫 第7步封死不当已符合"; fi
+assert_contains "$_EXEC_TARGET_REASON" "严重警告" "守卫 第7步红色严重警告文案"
+printf '22/tcp DENY Anywhere\n22/tcp ALLOW Anywhere\n' > "$FAKE_STATE/ufw-rules"
+_exec_entry_invariant_check 22; rc=$?
+assert_eq "1" "$rc" "守卫 DENY遮蔽封死"
+printf '22/tcp ALLOW Anywhere\n' > "$FAKE_STATE/ufw-rules"
+mkdir -p "$VPSDAZI_SYSROOT/etc/default"; printf 'IPV6=yes\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+D_IPV6_GLOBAL=yes
+_exec_entry_invariant_check 22; rc=$?
+assert_eq "1" "$rc" "守卫 双栈缺IPv6放行封死"
+printf '22/tcp (v6) ALLOW Anywhere (v6)\n' >> "$FAKE_STATE/ufw-rules"
+D_DOCKER_PUBLISHED="22,8443"
+_exec_entry_invariant_check 22; rc=$?
+assert_eq "0" "$rc" "守卫 双栈齐全通过"
+assert_contains "$_EXEC_ENTRY_DOCKER_NOTE" "不算 SSH 放行证据" "守卫 Docker绕过明示不算放行"
+: > "$FAKE_STATE/ufw-rules"; D_IPV6_GLOBAL=no; printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+_exec_entry_invariant_check 27182; rc=$?
+assert_eq "1" "$rc" "守卫 socket端口无放行封死"
+# 回滚顺序：先加旧放行验证，新连接未验证保留新放行不删
+reset_case; set_d_defaults
+echo 1 > "$FAKE_STATE/ufw-active"
+printf '27182/tcp ALLOW Anywhere\n' > "$FAKE_STATE/ufw-rules"
+mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
+printf 'Port 22\n' > "$WORK/rb-backup.conf"
+printf 'Port 22\nPort 27182\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
+_EXEC_SSH_FW_TYPE=ufw; _EXEC_SSH_UFW_V4_PRE=no; _EXEC_SSH_UFW_V4_ADDED=yes; _EXEC_SSH_UFW_V6_PRE=na; _EXEC_SSH_UFW_V6_ADDED=""
+_EXEC_SSH_PEERS_BEFORE="203.0.113.9:54321"; _EXEC_SSH_SNAPSHOT_EPOCH=$(date +%s)
+printf 'ESTAB 0 0 10.0.0.2:22 203.0.113.9:54321\n' > "$FAKE_STATE/peer-custom"
+: > "$FAKE_STATE/journal-accepted"
+out=$(_exec_ssh_port_rollback "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "$WORK/rb-backup.conf" 27182 yes 22 2>&1)
+assert_contains "$out" "保留新端口 27182 放行不删" "回滚 新连接未验证保留旧放行"
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW Anywhere" "回滚 先加旧端口放行"
+assert_file_contains "$FAKE_STATE/ufw-rules" "27182/tcp ALLOW Anywhere" "回滚 新放行未删"
+# 安全网恢复命令：先加旧放行、关旧 extra空也重加
+reset_case; set_d_defaults
+printf 'Port 22\n' > "$WORK/sn-backup.conf"
+_EXEC_SAFETY_EXPECT_PORTS="22,27182"; _EXEC_SAFETY_FW_VERIFY_CMD=""
+_exec_ssh_safety_net_arm "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "$WORK/sn-backup.conf" "ssh-port-close" "" >/dev/null 2>&1
+_sn_cmd=$(sed -n 's/^restore_cmd=//p' "$(_exec_ssh_state_file ssh-port-close)")
+assert_contains "$_sn_cmd" "ufw allow 22/tcp" "安全网 关旧恢复重加旧放行"
+assert_contains "$_sn_cmd" "ufw allow 27182/tcp" "安全网 关旧恢复重加新放行"
+case "$_sn_cmd" in *"ufw allow 22/tcp"*"ss -tln"*) ok "安全网 先加放行后验监听顺序" ;; *) not_ok "安全网 先加放行后验监听顺序" ;; esac
+# 快照恢复未验证新连接：不报完成、保留当前放行
+reset_case; set_d_defaults
+_exec_snapshot_capture "oneclick"; snap_dir="$_EXEC_SNAPSHOT_DIR"
+echo 1 > "$FAKE_STATE/ufw-active"; printf '22/tcp ALLOW Anywhere\n' > "$FAKE_STATE/ufw-rules"
+sed -i 's/^ufw_enabled=.*/ufw_enabled=yes/; s/^fail2ban_active=.*/fail2ban_active=no/; s/^apt_daily_timer=.*/apt_daily_timer=disabled/; s/^apt_daily_upgrade_timer=.*/apt_daily_upgrade_timer=disabled/' "$snap_dir/meta.txt"
+out=$(
+  # shellcheck disable=SC2329
+  detect_collect() { set_d_defaults; D_FW=ufw-active; }
+  printf 'y\n' | exec_snapshot_restore "$snap_dir" 2>&1
+); rc=$?
+assert_eq "1" "$rc" "快照 新连接未验证不算完成"
+assert_contains "$out" "保留当前端口 22 放行不删" "快照 未验证保留旧放行"
+case "$out" in *"回滚完成并验证"*) not_ok "快照 未验证不报完成" ;; *) ok "快照 未验证不报完成" ;; esac
+# 规则所有权：只删自有全来源放行，用户来源限定/业务/未知规则保留
+reset_case; set_d_defaults
+echo 1 > "$FAKE_STATE/ufw-active"
+printf '22/tcp ALLOW 203.0.113.0/24\n22/tcp ALLOW Anywhere\n8443/tcp ALLOW Anywhere\n9000/udp ALLOW Anywhere\n' > "$FAKE_STATE/ufw-rules"
+_exec_ufw_delete_allow_rules 22 tcp v4only; rc=$?
+assert_eq "0" "$rc" "所有权 只删全来源SSH放行"
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW 203.0.113.0/24" "所有权 来源限定用户规则保留"
+assert_file_contains "$FAKE_STATE/ufw-rules" "8443/tcp ALLOW Anywhere" "所有权 业务规则保留"
+assert_file_contains "$FAKE_STATE/ufw-rules" "9000/udp ALLOW Anywhere" "所有权 未知协议规则保留"
+assert_contains "$(_exec_ssh_login_example 27182)" "ControlMaster=no" "外部验证 新连接禁用ControlMaster复用"
+assert_contains "$(_exec_ssh_login_example 27182)" "ControlPath=none" "外部验证 新连接禁用ControlPath复用"
 
 # ---------- 汇总 ----------
 echo ""

@@ -359,6 +359,25 @@ cmd_doctor() {
       echo "警告：服务器上还留着临时私钥目录 $_kd。下载私钥到自己电脑后删掉整个目录：rm -rf $_kd"
     done
   done
+  # 失联级危险四态：正常/封死/无法确认/UFW未启用
+  if declare -F detect_collect >/dev/null 2>&1; then detect_collect >/dev/null 2>&1 || true; fi
+  if declare -F _exec_entry_invariant_check >/dev/null 2>&1; then
+    _exec_entry_invariant_check "$(_d D_SSH_PORTS unknown)"; _ufw_ssh_rc=$?
+    if [ "$_ufw_ssh_rc" -eq 1 ]; then
+      if declare -F _exec_print_danger >/dev/null 2>&1; then
+        _exec_print_danger "SSH 入口状态：封死。严重警告：UFW 已启用，但当前 SSH 端口 ${_EXEC_UFW_SSH_DANGER} 没有有效放行（或被 DENY/REJECT 遮蔽），新连接会被防火墙拦住，有失联风险。不要关当前窗口，先在当前窗口执行 ufw allow ${_EXEC_UFW_SSH_DANGER%%,*}/tcp 并用 ufw status numbered 核对 ALLOW 行，再另开终端验证能登录。doctor 只读不改系统；运行 vpsdazi 首页按 f 可一键补放行。" 0
+      else
+        echo "SSH 入口状态：封死。严重警告：UFW 已启用，但当前 SSH 端口 ${_EXEC_UFW_SSH_DANGER} 没有有效放行，新连接会被拦，有失联风险。不要关当前窗口，先 ufw allow ${_EXEC_UFW_SSH_DANGER%%,*}/tcp 再另开终端验证。"
+      fi
+      [ -n "${_EXEC_ENTRY_DOCKER_NOTE:-}" ] && echo "$_EXEC_ENTRY_DOCKER_NOTE"
+    elif [ "$_ufw_ssh_rc" -eq 2 ]; then
+      echo "SSH 入口状态：无法确认（SSH 端口或 UFW 状态读不到），不当正常；手动 ufw status numbered 核对当前 SSH 端口有 ALLOW 行。"
+    elif [ "$(_d D_FW unknown)" = "ufw-active" ]; then
+      echo "SSH 入口状态：正常（UFW 已启用且当前 SSH 端口放行齐全，已核对）。"
+    else
+      echo "SSH 入口状态：UFW 未启用（本机这层不拦，云安全组另算）。"
+    fi
+  fi
   echo "系统：$(uname -srm 2>/dev/null || echo 无法确认)"
   echo "自检完成：以上只读，没有改动。"
 }
@@ -572,6 +591,10 @@ menu_main() {
           if cmd_uninstall; then return 0; fi
           ui_pause; break ;;
         h|H) ui_home_detail; ui_pause; break ;;
+        f|F)
+          if declare -F detect_collect >/dev/null 2>&1; then detect_collect >/dev/null 2>&1 || true; fi
+          if declare -F _exec_entry_fix_offer >/dev/null 2>&1; then _exec_entry_fix_offer "$(_d D_SSH_PORTS unknown)" || true; fi
+          ui_pause; break ;;
         d|D)
           echo "按症状排查：1 慢  2 磁盘满  3 面板打不开  4 线路差  5 SSH 连不上  6 IPv6  7 重启后异常  8 OOM 被杀（回车返回）"
           printf '请选择：'; IFS= read -r _dg || _dg=""
