@@ -98,6 +98,10 @@ render_plan() {
   COLUMNS="$1" bash -c '
     source core/detect.sh; source core/state.sh; source core/rules.sh
     source core/exec.sh; source core/ui.sh
+    # 夹具隔离：debian13-new 的 ufw 在缺失包名单里，方案屏按
+    # command -v ufw 区分未安装/已装没开；CI runner 装有真 ufw
+    # 会串入宿主状态，桩定未安装，基准不迁就 runner 环境。
+    command() { if [ "$*" = "-v ufw" ]; then return 1; else builtin command "$@"; fi; }
     detect_collect
     _exec_check_base_packages() { _EXEC_PKG_CHECK=ok; _EXEC_MISSING_PKGS=(curl wget ufw); }
     _exec_unattended_effective() { _EXEC_UU_PERIODIC=off; _EXEC_UU_LOCKS=not-ok; }
@@ -127,6 +131,7 @@ render_result() {
   COLUMNS="$1" bash -c '
     source core/detect.sh; source core/state.sh; source core/rules.sh
     source core/exec.sh; source core/ui.sh
+    command() { if [ "$*" = "-v ufw" ]; then return 1; else builtin command "$@"; fi; }
     detect_collect
     detect_collect() { :; }
     baseline_save() { return 0; }
