@@ -3542,9 +3542,10 @@ rm -f "$FAKEBIN/iptables" "$FAKEBIN/ip6tables"; hash -r
 # P0-01 UFW 异常收集：三类命中走第二连接，简单场景仍自动
 reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ufw"
-printf -- '-A ufw-before-input -i lo -j ACCEPT\n-A ufw-before-input -m conntrack --ctstate INVALID -j DROP\n' > "$VPSDAZI_SYSROOT/etc/ufw/before.rules"
+printf -- '-A ufw-before-input -i lo -j ACCEPT\n-A ufw-before-input -m conntrack --ctstate INVALID -j DROP\n-A ufw-not-local -j DROP\n' > "$VPSDAZI_SYSROOT/etc/ufw/before.rules"
+printf -- '-A ufw6-before-input -m rt --rt-type 0 -j DROP\n-A ufw6-before-input -m conntrack --ctstate INVALID -j DROP\n' > "$VPSDAZI_SYSROOT/etc/ufw/before6.rules"
 printf '### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in\n-A ufw-user-input -p tcp --dport 22 -j ACCEPT\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
-assert_eq "" "$(_exec_ufw_saved_anomalies 22 '22/tcp ALLOW IN Anywhere')" "C1 P0-01 简单场景无异常（库存INVALID不算）"
+assert_eq "" "$(_exec_ufw_saved_anomalies 22 '22/tcp ALLOW IN Anywhere')" "C1 P0-01 简单场景无异常（库存INVALID/not-local/rt-type不算）"
 printf '### tuple ### deny tcp 23 0.0.0.0/0 any 0.0.0.0/0 in\n' >> "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
 assert_contains "$(_exec_ufw_saved_anomalies 22 '')" "DENY/REJECT" "C1 P0-01 已保存 DENY 命中异常"
 reset_case
@@ -3568,7 +3569,8 @@ assert_exists "$VPSDAZI_STATE_DIR/ufw-disable.state" "C1 P0-01 异常保留安�
 # 集成：库存 before.rules 简单场景仍直接生效
 reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ufw"
-printf -- '-A ufw-before-input -i lo -j ACCEPT\n-A ufw-before-input -m conntrack --ctstate INVALID -j DROP\n' > "$VPSDAZI_SYSROOT/etc/ufw/before.rules"
+printf -- '-A ufw-before-input -i lo -j ACCEPT\n-A ufw-before-input -m conntrack --ctstate INVALID -j DROP\n-A ufw-not-local -j DROP\n' > "$VPSDAZI_SYSROOT/etc/ufw/before.rules"
+printf -- '-A ufw6-before-input -m rt --rt-type 0 -j DROP\n' > "$VPSDAZI_SYSROOT/etc/ufw/before6.rules"
 out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "0" "$rc" "C1 P0-01 简单场景启用成功"
 assert_contains "$out" "规则核对全通过" "C1 P0-01 简单场景仍自动生效不验证"

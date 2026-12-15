@@ -4641,8 +4641,12 @@ _exec_ufw_saved_anomalies() { # ssh_ports_csv [status_out]
   done
   for f in before.rules after.rules before6.rules after6.rules; do
     p=$(sysroot_path "/etc/ufw/$f")
+    # 库存默认拦截不算自定义（真机 Debian 13 实测）：INVALID 丢弃、
+    # ufw-not-local 链、IPv6 rt-type 0 源路由丢弃，都是 UFW 出厂规则。
     if [ -r "$p" ] && grep -E '^-A .* -j (DROP|REJECT)( |$)' "$p" 2>/dev/null \
-         | grep -vq -- '--ctstate INVALID'; then
+         | grep -v -- '--ctstate INVALID' \
+         | grep -v '^-A ufw-not-local ' \
+         | grep -vq -- '--rt-type 0'; then
       out="${out:+$out、}$f 有自定义拦截规则（DROP/REJECT，排在用户规则前后）"
       break
     fi
