@@ -29,7 +29,7 @@ set -eu
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
 VPSDAZI_RELEASE_VERSION="5.2.0"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="dee64b6ad6e3f1acf00737de2d379fc75bdabb91"
+VPSDAZI_PIN_COMMIT="443172206d85c433b7a7d3c4499b80973cf8ff39"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
@@ -40,10 +40,10 @@ README.md 45bd6bc976f413ccaeb20633277cfe89467714f3eff13df82d8a1a349d4e586e
 bin/vpsdazi 9da7547c22639fc22cd77af0ba3bc48977949e8c1b827208c000f959cbf1f45e
 catalog/locks.tsv cf40420c67d4e51fc2222f66eb2c96dd72d6f7e1553b65300deccac600bd223d
 catalog/tools.tsv 978ebab7b9f99661367cfc605681f6a5ccdf9fc8610ecc457ce3a974b35306c0
-core/commands.sh 22926fe9a52a9eab51be424e5bf0cd6eae1d607e1d7c536a03edf3f2898fadef
+core/commands.sh b02bc31110d4398ecb9744d34d86af2495202eee7b8d1beac475dcc70c64a3ab
 core/detect.sh ef9b3c106294f33f68908b75ae0fff3f215fe8471f33c5d7dee78f52969540cb
 core/diagnostics.sh 9640590102e4558bf5f2009a5aaad0d6ed51565ee6fff53ed6b73f71e726d1da
-core/exec.sh b8a72684699057bf5c73b13db30e06fd189b63a06b7cb62f25273a13cff8500b
+core/exec.sh 3d4de41c804477830e9ba9ce4c0dde5a57a7af7bb9d6b7cf0bff608da6db6f8e
 core/rules.sh ec2c726ffaf21ca94fa23799fd7e9703643e6a55d23beed34783d9966857e65b
 core/state.sh cd360be8e0733b8ff847bf277e25b50384385679d59566a33b1598919850d8a0
 core/toolbox.sh d338c69ff520cdcb685f02366bc233f7bada3818841c01aafa254bf5321e4389
