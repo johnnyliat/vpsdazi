@@ -1,5 +1,5 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 6.1.7 一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 6.1.8 一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到独立版本目录、原子切换 current、
 #       切换后自检（--version + doctor），打开中文菜单。
@@ -27,9 +27,9 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="6.1.7"
+VPSDAZI_RELEASE_VERSION="6.1.8"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="4fe7a1583d6a286d88e0192747a023fceae11eac"
+VPSDAZI_PIN_COMMIT="8e71e04bd4346c4b3dc6a72a9bbee03d77ccc8af"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
@@ -37,17 +37,17 @@ MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
 README.md 6c902f267797a8f10b158706a8a7baeb9e1e93ef3b64ac8d8a6f6f73cdf06ce2
-bin/vpsdazi c8af38b6f44b14fb96276c59d2088e8c335a369ed53dce5879baa908737fc7ed
+bin/vpsdazi 68a3c2205618e1be59dfd57fa6587d16ef33cadebe52517222fc74ada7410258
 catalog/locks.tsv cf40420c67d4e51fc2222f66eb2c96dd72d6f7e1553b65300deccac600bd223d
 catalog/tools.tsv cb6d26382d9a8f30c3dc9e4d74347a0ee7a1ee7b7729f69aa5070ba5d3b9ecdd
 core/commands.sh 96c1e9e132217eb6cca9a79ce0fbf657909fc895bea231426a325525cdd82cec
 core/detect.sh e851076b7d02a165381af1e4c73ba27b2c56d125ba3e103d83a8fd470ea13cd2
 core/diagnostics.sh 935fca1299124d5272c91fa734224235f0f71871be9ad828130c7623008aeb28
-core/exec.sh bc9c5ebdbd94b8fa2c6a3cfe856f7e9a1c40831c084a28e4271a6507799d68d8
+core/exec.sh 96c87bb86a76c7efdefdc0efce15b2d7e7cebbf8b2047d3016fc3082ee3d610f
 core/rules.sh dc18e5c90b53e929cd47f6ce39f62d1aa692b2c2fa2efb316d8b7f87e9493d60
 core/state.sh fe82e54378a07a835fcd17ab5147984fe92d1d1fd1c9ae4b770d042693788833
-core/toolbox.sh 9c48db4acbba977cbf8897a2e711ebbc3e561a90de7756c072fe42fb7f1b55c8
-core/ui.sh 9c5829ad2fd7e2d1cbc518c64722641d8506d2dfd93030f52bc4ac8ced83539c
+core/toolbox.sh 668fda4ce509204dae64a6984af1695adaeec71047ec5bf39f72211467f39fd6
+core/ui.sh c35140561ded9413b5b07981f0cdbd9f8d5c5106d3aebd91cd84ec9831f5690e
 docs/ONECLICK_DESIGN.md 14bc6fc5fe77f6cedbfea2ca2cf47ee51d892b6c4c06044cf9a55620315dbcbb
 docs/TEST_MATRIX.md 7fafdd1900298079ea8529f60950912a9175cd5af398dd1339c063408b383230
 docs/V6_HANDOFF.md 9aa57a1718dadf0cfc98746b8fb66e0d27f9504ddbe1032a263387e25fc1bf51
