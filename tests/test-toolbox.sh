@@ -1402,9 +1402,12 @@ _b_menu() { # $1=id $2=unit(yes/no)
   (
     export VPSDAZI_SYSROOT="$_B_TMP/sysroot"
     if [ "$2" = yes ]; then
+      # shellcheck disable=SC2329 # 测试桩，由被测代码间接调用
       systemctl() { case "$1" in cat) return 0 ;; is-active) echo active ;; is-enabled) echo enabled ;; *) return 0 ;; esac; }
+      # shellcheck disable=SC2329 # 测试桩，由被测代码间接调用
       tool_unit_is_ours() { return 0; }
     else
+      # shellcheck disable=SC2329 # 测试桩，由被测代码间接调用
       systemctl() { case "$1" in cat) return 1 ;; is-active) echo inactive ;; is-enabled) echo disabled ;; *) return 0 ;; esac; }
     fi
     printf '0\n' | tool_archive_installed_menu "$1" 2>&1

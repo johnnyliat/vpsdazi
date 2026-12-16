@@ -3570,7 +3570,7 @@ assert_eq "2" "$rc" "C1 P0-03 .ssh 软链接粘贴公钥被拒"
 assert_contains "$out" "拒绝写入" "C1 P0-03 .ssh 软链接明说拒绝"
 assert_absent "$WORK/elsewhere/authorized_keys" "C1 P0-03 公钥没写穿到链接目标"
 reset_case
-mkdir -p "$WORK/elsewhere2"; rm -rf "$VPSDAZI_SYSROOT/root"
+mkdir -p "$WORK/elsewhere2"; rm -rf "${VPSDAZI_SYSROOT:?}/root"
 ln -s "$WORK/elsewhere2" "$VPSDAZI_SYSROOT/root"
 if _exec_ak_write_path_safe 2>/dev/null; then not_ok "C1 P0-03 家目录软链接拒绝"; else ok "C1 P0-03 家目录软链接拒绝"; fi
 reset_case
