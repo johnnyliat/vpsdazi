@@ -206,12 +206,36 @@ ui_logo_paint() { # $1=文本 $2=段号0-6
       esac ;;
   esac
 }
+# 首页框右端列（1 起）：以菜单最长说明行右端为基准（说明缩进
+# 7 列与标题首字同列 + 说明显示宽），Logo/副标题/上下横线右端
+# 与之同列，整页像一个框；终端更窄时按终端宽收窄不溢出。
+ui_home_frame_right() {
+  local w right=0 item desc dw
+  w=$(ui_width)
+  for item in "${UI_HOME_ITEMS[@]}"; do
+    desc="${item##*|}"
+    dw=$(ui_text_width "$desc")
+    [ $((7 + dw)) -gt "$right" ] && right=$((7 + dw))
+  done
+  [ "$right" -gt "$w" ] && right="$w"
+  printf '%s\n' "$right"
+}
+# Logo 基础块宽 71 列（左缩进 2 + 字形 69）；框更宽时把多出
+# 列数均匀加到七字母之间的六个字距，左端不动、右端贴框。
+_UI_LOGO_EXTRA=0
 ui_logo_line() { # 七段（每字母一段）渐变拼一行，$1=左缩进
-  local pad="$1"; shift
+  local pad="$1" i gap spaces; shift
   printf '%s' "$pad"
-  ui_logo_paint "$1" 0; ui_logo_paint "$2" 1; ui_logo_paint "$3" 2
-  ui_logo_paint "$4" 3; ui_logo_paint "$5" 4; ui_logo_paint "$6" 5
-  ui_logo_paint "$7" 6; printf '\n'
+  for i in 1 2 3 4 5 6 7; do
+    if [ "$i" -gt 1 ]; then
+      gap=$((_UI_LOGO_EXTRA / 6))
+      [ $((i - 1)) -le $((_UI_LOGO_EXTRA % 6)) ] && gap=$((gap + 1))
+      printf -v spaces '%*s' "$gap" ''
+      printf '%s' "$spaces"
+    fi
+    ui_logo_paint "${!i}" $((i - 1))
+  done
+  printf '\n'
 }
 # 副标题逐字渐变：柔和蓝->紫->粉->橙->黄（与 Logo 同色标），按显示宽度插值；
 # 256 色终端按位置分段近似，无颜色原样输出。ANSI 不计宽度。
@@ -272,19 +296,40 @@ ui_gradient_line() { # $1=文本 $2=左缩进空格数
   }'
 }
 ui_logo() {
-  local w subtitle
+  local w subtitle frame extra
   w=$(ui_width)
+  frame=$(ui_home_frame_right)
   subtitle="VPS搭子  ·  从新机开箱到日常运维， 陪你把  VPS  用得更省心  ·  v$(ui_version)"
-  if [ "$w" -ge 71 ]; then
+  if [ "$frame" -ge 71 ]; then
+    extra=$((frame - 71))
+    _UI_LOGO_EXTRA="$extra"
+    # 副标题基础宽 71 列（含左缩进 2）：多出列数均匀加到六处
+    # 双空格间距，文案不动，右端与框同列。
+    if [ "$extra" -gt 0 ]; then
+      local _parts=() _rest="$subtitle" _i _gap _joined=""
+      while case "$_rest" in *'  '*) true ;; *) false ;; esac; do
+        _parts+=("${_rest%%  *}"); _rest="${_rest#*  }"
+      done
+      _parts+=("$_rest")
+      for _i in "${!_parts[@]}"; do
+        if [ "$_i" -gt 0 ]; then
+          _gap=$((2 + extra / 6))
+          [ "$_i" -le $((extra % 6)) ] && _gap=$((_gap + 1))
+          printf -v _joined '%s%*s' "$_joined" "$_gap" ''
+        fi
+        _joined="$_joined${_parts[$_i]}"
+      done
+      subtitle="$_joined"
+    fi
     # li 参考源码字形：七字母等高 5 行、共 69 列，
     # 与副标题/分隔线等宽；柔和蓝紫粉橙黄渐变按字母分段。
     # shellcheck disable=SC1003 # 字形反斜杠为单引号字面量
-    ui_logo_line '  ' ' _    __' '    _____ ' '    _____ ' '    ____  ' '    _____ ' '    _____ ' '     _____ '
-    ui_logo_line '  ' '| |  / /' '   / __  /' '   / ___/ ' '   / __ \ ' '   / __  /' '   /__  / ' '    /_  _/ '
+    ui_logo_line '  ' ' _    __' '    _____ ' '    _____ ' '    ____  ' '    _____ ' '    _____ ' '      _____'
+    ui_logo_line '  ' '| |  / /' '   / __  /' '   / ___/ ' '   / __ \ ' '   / __  /' '   /__  / ' '     /_  _/'
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '     / /  ' '     / /   '
-    ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '    / /__ ' '   _/ /_   '
-    ui_logo_line '  ' '|___/   ' '/_/       ' ' /____/   ' '/_____/   ' '/_/ /_/   ' '   /____/ ' '  /____/   '
+    ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '     / /  ' '      / /  '
+    ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '     / /__' '    _/ /_  '
+    ui_logo_line '  ' '|___/   ' '/_/       ' ' /____/   ' '/_____/   ' '/_/ /_/   ' '   /____/ ' '   /____/  '
     echo ""
     ui_gradient_line "$subtitle" 2
   else
@@ -299,7 +344,7 @@ ui_logo() {
   # 信息区紧随分隔线，不再各加空行（删三处大空行中的两处；
   # 信息区分隔线后 1 空行进菜单、菜单组间 1 空行、[0]/[U] 前
   # 1 空行在 ui_home/ui_home_menu_items 里保持）。
-  if [ "$w" -ge 71 ]; then ui_rule 69 2; else ui_rule; fi
+  if [ "$frame" -ge 71 ]; then ui_rule $((frame - 2)) 2; else ui_rule; fi
 }
 # 颜色语义单一来源（6.1.1 定版，黑底）：标题/推荐纯白粗体、正文
 # 中灰、提示亮黄粗体、成功亮绿、危险亮红粗体、分隔线深灰。
@@ -425,10 +470,12 @@ ui_option() {
   return 0
 }
 ui_menu_item() { # 编号 标题 [说明] [recommended|danger]
-  local n="$1" label="$2" desc="${3:-}" kind="${4:-}"
+  local n="$1" label="$2" desc="${3:-}" kind="${4:-}" lead=0
   ui_option "$n" "$label" "$kind"
-  # 说明与标题文本同列起排（单字编号即原 6 列，两位编号顺延 1 列）
-  [ -z "$desc" ] || ui_paint '2' "$desc" $((5 + ${#n}))
+  # 说明首字与标题首字同列起排：标题自带前导空格（如首页两空格）
+  # 一并计入缩进，折行续行同列；无前导空格时即原 6 列。
+  while [ "${label:lead:1}" = ' ' ]; do lead=$((lead + 1)); done
+  [ -z "$desc" ] || ui_paint '2' "$desc" $((5 + ${#n} + lead))
   return 0
 }
 # 双列菜单同行两项（工具箱分类页）：左列定宽、右列紧随，整行
@@ -479,7 +526,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-6.1.2}"
+  echo "${VPSDAZI_VERSION:-6.1.3}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -832,7 +879,8 @@ ui_home() {
     ui_home_info_row "TG" "t.me/JohnnyMsgBot"
     ui_home_info_row "GitHub" "johnnyliat/vpsdazi"
   fi
-  if [ "$(ui_width)" -ge 71 ]; then ui_rule 69 2; else ui_rule; fi
+  local _frame; _frame=$(ui_home_frame_right)
+  if [ "$_frame" -ge 71 ]; then ui_rule $((_frame - 2)) 2; else ui_rule; fi
   echo ""
   ui_home_menu_items
   if [ "$(id -u 2>/dev/null || echo 1000)" != "0" ]; then
