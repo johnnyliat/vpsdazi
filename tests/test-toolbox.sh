@@ -1398,7 +1398,7 @@ for _b in nezha-agent ddns-go caddy; do
   printf '#!/bin/sh\necho "%s 1.0"\n' "$_b" > "$_B_TMP/sysroot/usr/local/bin/$_b"
   chmod +x "$_B_TMP/sysroot/usr/local/bin/$_b"
 done
-_b_menu() { # $1=id $2=unit(yes/no)
+_b_menu() { # $1=id $2=unit(yes/no)；systemctl 等为测试桩，由被测菜单间接调用
   (
     export VPSDAZI_SYSROOT="$_B_TMP/sysroot"
     if [ "$2" = yes ]; then
