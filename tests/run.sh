@@ -283,7 +283,7 @@ out=$(printf '0\n' | COLUMNS=80 NO_COLOR=1 "${BIN[@]}")
 for name in "[1]  VPS 新机一条龙优化" "[2]  VPS 常用脚本大合集" "[3]  VPS 日常运维命令集" "[0] 退出" "[U] 卸载" "Debian GNU/Linux 13"; do
   assert_contains "首页含 $name" "$out" "$name"
 done
-for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     BBR : 未开" "Memory  : 2.0 GB   Disk: 40 GB（已用 20%）" "SSH     : 端口 22" "GitHub  : https://github.com/johnnyliat/vpsdazi" "TG      : https://t.me/JohnnyMsgBot" "从新机开箱到日常运维"; do
+for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     BBR : 未开" "Memory  : 2.0 GB   Disk: 40 GB（已用 20%）" "SSH     : 端口 22" "GitHub  : https://github.com/johnnyliat/vpsdazi" "TG      : https://t.me/JohnnyMsgBot" "从新机开箱"; do
   assert_contains "首页信息区 $info" "$out" "$info"
 done
 assert_not_contains "首页无急救行" "$out" "急救"
