@@ -1106,7 +1106,7 @@ B_TMP=$(mktemp -d)
 export VPSDAZI_TEST_MODE=1 VPSDAZI_STATE_DIR="$B_TMP/state" VPSDAZI_VERSION="5.1.1"
 unset VPSDAZI_NO_UPDATE_CHECK VPSDAZI_UPDATE_FIXTURE_FILE VPSDAZI_UPDATE_FIXTURE_FAIL VPSDAZI_TEST_TODAY
 out=$(tool_first_use_intro)
-case "$out" in *"回车等于选推荐项"*"跳过这步，不设置"*) ok "首次三句话内容齐" ;; *) bad "首次三句话内容齐（$out）" ;; esac
+case "$out" in *"检测到你是首次运行 VPS搭子"*"直接回车即可选用"*"选择「保持现状」即可"*) ok "首次三句话内容齐" ;; *) bad "首次三句话内容齐（$out）" ;; esac
 out=$(tool_first_use_intro)
 [ -z "$out" ] && ok "首次三句话只显示一次" || bad "首次三句话只显示一次（$out）"
 # 老用户：已有 history 记录、没有标记，升级后不重复显示

@@ -420,12 +420,12 @@ for w in 80 60 52 51 40; do
   if [ "$over" = "0" ]; then ok "Logo ${w}列不溢出"; else bad "Logo ${w}列不溢出（$over 行超宽）"; fi
 done
 out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
-assert_contains "Logo 副标题一行含版本" "$out" "VPS搭子   ·   从新机开箱到日常运维， 陪你把   VPS   用得更省心   ·   v$bin_ver"
+assert_contains "Logo 副标题一行含版本" "$out" "VPS搭子 · 从新机开箱   到日常运维，    陪你把    VPS    用得更省心 · v$bin_ver"
 assert_not_contains "Logo 版本不单独一行" "$out" "$(printf '\n  v%s\n' "$bin_ver")"
 assert_not_contains "Logo 无公共预览" "$out" "公共预览"
 assert_not_contains "副标题无旧文案" "$out" "陪您从新机"
 case "$out" in *$'\n\n  VPS搭子'*) ok "Logo 与副标题间有空行" ;; *) bad "Logo 与副标题间有空行" ;; esac
-case "$out" in *"用得更省心   ·   v$bin_ver"$'\n  ─'*) ok "副标题紧跟分隔线无空行" ;; *) bad "副标题紧跟分隔线无空行" ;; esac
+case "$out" in *"用得更省心 · v$bin_ver"$'\n  ─'*) ok "副标题紧跟分隔线无空行" ;; *) bad "副标题紧跟分隔线无空行" ;; esac
 case "$out" in *$'\n\n  ─'*) bad "副标题与分隔线间无旧空行" ;; *) ok "副标题与分隔线间无旧空行" ;; esac
 if grep -q '48;2;0;70;45' core/ui.sh bin/vpsdazi; then bad "菜单编号无方框背景"; else ok "菜单编号无方框背景"; fi
 if grep -q '1;38;2;255;255;255' core/ui.sh; then ok "菜单推荐纯白粗体无背景"; else bad "菜单推荐纯白粗体无背景"; fi
