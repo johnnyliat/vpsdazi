@@ -420,7 +420,7 @@ for w in 80 60 52 51 40; do
   if [ "$over" = "0" ]; then ok "Logo ${w}列不溢出"; else bad "Logo ${w}列不溢出（$over 行超宽）"; fi
 done
 out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
-assert_contains "Logo 副标题一行含版本" "$out" "VPS搭子 · 从 新 机 开 箱 到 日 常 运 维，陪 你 把 VPS 用 得 更 省 心 · v$bin_ver"
+assert_contains "Logo 副标题一行含版本" "$out" "VPS搭子 · 从 新 机 开 箱 到 日 常 运 维 陪 你 把 VPS 用 得 更 省 心 · v$bin_ver"
 assert_not_contains "Logo 版本不单独一行" "$out" "$(printf '\n  v%s\n' "$bin_ver")"
 assert_not_contains "Logo 无公共预览" "$out" "公共预览"
 assert_not_contains "副标题无旧文案" "$out" "陪您从新机"
