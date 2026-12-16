@@ -310,7 +310,8 @@ ui_logo() {
     _right=" · v$(ui_version)"
     local _units=(从新机开箱 到日常运维， 陪你把 VPS 用得更省心)
     _gaps=$((${#_units[@]} - 1))
-    _extra=$((frame - 2 - $(ui_text_width "$_left") - $(ui_text_width "$_right")))
+    # 两个「·」终端实际宽 1、ui_text_width 按 2 算，补回 2 列真等长
+    _extra=$((frame - 2 + 2 - $(ui_text_width "$_left") - $(ui_text_width "$_right")))
     for _i in "${!_units[@]}"; do _extra=$((_extra - $(ui_text_width "${_units[$_i]}"))); done
     [ "$_extra" -lt 0 ] && _extra=0
     for _i in "${!_units[@]}"; do
