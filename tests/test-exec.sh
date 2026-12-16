@@ -4308,7 +4308,7 @@ mkdir -p "$VPSDAZI_SYSROOT/etc"
 printf '127.0.0.1 localhost\n10.0.0.5 keepme\n' > "$VPSDAZI_SYSROOT/etc/hosts"
 out=$(
   # shellcheck disable=SC2329
-  cat() { case "$1" in *"/etc/hosts") return 1 ;; *) command cat "$@" ;; esac; }
+  cat() { if [[ "$1" == *"/etc/hosts" ]]; then return 1; fi; command cat "$@"; }
   _exec_fix_hostname_hosts 2>&1; echo "RC:$?"
 )
 assert_contains "$out" "RC:1" "C 六#23 hosts读失败返回失败"
@@ -4321,7 +4321,7 @@ printf 'UUID=root / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
 printf 'Filename\tType\tSize\tUsed\tPriority\n' > "$VPSDAZI_SYSROOT/proc/swaps"
 out=$(
   # shellcheck disable=SC2329
-  awk() { case " $* " in *"etc/fstab"*) return 1 ;; *) command awk "$@" ;; esac; }
+  awk() { if [[ " $* " == *"etc/fstab"* ]]; then return 1; fi; command awk "$@"; }
   step_swap 1024 2>&1; echo "RC:$?"
 )
 assert_contains "$out" "RC:1" "C 六#23 fstab读失败该步失败"
