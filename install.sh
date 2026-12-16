@@ -29,7 +29,7 @@ set -eu
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
 VPSDAZI_RELEASE_VERSION="6.1.5"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="3eaa804b05c830b86777d8113e3f7fbe0243259b"
+VPSDAZI_PIN_COMMIT="d68ac77ec0a076c40154c42fcab3ce2f7fd7d6c1"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
@@ -47,7 +47,7 @@ core/exec.sh bc9c5ebdbd94b8fa2c6a3cfe856f7e9a1c40831c084a28e4271a6507799d68d8
 core/rules.sh dc18e5c90b53e929cd47f6ce39f62d1aa692b2c2fa2efb316d8b7f87e9493d60
 core/state.sh fe82e54378a07a835fcd17ab5147984fe92d1d1fd1c9ae4b770d042693788833
 core/toolbox.sh 9c48db4acbba977cbf8897a2e711ebbc3e561a90de7756c072fe42fb7f1b55c8
-core/ui.sh eae006dc68cf8397b58560b0b02b055f8f5c7ce25254c644d2c94a5c360e6810
+core/ui.sh 9091092025c45700a5064c69d647d4c9d4c7fc93be80560be19930fbfb1fc208
 docs/ONECLICK_DESIGN.md 14bc6fc5fe77f6cedbfea2ca2cf47ee51d892b6c4c06044cf9a55620315dbcbb
 docs/TEST_MATRIX.md 7fafdd1900298079ea8529f60950912a9175cd5af398dd1339c063408b383230
 docs/V6_HANDOFF.md 9aa57a1718dadf0cfc98746b8fb66e0d27f9504ddbe1032a263387e25fc1bf51
