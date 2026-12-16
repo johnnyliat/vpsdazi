@@ -306,9 +306,10 @@ ui_logo() {
     # 副标题与 Logo/分隔线等宽（frame-2）、左右端对齐：两端
     # 「VPS搭子 ·」「· v版本号」紧挨不动，中间文字分段均等
     # 铺平拉长，间距按累计取整均匀分布，不集中在某一处。
-    local _left="VPS搭子 · " _right=" · v$(ui_version)"
+    local _left="VPS搭子 · " _right _mid="" _i _gap _extra _gaps
+    _right=" · v$(ui_version)"
     local _units=(从新机开箱 到日常运维， 陪你把 VPS 用得更省心)
-    local _mid="" _i _gap _extra _gaps=$((${#_units[@]} - 1))
+    _gaps=$((${#_units[@]} - 1))
     _extra=$((frame - 2 - $(ui_text_width "$_left") - $(ui_text_width "$_right")))
     for _i in "${!_units[@]}"; do _extra=$((_extra - $(ui_text_width "${_units[$_i]}"))); done
     [ "$_extra" -lt 0 ] && _extra=0
