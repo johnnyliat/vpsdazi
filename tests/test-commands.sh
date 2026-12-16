@@ -158,12 +158,13 @@ printf 'ss %s\n' "$*" >> "${FAKE_LOG:?}"
 [ -f "$S/ss_fail" ] && exit 1
 case "$*" in
   *established*)
+    _lp=$(head -n1 "$S/sshd_ports" 2>/dev/null); [ -n "$_lp" ] || _lp=27182
     if [ -f "$S/peer_seen" ]; then
-      echo "ESTAB 0 0 10.0.0.2:27182 203.0.113.99:54321"
-      echo "ESTAB 0 0 10.0.0.2:27182 203.0.113.99:5555"
+      echo "ESTAB 0 0 10.0.0.2:$_lp 203.0.113.99:54321"
+      echo "ESTAB 0 0 10.0.0.2:$_lp 203.0.113.99:5555"
     else
       touch "$S/peer_seen"
-      echo "ESTAB 0 0 10.0.0.2:27182 203.0.113.99:54321"
+      echo "ESTAB 0 0 10.0.0.2:$_lp 203.0.113.99:54321"
     fi
     exit 0 ;;
 esac
@@ -176,16 +177,43 @@ EOF
 # 已保存规则走 show added，默认策略读 /etc/default/ufw。
 cat > "$FAKEBIN/ufw" <<'EOF'
 #!/usr/bin/env bash
+# 假 UFW 按真机语义：IPV6=yes 时 allow/limit 同时写 v4+v6 行与
+# user6.rules tuple；IPV6=no 只写 v4；已存在 v4 缺 v6 时重跑同规则
+# 补 v6；delete 规格不存在返回非 0；show added 列全部已保存规则
+# （含 deny/limit/OpenSSH/ssh，v6 行不重复列）。
 S="${FAKE_STATE:?}"
 printf 'ufw %s\n' "$*" >> "${FAKE_LOG:?}"
 state=$(cat "$S/ufw_state" 2>/dev/null || echo inactive)
 rules="$S/ufw_rules"; touch "$rules"
-print_rules() { cat "$rules"; }
+tuple_file="${VPSDAZI_SYSROOT:-}/etc/ufw/user6.rules"
+ipv6_cfg=no
+if [ -n "${VPSDAZI_SYSROOT:-}" ] && grep -Eq '^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*"?yes"?' "$VPSDAZI_SYSROOT/etc/default/ufw" 2>/dev/null; then ipv6_cfg=yes; fi
+spec_proto() { case "$1" in OpenSSH|ssh) echo tcp ;; */*) echo "${1##*/}" ;; *) echo any ;; esac; }
+spec_port() { case "$1" in OpenSSH|ssh) echo 22 ;; */*) echo "${1%%/*}" ;; *) echo "$1" ;; esac; }
+tuple_line() { # verb spec：真机 tuple 形，应用名在 src 后 dir 前
+  case "$2" in
+    OpenSSH|ssh) printf '### tuple ### %s tcp 22 ::/0 any ::/0 %s - in' "$1" "$2" ;;
+    *) printf '### tuple ### %s %s %s ::/0 any ::/0 in' "$1" "$(spec_proto "$2")" "$(spec_port "$2")" ;;
+  esac
+}
+tuple_add() { # verb spec
+  [ "$ipv6_cfg" = yes ] || return 0
+  [ -f "$S/ufw_no_v6" ] && return 0
+  mkdir -p "$(dirname "$tuple_file")" 2>/dev/null || return 0
+  touch "$tuple_file"
+  local line; line=$(tuple_line "$1" "$2")
+  grep -Fxq "$line" "$tuple_file" 2>/dev/null || printf '%s\n' "$line" >> "$tuple_file"
+}
+tuple_del() { # verb spec
+  [ -f "$tuple_file" ] || return 0
+  local line; line=$(tuple_line "$1" "$2")
+  grep -Fxv "$line" "$tuple_file" > "$tuple_file.tmp" || true
+  mv "$tuple_file.tmp" "$tuple_file"
+}
 case "${1:-}" in
   show)
-    # show added: 已保存规则以 ufw allow 形式列出
     echo "Added user rules (see 'ufw status' for running firewall):"
-    awk '$2=="ALLOW" || $2=="LIMIT" {print "ufw allow " $1}' "$rules" | sort -u
+    awk '$2=="ALLOW"||$2=="LIMIT"||$2=="DENY"||$2=="REJECT" {print "ufw " tolower($2) " " $1}' "$rules" | sort -u
     exit 0 ;;
   status)
     if [ "$state" != "active" ]; then echo "Status: $state"; exit 0; fi
@@ -212,30 +240,41 @@ case "${1:-}" in
         echo ""
         echo "To                         Action      From"
         echo "--                         ------      ----"
-        print_rules
+        cat "$rules"
         ;;
     esac
     exit 0 ;;
-  allow)
-    spec="$2"; proto="${spec##*/}"
+  allow|limit)
+    verb="$1"; spec="$2"; proto="$(spec_proto "$spec")"
     if [ -f "$S/ufw_fail_allow" ] && [ "$(cat "$S/ufw_fail_allow")" = "$proto" ]; then
       echo "ERROR: fake allow failure" >&2; exit 1
     fi
-    if grep -q "^${spec} " "$rules"; then echo "Skipping adding existing rule"; exit 0; fi
-    printf '%s ALLOW Anywhere\n' "$spec" >> "$rules"
-    printf '%s (v6) ALLOW Anywhere (v6)\n' "$spec" >> "$rules"
-    echo "Rule added"
+    upper=$(printf '%s' "$verb" | tr '[:lower:]' '[:upper:]')
+    added=0
+    if ! grep -q "^${spec} ${upper} " "$rules"; then
+      printf '%s %s Anywhere\n' "$spec" "$upper" >> "$rules"; added=1
+    fi
+    if [ "$ipv6_cfg" = yes ] && [ ! -f "$S/ufw_no_v6" ] && ! grep -q "^${spec} (v6) ${upper} " "$rules"; then
+      printf '%s (v6) %s Anywhere (v6)\n' "$spec" "$upper" >> "$rules"; added=1
+    fi
+    tuple_add "$verb" "$spec"
+    if [ "$added" -eq 1 ]; then echo "Rule added"; else echo "Skipping adding existing rule"; fi
     exit 0 ;;
   --force)
     case "${2:-}" in
       delete)
-        # --force delete allow PORT/proto
-        spec="$4"; proto="${spec##*/}"
+        # --force delete allow|limit SPEC；规格不存在真机报错非 0
+        verb="$3"; spec="$4"; proto="$(spec_proto "$spec")"
         if [ -f "$S/ufw_fail_delete" ] && [ "$(cat "$S/ufw_fail_delete")" = "$proto" ]; then
           echo "ERROR: fake delete failure" >&2; exit 1
         fi
-        grep -v "^${spec} " "$rules" | grep -v "^${spec} (v6) " > "$rules.tmp" || true
+        upper=$(printf '%s' "$verb" | tr '[:lower:]' '[:upper:]')
+        if ! grep -q "^${spec} ${upper} " "$rules" && ! grep -q "^${spec} (v6) ${upper} " "$rules"; then
+          echo "ERROR: Could not delete non-existent rule" >&2; exit 1
+        fi
+        grep -v "^${spec} ${upper} " "$rules" | grep -v "^${spec} (v6) ${upper} " > "$rules.tmp" || true
         mv "$rules.tmp" "$rules"
+        [ "$ipv6_cfg" = yes ] && tuple_del "$verb" "$spec"
         echo "Rule deleted"
         exit 0 ;;
       enable)
@@ -646,7 +685,7 @@ set_os_ubuntu2404() {
 reset_state() {
   rm -rf "$FAKE_STATE" "$SYSROOT" "$VPSDAZI_STATE_DIR"
   mkdir -p "$FAKE_STATE/svc" "$FAKE_STATE/apt_installed"
-  mkdir -p "$SYSROOT/etc/default" "$SYSROOT/proc/net" "$SYSROOT/var/log" \
+  mkdir -p "$SYSROOT/etc/default" "$SYSROOT/etc/ufw" "$SYSROOT/proc/net" "$SYSROOT/var/log" \
            "$SYSROOT/var/run" "$SYSROOT/var/lib/dpkg" \
            "$SYSROOT/var/cache/apt/archives" \
            "$SYSROOT/usr/share/zoneinfo/Asia" \
@@ -675,6 +714,7 @@ reset_state() {
   put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n27182/tcp (v6) ALLOW Anywhere (v6)\n80/tcp ALLOW Anywhere\n80/tcp (v6) ALLOW Anywhere (v6)\n'
   put "$FAKE_STATE/ufw_default_in" 'deny\n'
   put "$SYSROOT/etc/default/ufw" 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n'
+  put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 27182 ::/0 any ::/0 in\n### tuple ### allow tcp 80 ::/0 any ::/0 in\n'
 
   # APT 默认：vim/openssl 已装，htop 可装未装，openssl/libssl3 可更新，锁空闲
   touch "$FAKE_STATE/apt_installed/vim" "$FAKE_STATE/apt_installed/openssl"
@@ -1262,7 +1302,7 @@ assert_log_not_contains "升级取消未真升级" 'apt-get upgrade -y'
 reset_state
 run_case 'y\n' vpscmd_pkg_upgrade
 assert_contains "升级成功" "$OUT" '操作成功'
-assert_log_contains "升级调用 apt-get upgrade -y" 'apt-get upgrade -y'
+assert_log_contains "升级带--no-remove+force-confold" 'apt-get upgrade -y --no-remove -o Dpkg::Options::=--force-confold'
 
 reset_state
 touch "$FAKE_STATE/apt_upgrade_keep"
@@ -1278,7 +1318,7 @@ assert_log_not_contains "无可升级未调用真升级" 'apt-get upgrade -y'
 reset_state
 run_case 'htop\ny\n' vpscmd_pkg_install
 assert_contains "安装软件成功" "$OUT" '操作成功'
-assert_log_contains "安装调用 apt-get install" 'apt-get install -y --no-remove -- htop'
+assert_log_contains "安装调用 apt-get install" 'apt-get -o Dpkg::Options::=--force-confold install -y --no-remove -- htop'
 if [ -f "$FAKE_STATE/apt_installed/htop" ]; then ok "安装后 dpkg 状态落盘"; else bad "安装后 dpkg 状态落盘"; fi
 
 reset_state
@@ -1720,7 +1760,7 @@ assert_log_not_contains "C2 预览Remv未真安装" 'apt-get install -y'
 reset_state
 run_case 'htop\ny\n' vpscmd_pkg_install
 assert_log_contains "C2 模拟带--no-remove" 'apt-get -s install --no-remove'
-assert_log_contains "C2 正式安装带--no-remove" 'apt-get install -y --no-remove -- htop'
+assert_log_contains "C2 正式安装带--no-remove+force-confold" 'apt-get -o Dpkg::Options::=--force-confold install -y --no-remove -- htop'
 
 # C6 UFW：IPV6=no+有全局IPv6，取消确认真不改配置
 reset_state
@@ -1735,9 +1775,11 @@ touch "$FAKE_STATE/ufw_enable_fail"
 run_case 'y\n' vpscmd_fw_ufw_enable
 assert_file_contains "C6 启用失败IPV6恢复no" "$SYSROOT/etc/default/ufw" 'IPV6=no'
 assert_contains "C6 启用失败说明已恢复" "$OUT" '已恢复'
-# C6 启用成功才改开 IPV6
+# C6 启用成功才改开 IPV6（IPV6=no 时期规则只有 v4、无 v6 tuple）
 reset_state
 put "$SYSROOT/etc/default/ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n80/tcp ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
 run_case 'y\n1\n' vpscmd_fw_ufw_enable
 assert_file_contains "C6 启用成功IPV6改yes" "$SYSROOT/etc/default/ufw" 'IPV6=yes'
 
@@ -1804,6 +1846,188 @@ assert_contains "审阅 遗留UFW state过期仍阻断启用" "$OUT" "仍待恢�
 assert_log_not_contains "审阅 遗留state未调用enable" '--force enable'
 if [ -f "$VPSDAZI_STATE_DIR/ufw-disable.state" ]; then ok "审阅 遗留state不删"; else bad "审阅 遗留state不删"; fi
 assert_not_contains "审阅 遗留提示不给裸停timer" "$OUT" "systemctl stop"
+
+# --- 7.0.0 分工B：一#1/#3/#7 UFW v6 启用前补齐/删除规则名/原子 sed ---
+# 一#1a IPV6=no->yes：SSH 只有 v4，启用前先补 v6 再 enable（日志顺序）
+reset_state
+put "$SYSROOT/etc/default/ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n80/tcp ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
+assert_contains "B一#1 IPV6=no补v6后启用成功" "$OUT" '操作成功'
+assert_file_contains "B一#1 补出SSH v6行" "$FAKE_STATE/ufw_rules" '27182/tcp (v6) ALLOW Anywhere (v6)'
+assert_file_contains "B一#1 user6 tuple落盘" "$SYSROOT/etc/ufw/user6.rules" 'allow tcp 27182'
+_allow_ln=$(grep -n '^ufw allow 27182/tcp$' "$FAKE_LOG" | head -n1 | cut -d: -f1)
+_enable_ln=$(grep -n '^ufw --force enable$' "$FAKE_LOG" | head -n1 | cut -d: -f1)
+if [ -n "$_allow_ln" ] && [ -n "$_enable_ln" ] && [ "$_allow_ln" -lt "$_enable_ln" ]; then ok "B一#1 补v6在enable之前"; else bad "B一#1 补v6在enable之前（allow=$_allow_ln enable=$_enable_ln）"; fi
+# 一#1b IPV6 已 yes 缺 v6：同样启用前补齐
+reset_state
+put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n80/tcp ALLOW Anywhere\n80/tcp (v6) ALLOW Anywhere (v6)\n'
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 80 ::/0 any ::/0 in\n'
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
+assert_contains "B一#1 IPV6=yes缺v6补齐启用成功" "$OUT" '操作成功'
+assert_log_contains "B一#1 已yes也先补规则" 'ufw allow 27182/tcp'
+assert_file_contains "B一#1 已yes补出v6行" "$FAKE_STATE/ufw_rules" '27182/tcp (v6) ALLOW'
+# 一#1c 补齐命令失败：中止、不 enable、IPV6 恢复 no、不挂安全网
+reset_state
+put "$SYSROOT/etc/default/ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
+put "$FAKE_STATE/ufw_fail_allow" 'tcp\n'
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "B一#1 补v6失败中止说明" "$OUT" '没有启用'
+assert_log_not_contains "B一#1 补v6失败未enable" '--force enable'
+assert_log_not_contains "B一#1 补v6失败未挂安全网" 'systemd-run --collect'
+assert_file_contains "B一#1 补v6失败IPV6恢复no" "$SYSROOT/etc/default/ufw" 'IPV6=no'
+assert_file_not_contains "B一#1 补v6失败IPV6未留yes" "$SYSROOT/etc/default/ufw" 'IPV6=yes'
+assert_file_contains "B一#1 补v6失败状态仍inactive" "$FAKE_STATE/ufw_state" 'inactive'
+# 一#1d 补齐命令成功但复验不到 v6 tuple：同样中止恢复（不假通过）
+reset_state
+put "$SYSROOT/etc/default/ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
+touch "$FAKE_STATE/ufw_no_v6"
+run_case 'y\n' vpscmd_fw_ufw_enable
+assert_contains "B一#1 复验不到v6中止" "$OUT" '没有启用'
+assert_log_not_contains "B一#1 复验失败未enable" '--force enable'
+assert_file_contains "B一#1 复验失败IPV6恢复no" "$SYSROOT/etc/default/ufw" 'IPV6=no'
+# 一#1e SSH 规则是 OpenSSH 应用名：按原形式补 v6，不另加 22/tcp
+reset_state
+put "$FAKE_STATE/sshd_ports" '22\n'
+put "$FAKE_STATE/ss_listen" 'tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n'
+put "$FAKE_STATE/ufw_rules" 'OpenSSH ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
+assert_contains "B一#1 OpenSSH补v6启用成功" "$OUT" '操作成功'
+assert_log_contains "B一#1 按OpenSSH形式补" 'ufw allow OpenSSH'
+assert_log_not_contains "B一#1 不另加22/tcp" 'ufw allow 22/tcp'
+assert_file_contains "B一#1 OpenSSH v6行" "$FAKE_STATE/ufw_rules" 'OpenSSH (v6) ALLOW Anywhere (v6)'
+# 一#1f fw_rule_change 横扫：已有 v4 缺 v6 时 allow 补齐（inactive+active）
+reset_state
+put "$FAKE_STATE/ufw_rules" '8080/tcp ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
+run_case '8080\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "B一#1 增删入口补v6成功" "$OUT" '操作成功'
+assert_file_contains "B一#1 增删入口补出v6" "$FAKE_STATE/ufw_rules" '8080/tcp (v6) ALLOW'
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/ufw_rules" '8080/tcp ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
+run_case '8080\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "B一#1 active缺v6补齐成功" "$OUT" '操作成功'
+assert_file_contains "B一#1 active补出v6" "$FAKE_STATE/ufw_rules" '8080/tcp (v6) ALLOW'
+# 一#1g IPV6=no 开放端口：只加 v4 并明说，不假装双栈
+reset_state
+put "$SYSROOT/etc/default/ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "B一#1 IPV6=no开放成功" "$OUT" '操作成功'
+assert_contains "B一#1 IPV6=no明说只加IPv4" "$OUT" '只加 IPv4 规则'
+assert_file_not_contains "B一#1 IPV6=no不加v6行" "$FAKE_STATE/ufw_rules" '8080/tcp (v6)'
+# 一#3 删除漏 ssh/OpenSSH/裸端口/limit 形式
+reset_state
+put "$FAKE_STATE/ufw_rules" 'OpenSSH ALLOW Anywhere\nOpenSSH (v6) ALLOW Anywhere (v6)\n'
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 22 ::/0 any ::/0 OpenSSH - in\n'
+run_case '22\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "B一#3 删OpenSSH成功" "$OUT" '操作成功'
+assert_log_contains "B一#3 按OpenSSH删" 'ufw --force delete allow OpenSSH'
+assert_file_not_contains "B一#3 OpenSSH规则已删净" "$FAKE_STATE/ufw_rules" 'OpenSSH'
+reset_state
+put "$FAKE_STATE/ufw_rules" 'ssh LIMIT Anywhere\nssh (v6) LIMIT Anywhere (v6)\n'
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### limit tcp 22 ::/0 any ::/0 ssh - in\n'
+run_case '22\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "B一#3 删ssh limit成功" "$OUT" '操作成功'
+assert_log_contains "B一#3 按ssh limit删" 'ufw --force delete limit ssh'
+assert_file_not_contains "B一#3 ssh规则已删净" "$FAKE_STATE/ufw_rules" 'ssh LIMIT'
+reset_state
+put "$FAKE_STATE/ufw_rules" '8080 ALLOW Anywhere\n8080 (v6) ALLOW Anywhere (v6)\n'
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow any 8080 ::/0 any ::/0 in\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "B一#3 删裸端口成功" "$OUT" '操作成功'
+assert_file_not_contains "B一#3 裸端口规则已删净" "$FAKE_STATE/ufw_rules" '8080'
+# 一#3b 只有 v6 行时 delete 也要删（active）
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/ufw_rules" '8080/tcp (v6) ALLOW Anywhere (v6)\n'
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 8080 ::/0 any ::/0 in\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "B一#3 只有v6行删除成功" "$OUT" '操作成功'
+assert_file_not_contains "B一#3 v6行已删净" "$FAKE_STATE/ufw_rules" '8080'
+# 一#1h tuple 复验：来源限定不算全放行、deny 首条遮蔽
+reset_state
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 27182 ::/0 any 2001:db8::/32 in\n'
+vpscmd_ufw_v6_tuple_state 27182 tcp; [ $? -eq 1 ] && ok "B一#1 来源限定tuple不算全放行" || bad "B一#1 来源限定tuple不算全放行"
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### deny tcp 27182 ::/0 any ::/0 in\n### tuple ### allow tcp 27182 ::/0 any ::/0 in\n'
+vpscmd_ufw_v6_tuple_state 27182 tcp; [ $? -eq 3 ] && ok "B一#1 tuple deny首条遮蔽" || bad "B一#1 tuple deny首条遮蔽"
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### limit any 8080 ::/0 any ::/0 in\n'
+vpscmd_ufw_v6_tuple_state 8080 udp; [ $? -eq 0 ] && [ "$VPSCMD_V6_TUPLE_KIND" = "limit" ] && ok "B一#1 裸端口tuple覆盖udp" || bad "B一#1 裸端口tuple覆盖udp"
+# 一#7 原子 sed：软链接不顶掉、权限保留、失败不改原文件无残留
+reset_state
+mkdir -p "$TMPROOT/atomic"
+printf 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n' > "$TMPROOT/atomic/real-ufw"
+chmod 640 "$TMPROOT/atomic/real-ufw"
+ln -s "$TMPROOT/atomic/real-ufw" "$TMPROOT/atomic/link-ufw"
+_owner_before=$(stat -c %u:%g "$TMPROOT/atomic/real-ufw")
+if vpscmd_atomic_sed "$TMPROOT/atomic/link-ufw" -E 's/^[[:space:]]*IPV6[[:space:]]*=.*/IPV6=yes/'; then ok "B一#7 原子sed执行成功"; else bad "B一#7 原子sed执行成功"; fi
+if [ -L "$TMPROOT/atomic/link-ufw" ]; then ok "B一#7 软链接未被顶掉"; else bad "B一#7 软链接未被顶掉"; fi
+assert_file_contains "B一#7 链接目标已改" "$TMPROOT/atomic/real-ufw" 'IPV6=yes'
+if [ "$(stat -c %a "$TMPROOT/atomic/real-ufw")" = "640" ]; then ok "B一#7 权限640保留"; else bad "B一#7 权限640保留（$(stat -c %a "$TMPROOT/atomic/real-ufw")）"; fi
+if [ "$(stat -c %u:%g "$TMPROOT/atomic/real-ufw")" = "$_owner_before" ]; then ok "B一#7 owner保留"; else bad "B一#7 owner保留"; fi
+printf 'IPV6=no\n' > "$TMPROOT/atomic/fail-ufw"; chmod 600 "$TMPROOT/atomic/fail-ufw"
+if vpscmd_atomic_sed "$TMPROOT/atomic/fail-ufw" -E 's/[/x/' 2>/dev/null; then bad "B一#7 坏sed应失败"; else ok "B一#7 坏sed应失败"; fi
+assert_file_contains "B一#7 坏sed原文件不变" "$TMPROOT/atomic/fail-ufw" 'IPV6=no'
+if ls "$TMPROOT/atomic"/.vpsdazi-sed.* >/dev/null 2>&1; then bad "B一#7 失败无临时残留"; else ok "B一#7 失败无临时残留"; fi
+# 一#7b 启用翻 IPV6 走原子写：/etc/default/ufw 是软链接时链接保留
+reset_state
+put "$SYSROOT/etc/default/real-ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+chmod 640 "$SYSROOT/etc/default/real-ufw"
+rm -f "$SYSROOT/etc/default/ufw"
+ln -s "$SYSROOT/etc/default/real-ufw" "$SYSROOT/etc/default/ufw"
+put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
+assert_contains "B一#7 软链接配置启用成功" "$OUT" '操作成功'
+if [ -L "$SYSROOT/etc/default/ufw" ]; then ok "B一#7 启用后软链接保留"; else bad "B一#7 启用后软链接保留"; fi
+assert_file_contains "B一#7 链接目标IPV6=yes" "$SYSROOT/etc/default/real-ufw" 'IPV6=yes'
+if [ "$(stat -c %a "$SYSROOT/etc/default/real-ufw")" = "640" ]; then ok "B一#7 启用后权限保留"; else bad "B一#7 启用后权限保留"; fi
+
+# 一#6 横扫：commands 侧 safety-check After 同含 ufw/ssh.socket/sshd.socket
+reset_state
+if vpscmd_ufw_safety_boot_install; then ok "一#6 commands safety-check boot install成功"; else bad "一#6 commands safety-check boot install成功"; fi
+assert_file_contains "一#6 commands safety-check After含ufw" "$SYSROOT/etc/systemd/system/vpsdazi-safety-check.service" 'ufw.service'
+assert_file_contains "一#6 commands safety-check After含ssh.socket" "$SYSROOT/etc/systemd/system/vpsdazi-safety-check.service" 'ssh.socket'
+assert_file_contains "一#6 commands safety-check After含sshd.socket" "$SYSROOT/etc/systemd/system/vpsdazi-safety-check.service" 'sshd.socket'
+
+# 对抗审阅 P1-3/P2-5/P2-10 commands 回归
+reset_state
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 22 ::/0 any ::/0 OpenSSH - in\n'
+vpscmd_ufw_v6_tuple_state 22 tcp; [ $? -eq 0 ] && ok "P1-3 commands真机OpenSSH tuple算全来源" || bad "P1-3 commands真机OpenSSH tuple算全来源"
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 22 ::/0 any ::/0 OpenSSH - in_eth0\n'
+vpscmd_ufw_v6_tuple_state 22 tcp; [ $? -eq 1 ] && ok "P1-3 commands tuple带接口不算全来源" || bad "P1-3 commands tuple带接口不算全来源"
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 22 ::/0 1234 ::/0 in\n'
+vpscmd_ufw_v6_tuple_state 22 tcp; [ $? -eq 1 ] && ok "P1-3 commands tuple sport非any不算" || bad "P1-3 commands tuple sport非any不算"
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 22 ::/0 any ::/0 out\n### tuple ### allow tcp 22 ::/0 any ::/0 in\n'
+vpscmd_ufw_v6_tuple_state 22 tcp; [ $? -eq 0 ] && ok "P1-3 commands out tuple跳过后in算" || bad "P1-3 commands out tuple跳过后in算"
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/ufw_rules" '22/tcp on eth0 ALLOW IN Anywhere\n'
+vpscmd_ufw_parse_rules 22 tcp active < "$FAKE_STATE/ufw_rules"; [ $? -eq 1 ] && ok "P2-5 commands on接口不算全来源" || bad "P2-5 commands on接口不算全来源"
+put "$FAKE_STATE/ufw_rules" '22/tcp on eth0 DENY IN Anywhere\n22/tcp ALLOW IN Anywhere\n'
+vpscmd_ufw_parse_rules 22 tcp active < "$FAKE_STATE/ufw_rules"; [ $? -eq 0 ] && ok "P2-5 commands on接口DENY不遮蔽全来源" || bad "P2-5 commands on接口DENY不遮蔽全来源"
+# P2-10 IPV6=no 删除后 user6 残留不报成功
+reset_state
+put "$SYSROOT/etc/default/ufw" 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n'
+put "$FAKE_STATE/ufw_rules" '8080/tcp ALLOW Anywhere\n'
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 8080 ::/0 any ::/0 in\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "P2-10 user6残留明说" "$OUT" 'user6.rules'
+case "$OUT" in *"操作成功"*) bad "P2-10 user6残留不报成功" ;; *) ok "P2-10 user6残留不报成功" ;; esac
+# P2-10 裸规则删单协议明说连带另一协议
+reset_state
+put "$FAKE_STATE/ufw_rules" '8080 ALLOW Anywhere\n8080 (v6) ALLOW Anywhere (v6)\n'
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow any 8080 ::/0 any ::/0 in\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "P2-10 裸规则删tcp明说连带UDP" "$OUT" '同时覆盖 TCP 和 UDP'
+assert_contains "P2-10 删除成功文案" "$OUT" '放行规则已删除'
 
 echo ""
 echo "test-commands 通过 $PASS，失败 $FAIL"

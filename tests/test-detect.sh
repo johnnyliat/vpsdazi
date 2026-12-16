@@ -315,6 +315,7 @@ assert_eq "UFW active" "ufw-active" "$D_FW"
 assert_eq "UFW 规则条数" "3" "$D_FW_RULES"
 assert_eq "UFW 默认入站 deny" "deny" "$D_FW_DEFAULT_IN"
 assert_contains "现有防火墙规则触发保护" "$D_PROTECT_REASONS" "firewall-rules"
+assert_eq "B五#4 detail内容([ 1]/[10]/(v6)不错位)" "22/tcp:ALLOW:Anywhere,80/tcp:ALLOW:Anywhere,22/tcp:ALLOW:Anywhere (v6)" "$D_FW_RULE_DETAIL"
 
 new_scenario
 export FAKE_UFW_STATUS='Status: active\n'
@@ -335,6 +336,16 @@ new_scenario
 export FAKE_UFW_RC=1
 detect_collect
 assert_eq "UFW 命令失败写 ufw-unknown" "ufw-unknown" "$D_FW"
+
+# B五#4 真机 numbered 原始形态：[ 1] 编号、(OpenSSH) 括号应用名、
+# (v6) 目标与来源、LIMIT/DENY、来源限定、OUT 不算入站明细
+new_scenario
+export FAKE_UFW_STATUS='Status: active\n'
+export FAKE_UFW_NUMBERED='Status: active\n\n     To                         Action      From\n     --                         ------      ----\n[ 1] 22/tcp (OpenSSH)           ALLOW IN    Anywhere\n[ 2] 22/tcp (v6)                ALLOW IN    Anywhere (v6)\n[ 3] OpenSSH                    LIMIT IN    Anywhere\n[10] 8080/tcp                   DENY IN     203.0.113.0/24\n[11] 53/udp                     ALLOW OUT   Anywhere\n[12] 443/tcp                    ALLOW IN    Anywhere # https\n'
+export FAKE_UFW_VERBOSE='Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n'
+detect_collect
+assert_eq "B五#4 detail剥编号/括号/定位动作来源" "22/tcp:ALLOW:Anywhere,22/tcp:ALLOW:Anywhere (v6),OpenSSH:LIMIT:Anywhere,8080/tcp:DENY:203.0.113.0/24,443/tcp:ALLOW:Anywhere" "$D_FW_RULE_DETAIL"
+assert_eq "B五#4 规则条数仍数全部编号行" "6" "$D_FW_RULES"
 
 # ---------- 3 nft / iptables 真读规则集 ----------
 NFT_RULES='table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tct state established,related accept\n\t\ttcp dport 22 accept\n\t}\n}\n'
@@ -847,6 +858,28 @@ assert_contains "术语 UFW" "$(detect_term_explain ufw)" "防火墙"
 assert_contains "术语 安全组" "$(detect_term_explain security-group)" "云控制台"
 assert_contains "术语 Fail2ban" "$(detect_term_explain fail2ban)" "防爆破"
 if detect_term_explain no-such-term >/dev/null; then bad "术语 未知不打印返回非0"; else ok "术语 未知不打印返回非0"; fi
+
+# 对抗审阅 P2-8 毒丸条目 / P2-5 on接口明细
+new_scenario
+export FAKE_UFW_STATUS='Status: active\n'
+export FAKE_UFW_NUMBERED='Status: active\n\n[ 1] 22/tcp on eth0             ALLOW IN    Anywhere\n[ 2] 80,443/tcp                 ALLOW IN    Anywhere\n'
+export FAKE_UFW_VERBOSE='Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n'
+detect_collect
+assert_eq "P2-8 on接口保留在明细" "22/tcp on eth0:ALLOW:Anywhere,80%2C443/tcp:ALLOW:Anywhere" "$D_FW_RULE_DETAIL"
+new_scenario
+export FAKE_STATE_RECORDS=1
+export FAKE_UFW_STATUS='Status: active\n'
+export FAKE_UFW_NUMBERED='Status: active\n\n[ 1] 22/tcp                     ALLOW IN    Anywhere\n[ 2] 80/tcp                     ALLOW IN    Anywhere\n[ 3] 443/tcp                    ALLOW IN    Anywhere\n[ 4] 25/tcp                     ALLOW OUT   Anywhere\n'
+export FAKE_UFW_VERBOSE='Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n'
+detect_collect
+assert_contains "P2-8 OUT毒丸条目不冒充全自建" "$D_PROTECT_REASONS" "firewall-rules"
+new_scenario
+export FAKE_STATE_RECORDS=1
+export FAKE_UFW_STATUS='Status: active\n'
+export FAKE_UFW_NUMBERED='Status: active\n\n[ 1] 22/tcp                     ALLOW IN    Anywhere\n[ 2] 80/tcp                     ALLOW IN    Anywhere\n[ 3] 443/tcp                    ALLOW IN    Anywhere\n'
+export FAKE_UFW_VERBOSE='Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n'
+detect_collect
+case "$D_PROTECT_REASONS" in *firewall-rules*) bad "P2-8 纯自建规则不触发防火墙保护" ;; *) ok "P2-8 纯自建规则不触发防火墙保护" ;; esac
 
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -44,6 +44,7 @@ export COLUMNS=80
 export TERM=dumb
 unset SSH_CONNECTION SUDO_USER
 mkdir -p "$VPSDAZI_STATE_DIR" "$VPSDAZI_SYSROOT/root"
+chmod 755 "$VPSDAZI_SYSROOT/root" # 家目录 StrictModes 夹具：组/其他人不可写
 
 # 假命令：uid 固定 root（首页不出现非 root 提示行）、hostname 无地址
 # （密钥指引不出现宿主内网地址行）。其余命令用宿主真实工具。
@@ -244,6 +245,19 @@ check_golden key-guide render_key_guide 80
 for w in 80 40; do
   check_golden "long-text-$w" render_long_text "$w"
 done
+# 首页 Kernel 显示完整 uname -r，不截后缀（7.0.0-1021-aws 截成 7.0.0
+# 会与产品版本撞号误导，真机观察项）
+mkdir -p "$WORK/fixture-kernel"
+cp "$REPO_DIR/tests/fixtures/debian13-new/"* "$WORK/fixture-kernel/"
+printf '7.0.0-1021-aws\n' > "$WORK/fixture-kernel/kernel"
+export VPSDAZI_FIXTURE_DIR="$WORK/fixture-kernel"
+render_home 80 > "$WORK/home-kernel.actual"
+if grep -q 'Kernel  : 7\.0\.0-1021-aws' "$WORK/home-kernel.actual"; then
+  ok "黄金屏 首页 Kernel 完整显示不截后缀"
+else
+  bad "黄金屏 首页 Kernel 完整显示不截后缀"
+  grep 'Kernel' "$WORK/home-kernel.actual" || true
+fi
 
 echo "test-golden：通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

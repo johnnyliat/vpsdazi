@@ -98,10 +98,49 @@ tool_iperf3_state() { # enabled|active|listen -> yes/no/unknown
     listen) if ! command -v ss >/dev/null 2>&1; then echo unknown; elif _o=$(ss -nlt 2>/dev/null); then if printf '%s\n' "$_o" | grep -Eq ':5201[[:space:]]'; then echo yes; else echo no; fi; else echo unknown; fi ;;
   esac
 }
+# 嵌套引用计数：一条龙 step_tcpfit（exec 侧）先 begin 再调 tool_run
+# tcpfit，tool_run 内层也 begin/end。内层 end 只减计数、不收尾不输出，
+# 最外层 end 才真正检查/关闭并输出结论句。计数落临时文件而非只放
+# shell 变量：外层 end 被 $(...) 捕获时在子 shell 里执行，变量递减
+# 传不回父 shell 会泄漏计数、第二次运行内层 end 误收尾；文件计数
+# 对捕获方式无要求，exec 侧接口不变（begin/end 配对、外层可捕获
+# 输出进结果单、多余 end 无副作用）。原状态只在最外层 begin 记录。
+# 临时文件建不出来时退回变量计数（此时外层 end 须用重定向捕获）。
 TOOL_IPERF3_GUARD_ACTIVE=""
+TOOL_IPERF3_GUARD_DEPTH=0
+TOOL_IPERF3_GUARD_DEPTH_FILE=""
+_tool_iperf3_depth_get() {
+  if [ -n "$TOOL_IPERF3_GUARD_DEPTH_FILE" ]; then
+    if [ -f "$TOOL_IPERF3_GUARD_DEPTH_FILE" ]; then
+      cat "$TOOL_IPERF3_GUARD_DEPTH_FILE" 2>/dev/null || echo 0
+    else
+      echo 0
+    fi
+  else
+    echo "$TOOL_IPERF3_GUARD_DEPTH"
+  fi
+}
+_tool_iperf3_depth_set() { # <新计数>
+  TOOL_IPERF3_GUARD_DEPTH="$1"
+  if [ "$1" -eq 0 ]; then
+    [ -n "$TOOL_IPERF3_GUARD_DEPTH_FILE" ] && rm -f "$TOOL_IPERF3_GUARD_DEPTH_FILE"
+    TOOL_IPERF3_GUARD_DEPTH_FILE=""
+  elif [ -n "$TOOL_IPERF3_GUARD_DEPTH_FILE" ]; then
+    printf '%s\n' "$1" > "$TOOL_IPERF3_GUARD_DEPTH_FILE" 2>/dev/null || true
+  fi
+}
 tool_iperf3_guard_begin() {
-  [ -n "$TOOL_IPERF3_GUARD_ACTIVE" ] && return 0
+  local _depth
+  _depth=$(_tool_iperf3_depth_get)
+  case "$_depth" in ''|*[!0-9]*) _depth=0 ;; esac
+  _depth=$((_depth + 1))
+  if [ "$_depth" -gt 1 ]; then
+    _tool_iperf3_depth_set "$_depth"
+    return 0
+  fi
   TOOL_IPERF3_GUARD_ACTIVE=yes
+  TOOL_IPERF3_GUARD_DEPTH_FILE=$(mktemp "${TMPDIR:-/tmp}/vpsdazi-iperf3-guard.XXXXXX" 2>/dev/null) || TOOL_IPERF3_GUARD_DEPTH_FILE=""
+  _tool_iperf3_depth_set 1
   TOOL_IPERF3_BEFORE_ENABLED=$(tool_iperf3_state enabled)
   TOOL_IPERF3_BEFORE_ACTIVE=$(tool_iperf3_state active)
   # shellcheck disable=SC2034 # 记录原监听状态供结果说明/断言
@@ -114,7 +153,14 @@ tool_iperf3_guard_begin() {
 }
 # 跑后收尾：输出一句结果说明；只停本次新启（原未启用/未运行、现已启用/运行或 5201 新监听）
 tool_iperf3_guard_end() {
-  [ -n "$TOOL_IPERF3_GUARD_ACTIVE" ] || return 0
+  local _depth
+  _depth=$(_tool_iperf3_depth_get)
+  case "$_depth" in ''|*[!0-9]*) _depth=0 ;; esac
+  [ "$_depth" -gt 0 ] || return 0
+  _depth=$((_depth - 1))
+  _tool_iperf3_depth_set "$_depth"
+  [ "$_depth" -gt 0 ] && return 0
+  # shellcheck disable=SC2034 # 跨文件状态变量，exec 层读取
   TOOL_IPERF3_GUARD_ACTIVE=""
   local now_e now_a now_l
   now_e=$(tool_iperf3_state enabled); now_a=$(tool_iperf3_state active); now_l=$(tool_iperf3_state listen)
@@ -364,7 +410,7 @@ tool_cap_table() {
     caddy)
       echo "yes|x86_64,aarch64|128|0|low|business|反向代理与自动 HTTPS，部署为 systemd 服务开机自启（占配置端口，绑低端口需 root）；已装进管理菜单可停/重启/升级，已有 Caddyfile 不覆盖，部署前验证配置，可选 UFW 放行网站端口" ;;
     nezha)
-      echo "yes|x86_64,aarch64|64|0|low|business|哪吒 Agent 上报到你自己的面板，先在面板添加服务器拿到配置；不要把 Agent 接到不认识的面板；已装进管理菜单看版本、重启、停止、升级最新版，配置不改动" ;;
+      echo "yes|x86_64,aarch64|64|0|low|business|哪吒探针本身不含面板，须已有自己的哪吒面板：先在面板添加服务器拿到地址和密钥，再装探针上报；没有面板先不要装，不要把探针接到不认识的面板；已装进管理菜单看版本、重启、停止、升级最新版，配置不改动" ;;
     ddns)
       echo "yes|x86_64,aarch64|64|0|low|business|ddns-go Web 界面只绑 127.0.0.1:9876 走 SSH 隧道；已装进管理菜单看版本、重启、停止、升级最新版，配置不改动；域名商授权用最小权限，配错会影响解析" ;;
     restic)
@@ -2411,6 +2457,10 @@ tool_run_external() {
       return 2
     fi
   fi
+  # TERM 规范化须在拼 env -i 参数前做：参数在调用方展开，
+  # tool_run_tty 里的规范化会被 env -i 的 TERM=dumb 覆盖，
+  # whiptail/clear 直接失败退出（真机实证 HardwareQuality 静默退出码 1）。
+  case "${TERM:-}" in ''|unknown|dumb) TERM=xterm-256color; export TERM ;; esac
   # 先静默补必要依赖（含 curl），不卡在缺命令上
   tool_ensure_deps "$id" || return 1
   if ! command -v curl >/dev/null 2>&1; then
@@ -3206,7 +3256,7 @@ tool_nezha_configure_service() { # $1=bin
     echo "nezha-agent 服务安装失败，看上面报错；配置保留在 $nz_conf。" >&2
     return 1
   elif [ "$rc" -eq 0 ]; then
-    echo "配置编辑退出但面板地址为空或没生成配置文件（可能中途取消），没有安装服务。重跑本工具或手动 nezha-agent edit -c $nz_conf。"
+    echo "配置编辑退出但面板地址为空或没生成配置文件（可能中途取消），没有安装服务。探针本身不含面板，须已有自己的哪吒面板才能上线；没有面板就先留着探针、不删除，以后有面板再选 4 配置，不要接到不认识的面板。"
     return 2
   fi
   echo "配置编辑未完成（退出码 $rc），没有安装服务。" >&2
@@ -3243,7 +3293,7 @@ tool_archive_installed_menu() { # $1=id
     echo "$cmd_name 已安装（当前版本：$(tool_archive_bin_version "$id" "$dest")），但 $svc 是自管服务（ExecStart 不指向 /usr/local/bin/$cmd_name），不接管、不重启、不升级覆盖；请用你自己的方式管理，或改名后重跑。" >&2
     return 2
   fi
-  local choice rc=0 last_rc=0
+  local choice rc=0 last_rc=0 max_choice=5
   while true; do
     local cur_ver
     cur_ver=$(tool_archive_bin_version "$id" "$dest")
@@ -3261,6 +3311,7 @@ tool_archive_installed_menu() { # $1=id
     fi
     case "$id" in
       caddy)
+        max_choice=5
         tool_caddy_paths
         if [ -f "$CADDY_CONF" ]; then echo "配置：$CADDY_CONF（已有，部署/升级不覆盖）"
         else echo "配置：还没有 $CADDY_CONF，部署服务时会生成默认站点配置"; fi
@@ -3272,16 +3323,19 @@ tool_archive_installed_menu() { # $1=id
         _tool_option 5 '升级到官方最新版（备份旧程序、原子替换、验证、失败回滚；配置不动）'
         ;;
       nezha)
+        max_choice=4
         local nz_conf nz_server=""
         nz_conf=$(tool_sysroot_path /etc/nezha-agent/config.yml)
         [ -s "$nz_conf" ] && nz_server=$(sed -n 's/^[[:space:]]*server:[[:space:]]*//p' "$nz_conf" | head -1 | tr -d "\"' " | cut -d# -f1)
-        echo "配置：$nz_conf（$([ -s "$nz_conf" ] && echo "已有，面板 ${nz_server:-无法确认}，升级/重启不改动" || echo '还没有，选 4 配置' )）"
+        echo "探针本身不含面板，须已有自己的哪吒面板才能上线；没有面板先留着探针、不删除，以后有面板再选 4 配置。"
+        echo "配置：$nz_conf（$([ -s "$nz_conf" ] && echo "已有，面板 ${nz_server:-未配置}，升级/重启不改动" || echo '还没有，选 4 配置' )）"
         _tool_option 1 '重启 nezha-agent 服务'
         _tool_option 2 '停止 nezha-agent 服务（面板会显示这台机器离线）' danger
         _tool_option 3 '升级到官方最新版（备份旧程序、原子替换、验证、失败回滚；配置不动）'
         _tool_option 4 '编辑配置并安装/启动服务（打开现有配置，不改就不动）'
         ;;
       ddns)
+        if [ "$unit_exists" -eq 1 ]; then max_choice=4; else max_choice=5; fi
         echo "Web 界面只绑本机 http://127.0.0.1:9876，远程 VPS 先在自己电脑开 SSH 隧道再打开："
         echo "  ssh -L 9876:127.0.0.1:9876 root@你的VPS地址"
         echo "  然后浏览器打开 http://127.0.0.1:9876"
@@ -3297,7 +3351,7 @@ tool_archive_installed_menu() { # $1=id
         ;;
     esac
     _tool_option 0 '返回（不做任何改动）'
-    _tool_prompt '请选择 [0-5]（回车默认 0，返回）：'
+    _tool_prompt "请选择 [0-$max_choice]（回车默认 0，返回）："
     IFS=$' \t' read -r choice || return "$last_rc"
     case "$choice" in
       0|"") echo "已返回，没有改动 $cmd_name。"; return "$last_rc" ;;
@@ -3506,7 +3560,7 @@ tool_run_archive() {
              tool_run_tty "$bin" -l 127.0.0.1:9876; rc=$?
            fi ;;
     ecs) echo "融合怪 ECS 整机测评开始（官方原生菜单），耗时耗流量，报告在菜单里选。"; tool_exit_hint ecs; tool_run_tty "$bin"; rc=$? ;;
-    nezha) echo "哪吒 Agent 已安装。先在你的哪吒面板添加服务器，再在下面原生配置编辑里填面板地址和密钥。"
+    nezha) echo "哪吒探针已安装（探针本身不含面板）。须已有自己的哪吒面板：先在面板添加服务器，再在下面原生配置编辑里填面板地址和密钥；没有面板可先退出，探针留着不删、以后有面板再配。"
            tool_nezha_configure_service "$bin"; rc=$? ;;
     caddy) "$bin" version
            echo "Caddy 已安装到系统，以后直接敲 caddy。"
@@ -3555,7 +3609,7 @@ tool_run_archive() {
 # --no-remove 下真冲突时 apt 多半直接报错退出，同样按不可装处理。
 tool_apt_sim_removals() { # <包名...>
   local out rc=0 removals
-  out=$(LC_ALL=C apt-get -s install --no-remove -- "$@" 2>&1) || rc=$?
+  out=$(LC_ALL=C apt-get -s install --no-remove -o Dpkg::Options::=--force-confold -- "$@" 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
     printf '%s\n' "$out" | tail -n 5 >&2
     return 2
@@ -3624,7 +3678,7 @@ tool_docker() {
     echo "中止安装 Docker：装前置包会卸载已有包${_sim_out:+（$_sim_out）}或模拟失败，搭子不自动卸载已有包。先人工核对冲突（apt-get -s install ca-certificates curl gnupg 看预览），处理好再重试。详情看日志 $docker_log" >&2
     tool_history docker "install-aborted 前置包模拟发现卸载/失败，日志 $docker_log"; return 1
   fi
-  if ! apt-get -o DPkg::Lock::Timeout=60 install -y --no-remove ca-certificates curl gnupg >>"$docker_log" 2>&1; then echo "安装前置包失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 前置包，日志 $docker_log"; return 1; fi
+  if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install -y --no-remove ca-certificates curl gnupg >>"$docker_log" 2>&1; then echo "安装前置包失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 前置包，日志 $docker_log"; return 1; fi
   local keyring_dir list_file
   keyring_dir=$(tool_sysroot_path /etc/apt/keyrings); list_file=$(tool_sysroot_path /etc/apt/sources.list.d/docker.list)
   install -m 0755 -d "$keyring_dir" "$(dirname "$list_file")"
@@ -3642,7 +3696,7 @@ tool_docker() {
     echo "中止安装 Docker：模拟发现安装会卸载已有包${_sim_out:+（$(printf '%s' "$_sim_out" | tr '\n' ' ')）}或模拟失败，搭子不自动卸载已有 containerd/runc 等包（可能有容器在用）。先确认这些包不用了、人工卸载并核对预览，再回来装。详情看日志 $docker_log" >&2
     tool_history docker "install-aborted 模拟发现卸载/失败，日志 $docker_log"; return 1
   fi
-  if ! apt-get -o DPkg::Lock::Timeout=60 install -y --no-remove docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >>"$docker_log" 2>&1; then echo "Docker 安装失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed，日志 $docker_log"; return 1; fi
+  if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install -y --no-remove docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >>"$docker_log" 2>&1; then echo "Docker 安装失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed，日志 $docker_log"; return 1; fi
   # 日志轮转：合并 daemon.json 不覆盖已有键；现有容器不继承新默认
   local _dj; _dj=$(tool_sysroot_path /etc/docker/daemon.json)
   mkdir -p "$(dirname "$_dj")" 2>/dev/null || true

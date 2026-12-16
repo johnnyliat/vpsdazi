@@ -84,20 +84,40 @@ make_fake apt-get <<'EOF'
 echo "apt-get $*" >> "$FAKE_LOG"
 echo "APT-RAW-OUTPUT $*"
 [ -f "$FAKE_STATE/fail-apt-get" ] && exit 1
+case " $* " in *Error-Mode=any*) _any=1 ;; *) _any=0 ;; esac
 while [ "$1" = "-o" ]; do shift 2; done
 case "$1" in
-  update) [ -f "$FAKE_STATE/fail-apt-update" ] && exit 1 ;;
+  indextargets)
+    [ -f "$FAKE_STATE/fail-indextargets" ] && exit 1
+    if [ -f "$FAKE_STATE/indextargets" ]; then cat "$FAKE_STATE/indextargets"
+    else printf 'MetaKey: main/binary-amd64/Packages\nURI: http://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages\nCodename: trixie\nLabel: Debian\nOrigin: Debian\nSuite: trixie\nRepo-URI: http://deb.debian.org/debian/\n\nMetaKey: main/binary-amd64/Packages\nURI: http://security.debian.org/debian-security/dists/trixie-security/main/binary-amd64/Packages\nCodename: trixie-security\nLabel: Debian-Security\nOrigin: Debian-Security\nSuite: trixie-security\nRepo-URI: http://security.debian.org/debian-security/\n\n'; fi
+    ;;
+  update)
+    [ -f "$FAKE_STATE/fail-apt-update" ] && exit 1
+    if [ "$_any" = 1 ] && [ -f "$FAKE_STATE/fail-apt-update-any" ]; then
+      [ -f "$FAKE_STATE/apt-update-any-log" ] && cat "$FAKE_STATE/apt-update-any-log"
+      exit 1
+    fi
+    if [ "$_any" = 0 ] && [ -f "$FAKE_STATE/apt-update-degraded-log" ]; then
+      cat "$FAKE_STATE/apt-update-degraded-log"
+      [ -f "$FAKE_STATE/fail-apt-update-degraded" ] && exit 1
+    fi
+    ;;
   -s)
     [ -f "$FAKE_STATE/fail-apt-simulate" ] && exit 1
-    if [ -f "$FAKE_STATE/upgrade-list" ]; then
+    if [ -f "$FAKE_STATE/upgraded" ] && [ -f "$FAKE_STATE/fail-apt-simulate-remain" ]; then exit 1; fi
+    _list="$FAKE_STATE/upgrade-list"
+    if [ -f "$FAKE_STATE/upgraded" ] && [ -f "$FAKE_STATE/upgrade-list-after" ]; then _list="$FAKE_STATE/upgrade-list-after"; fi
+    if [ -f "$_list" ]; then
       while IFS= read -r pkg; do
         [ -n "$pkg" ] && echo "Inst $pkg [1.0] (1.1 Debian:13/stable [amd64])"
-      done < "$FAKE_STATE/upgrade-list"
+      done < "$_list"
     fi
     echo "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
     ;;
   upgrade)
     [ -f "$FAKE_STATE/fail-apt-upgrade" ] && exit 1
+    touch "$FAKE_STATE/upgraded"
     ;;
   install)
     shift
@@ -144,6 +164,9 @@ case "$1" in
       vpsdazi-safety-check.service)
         if [ -f "$FAKE_STATE/boot-check-enabled" ]; then echo enabled; exit 0; fi
         echo disabled; exit 1 ;;
+      fail2ban|fail2ban.service)
+        v=$(cat "$FAKE_STATE/fail2ban-enabled" 2>/dev/null || echo enabled); echo "$v"
+        [ "$v" = enabled ] && exit 0; exit 1 ;;
     esac
     echo enabled; exit 0 ;;
   is-active)
@@ -216,8 +239,9 @@ case "$1" in
   show)
     case "$*" in
       *Listen*)
-        if [ -f "$FAKE_STATE/socket-listen" ]; then cat "$FAKE_STATE/socket-listen"; exit 0; fi
-        _ov="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
+        _ov="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf"
+        if [ -f "$FAKE_STATE/socket-listen" ] && [ ! -f "$_ov" ]; then cat "$FAKE_STATE/socket-listen"; exit 0; fi
+        [ -f "$_ov" ] || _ov="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
         if [ -f "$_ov" ]; then
           grep '^ListenStream=' "$_ov" | grep -v '^ListenStream=$' | sed 's/^ListenStream=//;s/$/ (Stream)/'
         else
@@ -241,7 +265,12 @@ case "$*" in
     esac
     ;;
   *"fail2ban"*)
-    case "$1" in enable|start|restart|reload) case "$*" in *--now*|restart*|start*|reload*) touch "$FAKE_STATE/fail2ban-active" ;; esac ;; stop) rm -f "$FAKE_STATE/fail2ban-active" ;; esac
+    case "$1" in
+      enable) echo enabled > "$FAKE_STATE/fail2ban-enabled"; case "$*" in *--now*) touch "$FAKE_STATE/fail2ban-active" ;; esac ;;
+      disable) echo disabled > "$FAKE_STATE/fail2ban-enabled"; case "$*" in *--now*) rm -f "$FAKE_STATE/fail2ban-active" ;; esac ;;
+      start|restart|reload) touch "$FAKE_STATE/fail2ban-active" ;;
+      stop) rm -f "$FAKE_STATE/fail2ban-active" ;;
+    esac
     ;;
   *"vpsdazi-safety-check.service"*)
     case "$1" in enable) touch "$FAKE_STATE/boot-check-enabled" ;; disable) rm -f "$FAKE_STATE/boot-check-enabled" ;; esac
@@ -274,8 +303,12 @@ case "$1" in
     ;;
   allow)
     [ -f "$FAKE_STATE/fail-ufw-allow" ] && exit 1
-    grep -qx "$2 ALLOW Anywhere" "$FAKE_STATE/ufw-rules" 2>/dev/null || \
-      echo "$2 ALLOW Anywhere" >> "$FAKE_STATE/ufw-rules"
+    grep -Eq "^$2 (ALLOW|LIMIT)( IN)? Anywhere$" "$FAKE_STATE/ufw-rules" 2>/dev/null || \
+      echo "$2 ALLOW IN Anywhere" >> "$FAKE_STATE/ufw-rules"
+    if ! grep -q '^IPV6=no' "$VPSDAZI_SYSROOT/etc/default/ufw" 2>/dev/null; then
+      grep -Eq "^$2 \(v6\) (ALLOW|LIMIT)( IN)? Anywhere \(v6\)$" "$FAKE_STATE/ufw-rules" 2>/dev/null || \
+        echo "$2 (v6) ALLOW IN Anywhere (v6)" >> "$FAKE_STATE/ufw-rules"
+    fi
     ;;
   default) [ -f "$FAKE_STATE/fail-ufw-default" ] && exit 1 ;;
   --force)
@@ -350,7 +383,15 @@ case "$1" in
         else echo no; fi ;;
     esac
     ;;
-  set-timezone) echo "$2" > "$FAKE_STATE/tz" ;;
+  set-timezone)
+    if [ -f "$FAKE_STATE/fail-set-timezone-partial" ]; then echo "$2" > "$FAKE_STATE/tz"; mkdir -p "$VPSDAZI_SYSROOT/etc"; printf '%s\n' "$2" > "$VPSDAZI_SYSROOT/etc/timezone"; exit 1; fi
+    [ -f "$FAKE_STATE/fail-set-timezone" ] && exit 1
+    if [ ! -f "$FAKE_STATE/set-timezone-noapply" ]; then
+      echo "$2" > "$FAKE_STATE/tz"
+      mkdir -p "$VPSDAZI_SYSROOT/etc"; printf '%s\n' "$2" > "$VPSDAZI_SYSROOT/etc/timezone"
+      ln -sf "/usr/share/zoneinfo/$2" "$VPSDAZI_SYSROOT/etc/localtime"
+    fi
+    ;;
   set-ntp) [ -f "$FAKE_STATE/fail-set-ntp" ] && exit 1; [ "$2" = "true" ] && echo yes > "$FAKE_STATE/ntp" ;;
 esac
 exit 0
@@ -402,7 +443,7 @@ case "$*" in
           echo "ESTAB 0 0 10.0.0.2:$port 203.0.113.9:$_dyn"
         done
       fi
-      sock="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
+      sock="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf"; [ -f "$sock" ] || sock="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
       if [ -f "$sock" ]; then
         grep '^ListenStream=' "$sock" | sed 's/^ListenStream=//;s/.*://' | sort -u | while read -r port; do
           echo "ESTAB 0 0 10.0.0.2:$port 203.0.113.9:$_dyn"
@@ -417,7 +458,7 @@ esac
 if [ -f "$FAKE_STATE/ss-listen-custom" ]; then cat "$FAKE_STATE/ss-listen-custom"; exit 0; fi
 echo "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process"
 portconf="$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
-sockconf="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
+sockconf="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf"; [ -f "$sockconf" ] || sockconf="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
 if [ -f "$sockconf" ] && [ ! -f "$FAKE_STATE/ss-missing-new-port" ]; then
   grep '^ListenStream=' "$sockconf" | grep -v '^ListenStream=$' | sed 's/^ListenStream=//' | while read -r addr; do
     echo "LISTEN 0 128 $addr ${addr%:*}:*"
@@ -491,7 +532,8 @@ if [ "$1" = "get" ]; then
       # 真机真实格式（Debian 13 fail2ban-client get sshd ignoreip）：
       # 树形前缀 + CIDR 规范化为网络地址（127.0.0.1/8 -> 127.0.0.0/8）
       echo "These IP addresses/networks are ignored:"
-      [ -f "$_jail" ] && sed -n 's/^ignoreip = //p' "$_jail" | head -1 | tr ' ' '\n' | sed 's|127.0.0.1/8|127.0.0.0/8|' | sed 's/^/|- /'
+      if [ -f "$FAKE_STATE/f2b-ignoreip-effective" ]; then cat "$FAKE_STATE/f2b-ignoreip-effective" | sed 's/^/|- /'
+      elif [ -f "$_jail" ]; then sed -n 's/^ignoreip = //p' "$_jail" | head -1 | tr ' ' '\n' | sed 's|127.0.0.1/8|127.0.0.0/8|' | sed 's/^/|- /'; fi
       ;;
     *) echo "ERROR: Invalid command" >&2; exit 255 ;;
   esac
@@ -499,6 +541,13 @@ if [ "$1" = "get" ]; then
 fi
 [ -f "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" ] && exit 0
 exit 1
+EOF
+
+make_fake getent <<'EOF'
+#!/bin/sh
+echo "getent $*" >> "$FAKE_LOG"
+[ "$1" = "hosts" ] && [ -f "$FAKE_STATE/getent-$2" ] && cat "$FAKE_STATE/getent-$2" && exit 0
+exit 2
 EOF
 
 make_fake ssh-keygen <<'EOF'
@@ -678,9 +727,16 @@ set_d_defaults() {
   D_CLOUD_PROVIDER=unknown
 }
 
+seed_close_deadline() { # 关旧用例：安全网已挂、deadline 充足（真实流程状态）
+  mkdir -p "$VPSDAZI_STATE_DIR"
+  printf 'unit=vpsdazi-test-close\ndeadline_epoch=%s\nrestore_cmd=true\n' "$(( $(date +%s) + 600 ))" > "$VPSDAZI_STATE_DIR/ssh-restore-port.state"
+  touch "$FAKE_STATE/timer-vpsdazi-test-close.timer"
+}
 reset_case() {
   rm -rf "$VPSDAZI_SYSROOT" "$VPSDAZI_STATE_DIR" "$FAKE_STATE"
-  mkdir -p "$VPSDAZI_SYSROOT/proc" "$FAKE_STATE" "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
+  mkdir -p "$VPSDAZI_SYSROOT/proc/sys/net/ipv6/conf/all" "$FAKE_STATE" "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d" "$VPSDAZI_SYSROOT/root" "$VPSDAZI_SYSROOT/var/log/journal"
+  printf '0\n' > "$VPSDAZI_SYSROOT/proc/sys/net/ipv6/conf/all/disable_ipv6"
+  chmod 755 "$VPSDAZI_SYSROOT/root"
   printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config"
   printf 'Filename\tType\tSize\tUsed\tPriority\n' > "$VPSDAZI_SYSROOT/proc/swaps"
   echo 0 > "$FAKE_STATE/ufw-active"
@@ -692,7 +748,7 @@ reset_case() {
   for f in "$TEMPLATES"/*; do cp "$f" "$FAKEBIN/$(basename "$f")"; chmod +x "$FAKEBIN/$(basename "$f")"; done
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_is_tty() { return 0; }
-  _EXEC_APT_UPDATED=""
+  _EXEC_APT_UPDATED=""; _EXEC_APT_UPDATE_DEGRADED=""; _EXEC_APT_INSTALL_UNKNOWN=""; _EXEC_SSH_KEY_VERIFIED=""
   _EXEC_BATCH_CONFIRMED=""
   _EXEC_APT_LOG=""
   _EXEC_STEP_CONFIRMED=""
@@ -740,7 +796,7 @@ seed_pubkey() {
   f=$(_exec_authorized_keys)
   mkdir -p "$(dirname "$f")"
   printf '%s\n' "$VALID_KEY" > "$f"
-  chmod 600 "$f"
+  chmod 755 "$(dirname "$(dirname "$f")")" 2>/dev/null; chmod 700 "$(dirname "$f")"; chmod 600 "$f"
 }
 
 # ---------- state.sh ----------
@@ -1004,9 +1060,12 @@ assert_eq "2" "$rc" "journal 总量不明跳过"
 assert_absent "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "journal 总量不明不写 drop-in"
 reset_case
 D_DISK_TOTAL=40G; D_JOURNAL_LIMIT=64M
-out=$(printf '\n' | step_journal 2>&1); rc=$?
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd"
+printf '[Journal]\nSystemMaxUse=64M\nSystemMaxFileSize=8M\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf"
+step_journal >"$WORK/journal-out" 2>&1 <<< ""; rc=$?
 assert_eq "0" "$rc" "journal 已有更小限额不放大"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "SystemMaxUse=64M" "journal 更小限额保持64M"
+assert_eq "already_ok" "$_EXEC_STEP_STATE" "journal 更小限额标 already_ok 不写同值"
+assert_absent "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "journal 更小限额不写 drop-in"
 reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d"
 echo "old-journal-conf" > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf"
@@ -1218,16 +1277,16 @@ assert_contains "$out" "自动关闭旧端口" "改端口验证后自动关旧�
 reset_case
 D_SSH_SOCKET=yes
 out=$(printf 'y\ny\n' | step_ssh_port 2>&1); rc=$?
-assert_eq "0" "$rc" "ssh.socket override 改端口成功"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=" "socket override 先清默认"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=0.0.0.0:22" "socket override 保留旧端口 IPv4"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=[::]:22" "socket override 保留旧端口 IPv6"
+assert_eq "0" "$rc" "ssh.socket 自有drop-in 改端口成功"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=" "socket 自有drop-in 先清默认"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=0.0.0.0:22" "socket 自有drop-in 保留旧端口 IPv4"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=[::]:22" "socket 自有drop-in 保留旧端口 IPv6"
 sock_port=$(grep -o "已选随机新端口：[0-9]*" <<<"$out" | grep -o "[0-9]*$")
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=0.0.0.0:$sock_port" "socket override 随机新端口 IPv4"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=[::]:$sock_port" "socket override 随机新端口 IPv6"
-assert_file_contains "$FAKE_LOG" "systemctl daemon-reload" "socket override daemon-reload"
-assert_file_contains "$FAKE_LOG" "systemctl restart ssh.socket" "socket override 重启 socket"
-assert_contains "$out" "ssh.socket override" "socket override 说明"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=0.0.0.0:$sock_port" "socket 自有drop-in 随机新端口 IPv4"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=[::]:$sock_port" "socket 自有drop-in 随机新端口 IPv6"
+assert_file_contains "$FAKE_LOG" "systemctl daemon-reload" "socket 自有drop-in daemon-reload"
+assert_file_contains "$FAKE_LOG" "systemctl restart ssh.socket" "socket 自有drop-in 重启 socket"
+assert_contains "$out" "ssh.socket" "socket 自有drop-in 说明"
 reset_case
 out=$(printf 'y\n\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "2" "$rc" "云安全组未确认不切换"
@@ -1465,7 +1524,7 @@ _EXEC_STEP_CONFIRMED="yes"
 out=$(step_apt_all </dev/null 2>&1); rc=$?
 assert_eq "0" "$rc" "APT 升级确认后成功"
 assert_contains "$out" "预览 2 个" "APT 升级预览数量"
-assert_contains "$out" "已升级" "APT 升级预览清单摘要"
+assert_contains "$out" "系统升级已执行（预览 2 个，复查还剩" "H02 只报预览/剩余实测不派生已升级数"
 assert_file_contains "$FAKE_LOG" "apt-get -s upgrade" "APT 升级先模拟预览"
 assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 upgrade --no-remove -y" "APT 升级用 apt-get upgrade"
 if grep -q "dist-upgrade\|full-upgrade" "$FAKE_LOG"; then not_ok "APT 升级不用 dist-upgrade"; else ok "APT 升级不用 dist-upgrade"; fi
@@ -1583,7 +1642,7 @@ echo 1 > "$FAKE_STATE/ufw-active"
 D_FW="ufw-active"; D_HAS_DOCKER=yes; D_DOCKER_PUBLISHED="0.0.0.0:8080"
 out=$(printf '\n' | step_ufw 2>&1); rc=$?
 assert_eq "0" "$rc" "UFW 已开有 Docker 仍不关只提示"
-assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW Anywhere" "UFW 封死一键补 SSH 放行（Docker）"
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW IN Anywhere" "UFW 封死一键补 SSH 放行（Docker）"
 if grep -q "8080" "$FAKE_STATE/ufw-rules"; then not_ok "UFW Docker业务端口不擅自放行"; else ok "UFW Docker业务端口不擅自放行"; fi
 assert_contains "$out" "Docker" "UFW Docker绕过明示"
 reset_case
@@ -1700,9 +1759,9 @@ assert_file_contains "$FAKE_LOG" 'systemctl restart "$_sock"' "超时恢复范�
 reset_case
 D_FW=ufw-active; D_SSH_SOCKET=yes
 out=$(printf '2222\ny\n\n' | step_ssh_port 2>&1); rc=$?
-assert_eq "0" "$rc" "ssh.socket override 改端口兼容"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=0.0.0.0:2222" "socket override 自选端口 IPv4"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=[::]:2222" "socket override 自选端口 IPv6"
+assert_eq "0" "$rc" "ssh.socket 自有drop-in 改端口兼容"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=0.0.0.0:2222" "socket 自有drop-in 自选端口 IPv4"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=[::]:2222" "socket 自有drop-in 自选端口 IPv6"
 
 reset_case
 out=$(
@@ -1836,7 +1895,7 @@ printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 _EXEC_STEP_CONFIRMED="yes"; _EXEC_APT_UPDATED="yes"
 out=$(step_apt_all </dev/null 2>&1); rc=$?
 assert_eq "0" "$rc" "APT 新机整体确认后直接全升级不单独问"
-assert_contains "$out" "已升级" "APT 新机全升级说明"
+assert_contains "$out" "系统升级已执行" "APT 新机全升级说明"
 reset_case
 D_PROTECT_MODE=yes
 plan_out=$(plan_actions)
@@ -2076,6 +2135,8 @@ if grep -rn "验收前不启用\|SSH/UFW 高风险修改、未审核动态工具
 # P2 journal K 不放大 / apt 粒度 / timezone 分开写 / ufw 先确认 / fail2ban 覆盖
 reset_case
 D_DISK_TOTAL=40G; D_JOURNAL_LIMIT=512K
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd"
+printf '[Journal]\nSystemMaxUse=512K\nSystemMaxFileSize=64K\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf"
 step_journal >"$WORK/journal-out" 2>&1 <<< ""; rc=$?
 out=$(cat "$WORK/journal-out")
 assert_eq "0" "$rc" "P2 journal K级上限保留"
@@ -2090,7 +2151,7 @@ out=$(
   printf 'y\n' | step_apt_all 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "P2 apt 合并确认 y 升级补包一起做"
-assert_contains "$out" "已升级" "P2 apt 合并结果写升级完成"
+assert_contains "$out" "系统升级已执行" "P2 apt 合并结果写升级完成"
 assert_contains "$out" "已补装 1 件：curl" "P2 apt 合并结果写补装基础包"
 reset_case
 D_PROTECT_MODE=yes; seed_base_except curl
@@ -2612,7 +2673,7 @@ if grep -Eq 'systemctl (start|restart)' "$FAKE_LOG"; then not_ok "B1 reload 不�
 reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
 printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
-_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=pending
+_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=pending; seed_close_deadline
 out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 </dev/null 2>&1)
 assert_contains "$out" "现在自动关闭旧端口 22（不用再验一次）" "B2 一次验证后自动关旧无第二次确认"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 2222" "B2 自动关旧只留新端口"
@@ -2632,7 +2693,7 @@ printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsda
 echo 1 > "$FAKE_STATE/ufw-active"
 printf '22/tcp ALLOW IN Anywhere\n22/tcp (v6) ALLOW IN Anywhere (v6)\n2222/tcp ALLOW IN Anywhere\n2222/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"
 touch "$FAKE_STATE/peer-extra" "$FAKE_STATE/fail-stop-timer"
-_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes
+_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes; seed_close_deadline
 out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 </dev/null 2>&1)
 if grep -q '^22/tcp ALLOW' "$FAKE_STATE/ufw-rules"; then ok "B2 自动关旧不删旧放行"; else not_ok "B2 自动关旧不删旧放行"; fi
 assert_contains "$out" "原有防火墙规则保留" "B2 关旧保留规则说明人话"
@@ -2643,7 +2704,7 @@ printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsda
 echo 1 > "$FAKE_STATE/ufw-active"
 printf '22/tcp ALLOW IN Anywhere\n22/tcp (v6) ALLOW IN Anywhere (v6)\n2222/tcp ALLOW IN Anywhere\n2222/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"
 touch "$FAKE_STATE/peer-extra"
-_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes
+_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes; seed_close_deadline
 out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 </dev/null 2>&1)
 assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW" "B7 关旧保留原有防火墙规则不误删"
 assert_file_contains "$FAKE_STATE/ufw-rules" "2222/tcp ALLOW" "B7 关旧保留新端口放行"
@@ -2790,7 +2851,7 @@ reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
 printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
 _EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes
-_EXEC_SSH_FW_TYPE=iptables; _EXEC_SSH_FW_PERSIST=unconfirmed
+_EXEC_SSH_FW_TYPE=iptables; _EXEC_SSH_FW_PERSIST=unconfirmed; seed_close_deadline
 out=$(printf 'y\n' | _exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 2>&1)
 assert_contains "$out" "持久化" "B6 持久化未确认关旧阻断说明"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 22" "B6 持久化未确认保留双监听"
@@ -2980,10 +3041,11 @@ printf 'Port 22\nPort 30069\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsd
 echo 1 > "$FAKE_STATE/ufw-active"
 printf '22/tcp ALLOW IN Anywhere\n30069/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
 touch "$FAKE_STATE/peer-extra"
-_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes
+_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_TIMER_CANCELLED=yes; seed_close_deadline
 out=$(_exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 30069 </dev/null 2>&1)
 assert_contains "$out" "旧 SSH 监听 22 已关闭" "5.1.1 关旧 22 成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "Port 30069" "5.1.1 关旧后只留新端口"
+rm -f "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "$FAKE_STATE/timer-vpsdazi-test-close.timer"
 D_SSH_PORTS=30069; D_SSH_PORTS_CONFIDENCE=confirmed; D_SSH_SESSION_PORT=22; D_FAIL2BAN=absent
 export SSH_CONNECTION='203.0.113.5 51000 198.51.100.2 22'
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
@@ -3508,7 +3570,7 @@ assert_eq "2" "$rc" "C1 P0-03 .ssh 软链接粘贴公钥被拒"
 assert_contains "$out" "拒绝写入" "C1 P0-03 .ssh 软链接明说拒绝"
 assert_absent "$WORK/elsewhere/authorized_keys" "C1 P0-03 公钥没写穿到链接目标"
 reset_case
-mkdir -p "$WORK/elsewhere2"
+mkdir -p "$WORK/elsewhere2"; rm -rf "$VPSDAZI_SYSROOT/root"
 ln -s "$WORK/elsewhere2" "$VPSDAZI_SYSROOT/root"
 if _exec_ak_write_path_safe 2>/dev/null; then not_ok "C1 P0-03 家目录软链接拒绝"; else ok "C1 P0-03 家目录软链接拒绝"; fi
 reset_case
@@ -3709,6 +3771,97 @@ out=$(printf '\n' | _exec_safety_net_gate 2>&1); rc=$?
 assert_eq "1" "$rc" "审阅 安全网过期 gate 阻断"
 assert_exists "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "审阅 安全网过期不删 state"
 assert_exists "$VPSDAZI_STATE_DIR/ssh-restore-port.state.vpsdazi-ssh-restore-x.fired" "审阅 安全网过期不删 fired"
+# 7.0.0 Ubuntu 真机：socket 恢复停 ssh.service 后 RuntimeDirectory=sshd
+# 使 /run/sshd 被 systemd 清掉，恢复片段随后 sshd -t 因缺 privsep 目录
+# 失败判 unverified，入口实际已恢复却残留 state。恢复核验须先补回
+# privsep 目录再验 sshd -t，并把分项结果写进 history。
+reset_case; mkdir -p "$VPSDAZI_STATE_DIR" "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d"
+printf '[Socket]\nListenStream=\nListenStream=0.0.0.0:22\nListenStream=[::]:22\nListenStream=0.0.0.0:59666\nListenStream=[::]:59666\n' > "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf"
+echo active > "$FAKE_STATE/ssh-socket-state"; echo active > "$FAKE_STATE/ssh-service-state"
+cat > "$FAKEBIN/sshd" <<'EOS'
+#!/bin/sh
+echo "sshd $*" >> "$FAKE_LOG"
+case "$1" in
+  -t) [ -d "$VPSDAZI_SYSROOT/run/sshd" ] || { echo "Missing privilege separation directory: $VPSDAZI_SYSROOT/run/sshd" >&2; exit 255; } ;;
+  -T) echo "port 22" ;;
+esac
+exit 0
+EOS
+chmod +x "$FAKEBIN/sshd"; hash -r
+_EXEC_SAFETY_EXPECT_PORTS=22
+_exec_ssh_safety_net_arm "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" none ssh-port >/dev/null 2>&1
+assert_file_contains "$(_exec_ssh_state_file ssh-port)" "backup=none" "7.0.0 安全网 state 记录 backup 供恢复后复检"
+_priv_cmd=$(sed -n 's/^restore_cmd=//p' "$(_exec_ssh_state_file ssh-port)")
+/bin/sh -c "$_priv_cmd" >/dev/null 2>&1
+assert_absent "$(_exec_ssh_state_file ssh-port)" "7.0.0 privsep 目录缺失时恢复核验补回后清 state"
+assert_exists "$VPSDAZI_SYSROOT/run/sshd" "7.0.0 恢复核验补回 /run/sshd"
+assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "核验结果：verified" "7.0.0 恢复核验 verified 写 history"
+assert_file_contains "$VPSDAZI_STATE_DIR/history.log" "sshd-t=ok" "7.0.0 恢复核验分项结果写 history"
+# 7.0.0 真机恢复后残留 state（旧格式无 backup）：已过时刻+fired+
+# timer/service 均 inactive+conf 已删+原端口双栈真监听+sshd -t 过+
+# UFW 未启用，gate/history 须复检通过后清理，不再永久阻断。
+seed_stale_restored() {
+  mkdir -p "$VPSDAZI_STATE_DIR"
+  D_IPV6_GLOBAL=yes
+  printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 8192 0.0.0.0:22 0.0.0.0:*\nLISTEN 0 8192 [::]:22 [::]:*\n' > "$FAKE_STATE/ss-listen-custom"
+  printf 'unit=vpsdazi-ssh-restore-ssh-port-20261216205737-7108\nmodule=ssh-port\nconf=%s\nexpect_ports=22\narmed_at=2026-12-16 20:57:38\ndeadline_epoch=%s\nrestore_cmd=true\n' \
+    "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "$(( $(date +%s) - 60 ))" \
+    > "$VPSDAZI_STATE_DIR/ssh-restore-port.state"
+  touch "$VPSDAZI_STATE_DIR/ssh-restore-port.state.vpsdazi-ssh-restore-ssh-port-20261216205737-7108.fired"
+}
+reset_case; seed_stale_restored
+out=$(printf '\n' | _exec_safety_net_gate 2>&1); rc=$?
+assert_eq "0" "$rc" "7.0.0 恢复后残留 state 复检通过 gate 放行"
+assert_absent "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "7.0.0 复检通过清残留 state"
+assert_absent "$VPSDAZI_STATE_DIR/ssh-restore-port.state.vpsdazi-ssh-restore-ssh-port-20261216205737-7108.fired" "7.0.0 复检通过清 fired"
+assert_contains "$out" "自动恢复已完成并复检通过" "7.0.0 复检清理明说依据"
+reset_case; seed_stale_restored
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d"
+printf '[Socket]\nListenStream=0.0.0.0:59666\n' > "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf"
+out=$(printf '\n' | _exec_safety_net_gate 2>&1); rc=$?
+assert_eq "1" "$rc" "7.0.0 conf 仍在复检不过 gate 仍阻断"
+assert_exists "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "7.0.0 conf 仍在保留 state"
+assert_contains "$out" "复检未通过" "7.0.0 复检不过明说原因"
+reset_case; seed_stale_restored
+rm -f "$VPSDAZI_STATE_DIR/ssh-restore-port.state.vpsdazi-ssh-restore-ssh-port-20261216205737-7108.fired"
+out=$(printf '\n' | _exec_safety_net_gate 2>&1); rc=$?
+assert_eq "1" "$rc" "7.0.0 无 fired 不能证明已恢复 gate 仍阻断"
+assert_exists "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "7.0.0 无 fired 保留 state"
+reset_case; seed_stale_restored
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 8192 0.0.0.0:59666 0.0.0.0:*\nLISTEN 0 8192 [::]:59666 [::]:*\n' > "$FAKE_STATE/ss-listen-custom"
+out=$(printf '\n' | _exec_safety_net_gate 2>&1); rc=$?
+assert_eq "1" "$rc" "7.0.0 原端口未监听复检不过 gate 仍阻断"
+assert_exists "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "7.0.0 原端口未监听保留 state"
+reset_case; seed_stale_restored
+out=$(
+  # shellcheck source=/dev/null
+  . "$REPO_DIR/core/ui.sh"
+  ui_hist_ssh_restore 2>&1
+)
+assert_absent "$VPSDAZI_STATE_DIR/ssh-restore-port.state" "7.0.0 history 选7 复检清理残留 state"
+assert_contains "$out" "自动恢复已完成并复检通过" "7.0.0 history 选7 明说复检清理"
+# 续跑提示：跳过不算已完成，断点落在跳过且未达目标的步
+reset_case; _oc_prog_reset
+OC_PROG_STARTED_AT="2026-12-16 20:47:14"; OC_PROG_MODE="new"
+OC_PROG_STEP_STATE[2]="success_verified"; OC_PROG_STEP_STATE[4]="success_verified"
+OC_PROG_STEP_STATE[1]="success_verified"; OC_PROG_STEP_STATE[3]="success_verified"
+OC_PROG_STEP_STATE[5]="success_verified"; OC_PROG_STEP_STATE[6]="skipped"
+D_SSH_PASSWORD=yes
+out=$(printf 'n\n' | _exec_resume_prompt 2>&1)
+assert_contains "$out" "上次跳过 第6步" "7.0.0 续跑提示跳过单列不算已完成"
+assert_contains "$out" "断点在第 6 步" "7.0.0 续跑断点落在跳过未达目标步"
+case "$out" in *"已完成 第1步、第2步、第3步、第4步、第5步、第6步"*) not_ok "7.0.0 续跑提示不把跳过算已完成" ;; *) ok "7.0.0 续跑提示不把跳过算已完成" ;; esac
+# 交接单展示：SSH 端口与现在不一致时标注可能已过期
+reset_case; mkdir -p "$VPSDAZI_STATE_DIR"
+printf '交接单\n生成时间：2026-12-16 20:58:01（Asia/Shanghai）\nSSH 端口：22,59666\n下次登录：用 SSH 端口 22,59666，密码登录还开着。\n' > "$VPSDAZI_STATE_DIR/handover.txt"
+D_SSH_PORTS=22
+out=$(
+  # shellcheck source=/dev/null
+  . "$REPO_DIR/core/ui.sh"
+  ui_hist_last_init 2>&1
+)
+assert_contains "$out" "交接单可能已过期" "7.0.0 交接单端口变化标注过期"
+assert_contains "$out" "现在 22" "7.0.0 交接单过期提示给当前端口"
 # 恢复 service 执行中：统一取消返回 2 且保留 state
 reset_case; mkdir -p "$VPSDAZI_STATE_DIR"
 printf 'unit=vpsdazi-ssh-restore-y\ndeadline_epoch=%s\n' "$(( $(date +%s) + 600 ))" > "$VPSDAZI_STATE_DIR/ssh-restore-port.state"
@@ -3823,7 +3976,7 @@ printf 'ESTAB 0 0 10.0.0.2:22 203.0.113.9:54321\n' > "$FAKE_STATE/peer-custom"
 : > "$FAKE_STATE/journal-accepted"
 out=$(_exec_ssh_port_rollback "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "$WORK/rb-backup.conf" 27182 yes 22 2>&1)
 assert_contains "$out" "保留新端口 27182 放行不删" "回滚 新连接未验证保留旧放行"
-assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW Anywhere" "回滚 先加旧端口放行"
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW IN Anywhere" "回滚 先加旧端口放行"
 assert_file_contains "$FAKE_STATE/ufw-rules" "27182/tcp ALLOW Anywhere" "回滚 新放行未删"
 # 安全网恢复命令：先加旧放行、关旧 extra空也重加
 reset_case; set_d_defaults
@@ -3895,6 +4048,815 @@ step_fail2ban >"$WORK/f2b-out" 2>&1 </dev/null; rc=$?; out=$(cat "$WORK/f2b-out"
 assert_eq "0" "$rc" "Fail2ban 过期临时保护清理后已符合"
 assert_eq "already_ok" "$_EXEC_STEP_STATE" "Fail2ban 过期清理标 already_ok"
 if grep -q '203.0.113.7\|ignorecommand' "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"; then not_ok "Fail2ban 过期临时保护已清掉旧 IP"; else ok "Fail2ban 过期临时保护已清掉旧 IP"; fi
+
+
+# ---------- 7.0.0 分工C 回归 ----------
+# 一#2 ignoreip 主机名多 IP：首个不匹配、第二个匹配也算验证通过
+reset_case
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+printf '# vpsdazi\n[sshd]\nignoreip = examplehost\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf '192.0.2.10\n192.0.2.11\n' > "$FAKE_STATE/f2b-ignoreip-effective"
+printf '192.0.2.99 examplehost\n192.0.2.11 examplehost\n' > "$FAKE_STATE/getent-examplehost"
+if _exec_f2b_ignoreip_verified examplehost; then ok "C 一#2 ignoreip 多IP第二个匹配通过"; else not_ok "C 一#2 ignoreip 多IP第二个匹配通过"; fi
+printf '192.0.2.99 examplehost\n192.0.2.98 examplehost\n' > "$FAKE_STATE/getent-examplehost"
+if _exec_f2b_ignoreip_verified examplehost; then not_ok "C 一#2 ignoreip 多IP全不匹配不通过"; else ok "C 一#2 ignoreip 多IP全不匹配不通过"; fi
+
+# 一#5 resume 选 r：清旧模式覆盖，回到检测事实（旧进度 new、事实已有业务）
+reset_case
+OC_PROG_STARTED_AT="2026-12-16 10:00:00"; OC_PROG_MODE="new"; OC_PROG_STEP_STATE=(); OC_PROG_STEP_DETAIL=()
+_EXEC_MODE_OVERRIDE="new"; _EXEC_MODE_SWITCHED="yes"; D_PROTECT_MODE=yes
+out=$(printf 'r\n' | { _exec_resume_prompt >/dev/null 2>&1; echo "OVERRIDE=[${_EXEC_MODE_OVERRIDE}] SWITCHED=[${_EXEC_MODE_SWITCHED:-}] MODE=$(_exec_mode_name) RESUME=$_EXEC_RESUME"; } 2>&1)
+assert_contains "$out" "OVERRIDE=[] SWITCHED=[] MODE=已有业务 RESUME=no" "C 一#5 resume选r清覆盖回检测事实"
+
+# 三#12 随机端口失败（已是非22单独调用）：编号连续 [1]保持 [2]自选，无 [3] 空号
+reset_case
+D_SSH_PORTS=30069; D_LISTENERS_TCP=30069
+out=$(
+  # shellcheck disable=SC2329
+  _exec_pick_ssh_port() { return 1; }
+  printf '\n' | step_ssh_port 2>&1
+)
+assert_contains "$out" "[2] 自选端口" "C 三#12 随机失败自选编号连续为2"
+case "$out" in *"[3] 自选端口"*|*"请选择 [1-3]"*) not_ok "C 三#12 随机失败无[3]空号" ;; *) ok "C 三#12 随机失败无[3]空号" ;; esac
+assert_contains "$out" "请选择 [1-2]" "C 三#12 随机失败提示范围1-2"
+
+# 四#3 exec unattended 安装补 --no-remove/--force-confold
+reset_case
+rm -f "$FAKEBIN/unattended-upgrade"
+step_unattended_optional >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "C 四#3 unattended安装成功"
+assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install --no-remove -y unattended-upgrades" "C 四#3 unattended补no-remove与force-confold"
+
+# 四#4+六#18-21 journald
+# 容量解析器：纯数字=B、小数、B/K/M/G/T/P/E、不可解析 fail-closed
+assert_eq "1024" "$(_exec_journal_size_bytes 1024)" "C 六#19 纯数字按字节"
+assert_eq "1536" "$(_exec_journal_size_bytes 1.5K)" "C 六#19 小数K解析"
+assert_eq "1073741824" "$(_exec_journal_size_bytes 1G)" "C 六#19 G解析"
+assert_eq "1125899906842624" "$(_exec_journal_size_bytes 1P)" "C 六#19 P解析"
+assert_eq "1152921504606846976" "$(_exec_journal_size_bytes 1E)" "C 六#19 E解析"
+if _exec_journal_size_bytes "10%" >/dev/null 2>&1; then not_ok "C 六#19 百分比不可解析fail-closed"; else ok "C 六#19 百分比不可解析fail-closed"; fi
+if _exec_journal_size_bytes "abc" >/dev/null 2>&1; then not_ok "C 六#19 垃圾值不可解析"; else ok "C 六#19 垃圾值不可解析"; fi
+if _exec_journal_size_bytes "1.5.2M" >/dev/null 2>&1; then not_ok "C 六#19 双小数点不可解析"; else ok "C 六#19 双小数点不可解析"; fi
+# 纯数字已有上限不放大（67108864=64M，磁盘档500M）
+reset_case
+D_DISK_TOTAL=40G; D_DISK_FREE_GB=20; D_JOURNAL_LIMIT=67108864
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd"
+printf '[Journal]\nSystemMaxUse=67108864\nSystemMaxFileSize=8388608\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf"
+step_journal >/dev/null 2>&1 <<< ""; rc=$?
+assert_eq "0" "$rc" "C 六#19 纯数字上限保留成功"
+assert_eq "already_ok" "$_EXEC_STEP_STATE" "C 六#19 纯数字上限already_ok不放大"
+assert_absent "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "C 六#19 纯数字上限不写放大drop-in"
+# 不可解析已有值 fail-closed 不写
+reset_case
+D_DISK_TOTAL=40G; D_DISK_FREE_GB=20
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd"
+printf '[Journal]\nSystemMaxUse=10%%\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf"
+step_journal >/dev/null 2>&1 <<< ""; rc=$?
+assert_eq "2" "$rc" "C 六#19 不可解析已有值阻断"
+assert_absent "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "C 六#19 不可解析不写drop-in"
+# 有效配置助手：全部来源合并、同名遮蔽、末赋值、空重置、同文件重复取末值
+reset_case
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d" "$VPSDAZI_SYSROOT/run/systemd/journald.conf.d" "$VPSDAZI_SYSROOT/usr/lib/systemd/journald.conf.d"
+printf '[Journal]\nSystemMaxUse=1G\nSystemMaxUse=900M\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf"
+printf '[Journal]\nSystemMaxUse=800M\n' > "$VPSDAZI_SYSROOT/usr/lib/systemd/journald.conf.d/10-a.conf"
+printf '[Journal]\nSystemMaxUse=700M\n' > "$VPSDAZI_SYSROOT/run/systemd/journald.conf.d/20-b.conf"
+printf '[Journal]\nSystemMaxUse=600M\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/10-a.conf"
+assert_eq "700M" "$(_exec_journal_effective SystemMaxUse | cut -f1)" "C 六#20/21 有效值跨来源按序末赋值同名遮蔽"
+printf '[Journal]\nSystemMaxUse=\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-z.conf"
+assert_eq "" "$(_exec_journal_effective SystemMaxUse | cut -f1)" "C journald空赋值重置为未设"
+assert_contains "$(_exec_journal_effective SystemMaxUse)" "99-z.conf" "C journald空重置来源可追溯"
+# volatile：写 Runtime 键、不改 Storage、内存10%封顶取较小（内存1G->102M<500M档）
+reset_case
+D_DISK_TOTAL=40G; D_DISK_FREE_GB=20; D_MEM_MB=1024; D_MEM_EFFECTIVE_MB=1024
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd"
+printf '[Journal]\nStorage=volatile\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf"
+step_journal >/dev/null 2>&1 <<< ""; rc=$?
+assert_eq "0" "$rc" "C 六#18 volatile步成功"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "RuntimeMaxUse=102M" "C 六#18 volatile内存10%封顶102M"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "RuntimeMaxFileSize=12M" "C 六#18 volatile单文件随封顶"
+if grep -q '^SystemMaxUse=' "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf"; then not_ok "C 六#18 volatile不写System键"; else ok "C 六#18 volatile不写System键"; fi
+if grep -q '^Storage=' "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf"; then not_ok "C 六#18 不改Storage"; else ok "C 六#18 不改Storage"; fi
+# volatile 已有更小 Runtime 不放大
+reset_case
+D_DISK_TOTAL=40G; D_DISK_FREE_GB=20; D_MEM_MB=8192; D_MEM_EFFECTIVE_MB=8192
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd"
+printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\nRuntimeMaxFileSize=8M\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf"
+step_journal >/dev/null 2>&1 <<< ""; rc=$?
+assert_eq "already_ok" "$_EXEC_STEP_STATE" "C 六#18 volatile已有更小already_ok"
+assert_absent "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "C 六#18 volatile已有更小不写"
+# 四#4 SystemMaxFileSize 已有过大：总量已小也要修单文件且不放大总量
+reset_case
+D_DISK_TOTAL=40G; D_DISK_FREE_GB=20
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd"
+printf '[Journal]\nSystemMaxUse=64M\nSystemMaxFileSize=500M\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf"
+step_journal >/dev/null 2>&1 <<< ""; rc=$?
+assert_eq "0" "$rc" "C 四#4 单文件过大修复成功"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "SystemMaxUse=64M" "C 四#4 修单文件不放大总量"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "SystemMaxFileSize=8M" "C 四#4 单文件收紧到8M"
+# 后置 drop-in 覆盖更大值：阻断明说，不写
+reset_case
+D_DISK_TOTAL=8G; D_DISK_FREE_GB=20
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d"
+printf '[Journal]\nSystemMaxUse=2G\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/zz-user.conf"
+step_journal >/dev/null 2>&1 <<< ""; rc=$?
+assert_eq "2" "$rc" "C journald后置覆盖阻断"
+assert_contains "$_EXEC_STEP_DETAIL" "zz-user.conf" "C journald后置覆盖明说来源"
+assert_absent "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "C journald后置覆盖不写无效drop-in"
+
+# 五#3 交接单仅 unknown 兜底 + 入口/回滚清零
+reset_case
+_EXEC_SSH_KEY_VERIFIED=yes; D_SSH_PASSWORD=yes; D_SSH_PUBKEY=no
+out=$(_exec_handover_text 2>&1)
+assert_contains "$out" "密码登录 开着；密钥登录 没开" "C 五#3 交接单明确yes/no不被兜底覆盖"
+D_SSH_PASSWORD=unknown; D_SSH_PUBKEY=unknown
+out=$(_exec_handover_text 2>&1)
+assert_contains "$out" "密码登录 已关闭；密钥登录 开着" "C 五#3 交接单unknown才兜底"
+_EXEC_SSH_KEY_VERIFIED=yes
+_exec_ssh_restore_verify "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" none ssh-password-off 22 reload >/dev/null 2>&1
+assert_eq "" "${_EXEC_SSH_KEY_VERIFIED:-}" "C 五#3 回滚清零已验证标记"
+
+# 六#14/15/16/17 apt + hold + H02
+# 主源全挂第三方成功：诚实失败不判刷新
+reset_case
+touch "$FAKE_STATE/fail-apt-update-any"
+printf 'Err:1 http://deb.debian.org/debian trixie InRelease\n  Could not resolve\nErr:2 http://security.debian.org/debian-security trixie-security InRelease\nHit:3 https://example.com/repo stable InRelease\n' > "$FAKE_STATE/apt-update-degraded-log"
+step_apt_update >/dev/null 2>&1; rc=$?
+assert_eq "1" "$rc" "C 六#15 主源全挂诚实失败"
+assert_contains "$_EXEC_STEP_DETAIL" "主源" "C 六#15 主源全挂明说主源"
+case "${_EXEC_APT_UPDATED:-}" in yes) not_ok "C 六#15 主源全挂不标已刷新" ;; *) ok "C 六#15 主源全挂不标已刷新" ;; esac
+# 主源部分挂：degraded 继续 + partial 标记
+reset_case
+touch "$FAKE_STATE/fail-apt-update-any"
+printf 'Hit:1 http://deb.debian.org/debian trixie InRelease\nErr:2 http://security.debian.org/debian-security trixie-security InRelease\n' > "$FAKE_STATE/apt-update-degraded-log"
+step_apt_update >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "C 六#15 主源部分挂降级继续"
+assert_eq "partial" "${_EXEC_APT_UPDATE_DEGRADED:-}" "C 六#15 主源部分挂标partial"
+# 仅第三方挂主源全好：降级继续不标 partial
+reset_case
+touch "$FAKE_STATE/fail-apt-update-any"
+printf 'Hit:1 http://deb.debian.org/debian trixie InRelease\nHit:2 http://security.debian.org/debian-security trixie-security InRelease\nErr:3 https://example.com/repo stable InRelease\n' > "$FAKE_STATE/apt-update-degraded-log"
+step_apt_update >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "C 六#15 第三方挂主源好降级继续"
+case "${_EXEC_APT_UPDATE_DEGRADED:-}" in partial) not_ok "C 六#15 第三方挂不标partial" ;; *) ok "C 六#15 第三方挂不标partial" ;; esac
+if grep -q 'apt-update\*) LC_ALL=C' core/exec.sh && grep -q 'LC_ALL=C apt-get indextargets' core/exec.sh; then ok "C 六#15 update与indextargets补LC_ALL=C"; else not_ok "C 六#15 update与indextargets补LC_ALL=C"; fi
+# P1-1 真机 indextargets 格式 + suite 粒度：同仓库一 suite 挂一 suite 好=partial
+reset_case
+touch "$FAKE_STATE/fail-apt-update-any"
+printf 'URI: http://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages\nCodename: trixie\nOrigin: Debian\nSuite: trixie\nRepo-URI: http://deb.debian.org/debian/\n\nURI: http://deb.debian.org/debian/dists/trixie-updates/main/binary-amd64/Packages\nCodename: trixie-updates\nOrigin: Debian\nSuite: trixie-updates\nRepo-URI: http://deb.debian.org/debian/\n\nURI: http://security.debian.org/debian-security/dists/trixie-security/main/binary-amd64/Packages\nCodename: trixie-security\nOrigin: Debian-Security\nSuite: trixie-security\nRepo-URI: http://security.debian.org/debian-security/\n\n' > "$FAKE_STATE/indextargets"
+printf 'Hit:1 http://deb.debian.org/debian trixie InRelease\nErr:2 http://deb.debian.org/debian trixie-updates InRelease\nHit:3 http://security.debian.org/debian-security trixie-security InRelease\n' > "$FAKE_STATE/apt-update-degraded-log"
+step_apt_update >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "P1-1 同仓库部分suite挂降级继续"
+assert_eq "partial" "${_EXEC_APT_UPDATE_DEGRADED:-}" "P1-1 suite粒度部分挂标partial不按URI洗白"
+# sources 写 stable、indextargets Suite=stable Codename=trixie：日志 stable 对得上
+reset_case
+touch "$FAKE_STATE/fail-apt-update-any"
+printf 'URI: http://deb.debian.org/debian/dists/stable/main/binary-amd64/Packages\nCodename: trixie\nOrigin: Debian\nSuite: stable\nRepo-URI: http://deb.debian.org/debian/\n\n' > "$FAKE_STATE/indextargets"
+printf 'Hit:1 http://deb.debian.org/debian stable InRelease\nErr:2 https://example.com/repo stable InRelease\n' > "$FAKE_STATE/apt-update-degraded-log"
+step_apt_update >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "P1-1 stable suite名主源好降级继续"
+case "${_EXEC_APT_UPDATE_DEGRADED:-}" in partial) not_ok "P1-1 stable主源好不标partial" ;; *) ok "P1-1 stable主源好不标partial" ;; esac
+# 复查退出码失败：remain unknown 降 partial（不被 awk 洗成 0）
+reset_case
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+touch "$FAKE_STATE/fail-apt-simulate-remain"
+_EXEC_STEP_CONFIRMED="yes"
+step_apt_all >/dev/null 2>&1 <<< ""; rc=$?
+assert_eq "1" "$rc" "C 六#14 复查失败该步非零"
+assert_eq "unknown" "${_EXEC_UPGRADE_REMAIN:-}" "C 六#14 复查失败remain unknown不当0"
+assert_eq "partial" "$_EXEC_STEP_STATE" "C 六#14 remain unknown降partial"
+# hold 包算成功+诚实文案
+reset_case
+printf 'openssl\ncurl\n' > "$FAKE_STATE/upgrade-list"
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list-after"
+_EXEC_STEP_CONFIRMED="yes"
+out=$(step_apt_all 2>&1 <<< ""); rc=$?
+assert_eq "0" "$rc" "C hold剩余算成功"
+assert_contains "$out" "还剩 1 个系统暂未升级属正常" "C hold诚实文案"
+assert_contains "$out" "自动更新" "C hold文案提自动更新处理"
+case "$out" in *"已升级 1 个"*) not_ok "C H02不派生已升级数" ;; *) ok "C H02不派生已升级数" ;; esac
+# 六#16 补包 unknown 不当取消：升级已做+补包查不到 -> partial 非 success
+reset_case
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+printf '' > "$FAKE_STATE/upgrade-list-after"
+_EXEC_STEP_CONFIRMED="yes"
+out=$(
+  # shellcheck disable=SC2329
+  _exec_check_base_packages() {
+    if [ -f "$FAKE_STATE/upgraded" ]; then _EXEC_PKG_CHECK="unknown"; _EXEC_MISSING_PKGS=(); return 2; fi
+    _EXEC_PKG_CHECK="ok"; _EXEC_MISSING_PKGS=(curl); return 0
+  }
+  step_apt_all 2>&1 <<< ""; echo "RC:$? STATE:$_EXEC_STEP_STATE"
+)
+assert_contains "$out" "STATE:partial" "C 六#16 补包unknown降partial不当取消成功"
+case "$out" in *"按你的选择跳过"*) not_ok "C 六#16 unknown不说成用户跳过" ;; *) ok "C 六#16 unknown不说成用户跳过" ;; esac
+# 六#17 最终复检参与判定：补装后仍缺 -> partial 非 success
+reset_case
+seed_base_except curl
+out=$(
+  # shellcheck disable=SC2329
+  _exec_check_base_packages() { _EXEC_PKG_CHECK="ok"; _EXEC_MISSING_PKGS=(curl); return 0; }
+  # shellcheck disable=SC2329
+  _exec_apt_install_missing() { return 0; }
+  step_apt_all 2>&1 <<< ""; echo "RC:$? STATE:$_EXEC_STEP_STATE"
+)
+assert_contains "$out" "STATE:partial" "C 六#17 最终复检仍缺降partial"
+assert_contains "$out" "RC:1" "C 六#17 最终复检仍缺返回非零"
+
+# 六#22 时区双文件回滚 + H03
+reset_case
+D_TIMEZONE=Etc/UTC; D_TIMESYNC=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc" "$VPSDAZI_SYSROOT/usr/share/zoneinfo/Etc"
+ln -sf /usr/share/zoneinfo/Etc/UTC "$VPSDAZI_SYSROOT/etc/localtime"
+printf 'Etc/UTC\n' > "$VPSDAZI_SYSROOT/etc/timezone"
+echo "Etc/UTC" > "$FAKE_STATE/tz"; echo yes > "$FAKE_STATE/ntp"
+touch "$FAKE_STATE/fail-set-timezone"
+step_timezone >/dev/null 2>&1; rc=$?
+assert_eq "1" "$rc" "C H03 set-timezone失败该步失败"
+assert_eq "restored" "$_EXEC_STEP_FAIL_CLASS" "C H03 复读原时区才标restored"
+assert_eq "Etc/UTC" "$(cat "$VPSDAZI_SYSROOT/etc/timezone")" "C 六#22 失败/etc/timezone保持原值"
+reset_case
+D_TIMEZONE=Etc/UTC; D_TIMESYNC=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc"
+ln -sf /usr/share/zoneinfo/Etc/UTC "$VPSDAZI_SYSROOT/etc/localtime"
+printf 'Etc/UTC\n' > "$VPSDAZI_SYSROOT/etc/timezone"
+echo "Etc/UTC" > "$FAKE_STATE/tz"; echo yes > "$FAKE_STATE/ntp"
+touch "$FAKE_STATE/set-timezone-noapply"
+step_timezone >/dev/null 2>&1; rc=$?
+assert_eq "1" "$rc" "C 六#22 验证失败回滚该步失败"
+assert_eq "Etc/UTC" "$(cat "$VPSDAZI_SYSROOT/etc/timezone")" "C 六#22 回滚双文件timezone复原"
+assert_eq "/usr/share/zoneinfo/Etc/UTC" "$(readlink "$VPSDAZI_SYSROOT/etc/localtime")" "C 六#22 回滚双文件localtime复原"
+# 无 timedatectl 兜底：/etc/timezone 原子写 + 失败双回滚（验证失败模拟）
+reset_case
+mkdir -p "$VPSDAZI_SYSROOT/etc" "$VPSDAZI_SYSROOT/usr/share/zoneinfo/Asia"
+printf 'tzdata\n' > "$VPSDAZI_SYSROOT/usr/share/zoneinfo/Asia/Shanghai"
+ln -sf /usr/share/zoneinfo/Etc/UTC "$VPSDAZI_SYSROOT/etc/localtime"
+printf 'Etc/UTC\n' > "$VPSDAZI_SYSROOT/etc/timezone"
+out=$(
+  PATH="$REALBIN"
+  # shellcheck disable=SC2329
+  detect_timezone_fallback() { echo Etc/UTC; }
+  step_timezone 2>&1; echo "RC:$?"
+)
+assert_contains "$out" "RC:1" "C 六#22 兜底验证失败返回非零"
+assert_eq "Etc/UTC" "$(cat "$VPSDAZI_SYSROOT/etc/timezone")" "C 六#22 兜底失败timezone双回滚"
+assert_eq "/usr/share/zoneinfo/Etc/UTC" "$(readlink "$VPSDAZI_SYSROOT/etc/localtime")" "C 六#22 兜底失败localtime双回滚"
+
+# 六#23 hosts/fstab 读取失败不截断
+reset_case
+D_HOSTNAME="myhost"; D_HOSTNAME_IN_HOSTS=no
+mkdir -p "$VPSDAZI_SYSROOT/etc"
+printf '127.0.0.1 localhost\n10.0.0.5 keepme\n' > "$VPSDAZI_SYSROOT/etc/hosts"
+out=$(
+  # shellcheck disable=SC2329
+  cat() { case "$1" in *"/etc/hosts") return 1 ;; *) command cat "$@" ;; esac; }
+  _exec_fix_hostname_hosts 2>&1; echo "RC:$?"
+)
+assert_contains "$out" "RC:1" "C 六#23 hosts读失败返回失败"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/hosts" "keepme" "C 六#23 hosts读失败不截断原内容"
+case "$(command cat "$VPSDAZI_SYSROOT/etc/hosts")" in *127.0.1.1*) not_ok "C 六#23 hosts读失败不写入" ;; *) ok "C 六#23 hosts读失败不写入" ;; esac
+reset_case
+D_MEM_MB=8192; D_SWAP_MB=0; D_DISK_FREE_GB=20; D_ROOT_FS=ext4
+mkdir -p "$VPSDAZI_SYSROOT/etc" "$VPSDAZI_SYSROOT/proc"
+printf 'UUID=root / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
+printf 'Filename\tType\tSize\tUsed\tPriority\n' > "$VPSDAZI_SYSROOT/proc/swaps"
+out=$(
+  # shellcheck disable=SC2329
+  awk() { case " $* " in *"etc/fstab"*) return 1 ;; *) command awk "$@" ;; esac; }
+  step_swap 1024 2>&1; echo "RC:$?"
+)
+assert_contains "$out" "RC:1" "C 六#23 fstab读失败该步失败"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fstab" "UUID=root" "C 六#23 fstab读失败不截断原内容"
+assert_absent "$VPSDAZI_SYSROOT/swapfile" "C 六#23 fstab读失败清理swapfile"
+
+# 七#1 step_tcpfit iperf 引用计数接口：内层不end、外层捕获note进结果单/降级
+reset_case
+out=$(
+  _guard_depth=0; _guard_note_text="iperf3 测速服务：已检查，5201 未监听、不常驻。"
+  # shellcheck disable=SC2329
+  tool_iperf3_guard_begin() { _guard_depth=$((_guard_depth + 1)); }
+  # shellcheck disable=SC2329
+  tool_iperf3_guard_end() {
+    _guard_depth=$((_guard_depth - 1))
+    if [ "$_guard_depth" -eq 0 ]; then printf '%s' "$_guard_note_text"; fi
+  }
+  # shellcheck disable=SC2329
+  tool_run() { tool_iperf3_guard_begin; tool_iperf3_guard_end; return 2; }
+  # shellcheck disable=SC2329
+  detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
+  step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE DETAIL:$_EXEC_STEP_DETAIL DEPTH:$_guard_depth"
+)
+assert_contains "$out" "DETAIL:tcpfit 已跳过；iperf3 测速服务：已检查，5201 未监听" "C 七#1 iperf平安句进结果单含跳过分支"
+assert_contains "$out" "DEPTH:0" "C 七#1 引用计数外层end归零"
+reset_case
+out=$(
+  _guard_depth=0
+  # shellcheck disable=SC2329
+  tool_iperf3_guard_begin() { _guard_depth=$((_guard_depth + 1)); }
+  # shellcheck disable=SC2329
+  tool_iperf3_guard_end() {
+    _guard_depth=$((_guard_depth - 1))
+    if [ "$_guard_depth" -eq 0 ]; then printf '%s' "警告：iperf3 5201 仍在监听，请手动关闭。"; fi
+  }
+  # shellcheck disable=SC2329
+  tool_run() { tool_iperf3_guard_begin; tool_iperf3_guard_end; return 0; }
+  # shellcheck disable=SC2329
+  detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
+  mkdir -p "$VPSDAZI_SYSROOT/etc/sysctl.d"; printf 'x\n' > "$VPSDAZI_SYSROOT/etc/sysctl.d/99-tcpfit.conf"
+  step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE DETAIL:$_EXEC_STEP_DETAIL"
+)
+assert_contains "$out" "5201 仍在监听" "C 七#1 iperf仍监听note进结果单"
+case "$out" in *"STATE:success_verified"*) not_ok "C 七#1 iperf仍监听降级不标成功" ;; *) ok "C 七#1 iperf仍监听降级不标成功" ;; esac
+
+# 七#2 Fail2ban was_enabled 四象限 + 快照 + 早期出口 + 旧快照 unknown
+# inactive+disabled 原状，验证失败回滚须 stop+disable 双维
+reset_case
+echo disabled > "$FAKE_STATE/fail2ban-enabled"
+D_FAIL2BAN=inactive; _EXEC_STEP_CONFIRMED="yes"
+touch "$FAKE_STATE/fail-fail2ban-status"
+step_fail2ban >/dev/null 2>&1; rc=$?
+assert_eq "1" "$rc" "C 七#2 inactive+disabled失败回滚非零"
+assert_eq "disabled" "$(cat "$FAKE_STATE/fail2ban-enabled")" "C 七#2 回滚恢复disabled不只stop"
+assert_absent "$FAKE_STATE/fail2ban-active" "C 七#2 回滚恢复inactive"
+# inactive+enabled 原状，失败回滚 stop 但保留 enabled
+reset_case
+echo enabled > "$FAKE_STATE/fail2ban-enabled"
+D_FAIL2BAN=inactive; _EXEC_STEP_CONFIRMED="yes"
+touch "$FAKE_STATE/fail-fail2ban-status"
+step_fail2ban >/dev/null 2>&1; rc=$?
+assert_eq "enabled" "$(cat "$FAKE_STATE/fail2ban-enabled")" "C 七#2 inactive+enabled回滚保留enabled"
+assert_absent "$FAKE_STATE/fail2ban-active" "C 七#2 inactive+enabled回滚stop"
+# active+disabled 原状（旧 jail 需更新），失败回滚 restart 后 disable
+reset_case
+echo disabled > "$FAKE_STATE/fail2ban-enabled"; touch "$FAKE_STATE/fail2ban-active"
+D_FAIL2BAN=active; _EXEC_STEP_CONFIRMED="yes"
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+printf '# vpsdazi\n[sshd]\nport = 22\nmaxretry = 5\nfindtime = 600\nbantime = 3600\nignoreip = 127.0.0.1/8 ::1\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+touch "$FAKE_STATE/fail-fail2ban-status"
+step_fail2ban >/dev/null 2>&1; rc=$?
+assert_eq "disabled" "$(cat "$FAKE_STATE/fail2ban-enabled")" "C 七#2 active+disabled回滚恢复disabled"
+assert_exists "$FAKE_STATE/fail2ban-active" "C 七#2 active+disabled回滚恢复active"
+# 早期出口：写配置失败也双维还原（模拟安装后被启用）
+reset_case
+echo disabled > "$FAKE_STATE/fail2ban-enabled"
+D_FAIL2BAN=inactive; _EXEC_STEP_CONFIRMED="yes"
+out=$(
+  # shellcheck disable=SC2329
+  _exec_write_file() { echo enabled > "$FAKE_STATE/fail2ban-enabled"; touch "$FAKE_STATE/fail2ban-active"; return 1; }
+  step_fail2ban 2>&1; echo "RC:$?"
+)
+assert_contains "$out" "RC:1" "C 七#2 写配置早期失败非零"
+assert_eq "disabled" "$(cat "$FAKE_STATE/fail2ban-enabled")" "C 七#2 写配置早期出口恢复disabled"
+assert_absent "$FAKE_STATE/fail2ban-active" "C 七#2 写配置早期出口恢复inactive"
+# 快照记录 fail2ban_enabled + 四象限还原（inactive+disabled）
+reset_case
+echo disabled > "$FAKE_STATE/fail2ban-enabled"
+_exec_snapshot_capture "oneclick" >/dev/null 2>&1; snap_dir="$_EXEC_SNAPSHOT_DIR"
+assert_file_contains "$snap_dir/meta.txt" "fail2ban_enabled=disabled" "C 七#2 快照记录fail2ban_enabled"
+echo enabled > "$FAKE_STATE/fail2ban-enabled"; touch "$FAKE_STATE/fail2ban-active"
+_exec_snapshot_services_apply "$snap_dir" >/dev/null 2>&1; rc=$?
+# 定时器快照 disabled 且 fake 默认未启用，服务段应整体通过
+assert_eq "0" "$rc" "C 七#2 快照四象限还原通过"
+assert_eq "disabled" "$(cat "$FAKE_STATE/fail2ban-enabled")" "C 七#2 快照还原disabled"
+assert_absent "$FAKE_STATE/fail2ban-active" "C 七#2 快照还原inactive"
+# 旧快照无 fail2ban_enabled：unknown 不猜、不动 enabled 维、整体 partial
+reset_case
+echo enabled > "$FAKE_STATE/fail2ban-enabled"
+_exec_snapshot_capture "oneclick" >/dev/null 2>&1; snap_dir="$_EXEC_SNAPSHOT_DIR"
+sed -i '/^fail2ban_enabled=/d' "$snap_dir/meta.txt"
+sed -i 's/^fail2ban_active=.*/fail2ban_active=no/' "$snap_dir/meta.txt"
+touch "$FAKE_STATE/fail2ban-active"
+_exec_snapshot_services_apply "$snap_dir" >/dev/null 2>&1; rc=$?
+assert_eq "1" "$rc" "C 七#2 旧快照enabled unknown不算完成"
+assert_eq "enabled" "$(cat "$FAKE_STATE/fail2ban-enabled")" "C 七#2 旧快照unknown不动enabled不猜disable"
+assert_absent "$FAKE_STATE/fail2ban-active" "C 七#2 旧快照active维照常还原"
+# ---------- 7.0.0 分工A 回归（SSH/socket/防火墙/安全网） ----------
+# 二#1 step_ufw 已有 v4 anywhere、缺 v6：必须补 v6 并分族核验，不能剔除端口后假成功
+reset_case; set_d_defaults
+D_IPV6_GLOBAL=yes; D_IPV6=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'IPV6=yes\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf '### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in\n-A ufw-user-input -p tcp --dport 22 -j ACCEPT\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+printf '*filter\nCOMMIT\n' > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+printf '22/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+printf '2\n' > "$WORK/a700-in"; step_ufw <"$WORK/a700-in" >"$WORK/a700-out" 2>&1; rc=$?; out=$(cat "$WORK/a700-out")
+assert_eq "0" "$rc" "A700二1 已有v4缺v6启用成功"
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp (v6) ALLOW IN Anywhere (v6)" "A700二1 缺失的v6放行已补齐"
+assert_eq "success_verified" "$_EXEC_STEP_STATE" "A700二1 双族核验后才标成功"
+# 二#1 来源限定不扩大：v4 限定来源、v6 缺失 -> 不加 anywhere，走异常路径保留安全网
+reset_case; set_d_defaults
+D_IPV6_GLOBAL=yes; D_IPV6=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'IPV6=yes\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf '### tuple ### allow tcp 22 0.0.0.0/0 any 203.0.113.0/24 in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+printf '*filter\nCOMMIT\n' > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+printf '22/tcp ALLOW IN 203.0.113.0/24\n' > "$FAKE_STATE/ufw-rules"
+printf '2\n\n' > "$WORK/a700-in"; step_ufw <"$WORK/a700-in" >"$WORK/a700-out" 2>&1; rc=$?; out=$(cat "$WORK/a700-out")
+assert_eq "unknown" "$_EXEC_STEP_STATE" "A700二1 来源限定缺v6走异常不标成功"
+if grep -q 'Anywhere (v6)' "$FAKE_STATE/ufw-rules"; then not_ok "A700二1 来源限定不扩大到v6 anywhere"; else ok "A700二1 来源限定不扩大到v6 anywhere"; fi
+assert_contains "$out" "来源限制" "A700二1 异常说明来源限制保留"
+
+# 二#2 nft 受限 accept 不算全放行
+reset_case; set_d_defaults
+cat > "$FAKEBIN/nft" <<'EOS'
+#!/bin/sh
+echo "nft $*" >> "$FAKE_LOG"
+case "$*" in *"list chain"*) cat "$FAKE_STATE/nft-chain" 2>/dev/null ;; *"list ruleset"*) cat "$FAKE_STATE/nft-chain" 2>/dev/null ;; esac
+exit 0
+EOS
+chmod +x "$FAKEBIN/nft"; hash -r
+for _rule in \
+  'ip saddr 203.0.113.0/24 tcp dport 2222 accept' \
+  'ip6 saddr 2001:db8::/32 tcp dport 2222 accept' \
+  'iifname "eth0" tcp dport 2222 accept' \
+  'oifname "eth0" tcp dport 2222 accept' \
+  'ip saddr != 203.0.113.9 tcp dport 2222 accept' \
+  'tcp dport != 2222 accept' \
+  'ip saddr { 203.0.113.9, 198.51.100.9 } tcp dport 2222 accept' \
+  'ct state established,related tcp dport 2222 accept' \
+  'tcp dport 2222 limit rate 5/minute accept' \
+  'tcp dport 2222 counter limit rate over 5/minute drop' \
+  ; do
+  printf 'table inet f {\n chain input {\n  type filter hook input priority 0; policy drop;\n  %s\n }\n}\n' "$_rule" > "$FAKE_STATE/nft-chain"
+  # 最后一条是 limit drop 在前、无 accept，同样不算放行
+  if _exec_nft_rule_before_drop inet f input 2222; then not_ok "A700二2 受限accept不算全放行: $_rule"; else ok "A700二2 受限accept不算全放行: $_rule"; fi
+done
+printf 'table inet f {\n chain input {\n  type filter hook input priority 0; policy drop;\n  tcp dport 2222 accept\n }\n}\n' > "$FAKE_STATE/nft-chain"
+if _exec_nft_rule_before_drop inet f input 2222; then ok "A700二2 无限制accept算放行"; else not_ok "A700二2 无限制accept算放行"; fi
+printf 'table inet f {\n chain input {\n  type filter hook input priority 0; policy drop;\n  tcp dport { 22, 2222 } counter accept\n }\n}\n' > "$FAKE_STATE/nft-chain"
+if _exec_nft_rule_before_drop inet f input 2222; then ok "A700二2 dport集合无限制accept算放行"; else not_ok "A700二2 dport集合无限制accept算放行"; fi
+printf 'table inet f {\n chain input {\n  type filter hook input priority 0; policy drop;\n  ip saddr 203.0.113.0/24 drop\n  tcp dport 2222 accept\n }\n}\n' > "$FAKE_STATE/nft-chain"
+if _exec_nft_rule_before_drop inet f input 2222; then ok "A700二2 来源限定drop不遮蔽后续accept"; else not_ok "A700二2 来源限定drop不遮蔽后续accept"; fi
+printf 'table inet f {\n chain input {\n  type filter hook input priority 0; policy drop;\n  tcp dport 2222 drop\n  tcp dport 2222 accept\n }\n}\n' > "$FAKE_STATE/nft-chain"
+if _exec_nft_rule_before_drop inet f input 2222; then not_ok "A700二2 无限制drop在前遮蔽accept"; else ok "A700二2 无限制drop在前遮蔽accept"; fi
+rm -f "$FAKEBIN/nft"; hash -r
+
+# 二#3/四#2 安全网 restore 核验片段：分族+首匹配DENY+来源冒充+LIMIT/OpenSSH/ssh
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"
+_a700_ufw_snippet() { # port fam expect -> 0核验通过
+  local _cmd; _cmd=$(_exec_ufw_verify_cmd "$1" "$2" "$3" _fw) || return 9
+  _fw=ok; eval "$_cmd"; [ "$_fw" = "ok" ]
+}
+printf '22/tcp DENY IN Anywhere\n22/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+if _a700_ufw_snippet 22 v4 allow; then not_ok "A700二3 首匹配DENY遮蔽不算放行"; else ok "A700二3 首匹配DENY遮蔽不算放行"; fi
+printf '22/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"
+if _a700_ufw_snippet 22 v4 allow; then not_ok "A700二3 只有v6不算v4放行"; else ok "A700二3 只有v6不算v4放行"; fi
+if _a700_ufw_snippet 22 v6 allow; then ok "A700二3 v6行算v6放行"; else not_ok "A700二3 v6行算v6放行"; fi
+printf '8080/tcp ALLOW IN Anywhere # 22/tcp OpenSSH ssh\n' > "$FAKE_STATE/ufw-rules"
+if _a700_ufw_snippet 22 v4 allow; then not_ok "A700二3 注释冒充端口不算放行"; else ok "A700二3 注释冒充端口不算放行"; fi
+printf '22/tcp ALLOW IN 203.0.113.0/24 # Anywhere\n' > "$FAKE_STATE/ufw-rules"
+if _a700_ufw_snippet 22 v4 allow; then not_ok "A700二3 来源限定冒充Anywhere不算"; else ok "A700二3 来源限定冒充Anywhere不算"; fi
+printf 'ssh (v6) LIMIT IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"
+if _a700_ufw_snippet 22 v6 allow; then ok "A700四2 ssh LIMIT v6算放行"; else not_ok "A700四2 ssh LIMIT v6算放行"; fi
+printf 'OpenSSH LIMIT IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+if _a700_ufw_snippet 22 v4 allow; then ok "A700四2 OpenSSH LIMIT算放行"; else not_ok "A700四2 OpenSSH LIMIT算放行"; fi
+printf '2222/tcp LIMIT IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+if _a700_ufw_snippet 2222 v4 absent; then not_ok "A700四2 LIMIT残留不算已撤销"; else ok "A700四2 LIMIT残留不算已撤销"; fi
+printf '2222/tcp DENY IN Anywhere\n2222/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+if _a700_ufw_snippet 2222 v4 absent; then not_ok "A700二3 被遮蔽的ALLOW残留不算已撤销"; else ok "A700二3 被遮蔽的ALLOW残留不算已撤销"; fi
+# 二#3 监听核验非回环
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 127.0.0.1:22 0.0.0.0:*\nLISTEN 0 128 [::1]:22 [::]:*\n' > "$FAKE_STATE/ss-listen-custom"
+_l=ok; eval "$(_exec_listen_verify_cmd 22 _l)"; assert_eq "fail" "$_l" "A700二3 纯回环监听核验不通过"
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n' > "$FAKE_STATE/ss-listen-custom"
+_l=ok; eval "$(_exec_listen_verify_cmd 22 _l)"; assert_eq "ok" "$_l" "A700二3 非回环监听核验通过"
+rm -f "$FAKE_STATE/ss-listen-custom"
+
+# 二#5 降级分支认 ssh 规则名（无 commands 解析器时）
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"
+printf 'ssh ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+if _exec_ufw_allow_in_anywhere 22 tcp; then ok "A700二5 降级认ssh规则名v4"; else not_ok "A700二5 降级认ssh规则名v4"; fi
+printf 'ssh (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"
+if _exec_ufw_allow_in_anywhere 22 tcp v6only; then ok "A700二5 降级认ssh规则名v6"; else not_ok "A700二5 降级认ssh规则名v6"; fi
+
+# 二#4 StrictModes 家目录 g+w/o+w：粘贴与生成两条路径阻断、不自动改权限
+reset_case; set_d_defaults; chmod 777 "$VPSDAZI_SYSROOT/root"
+printf '%s\n' "$VALID_KEY" > "$WORK/a700-in"; step_ssh_pubkey <"$WORK/a700-in" >"$WORK/a700-out" 2>&1; rc=$?; out=$(cat "$WORK/a700-out")
+assert_eq "2" "$rc" "A700二4 家目录777粘贴公钥阻断"
+assert_eq "blocked" "$_EXEC_STEP_STATE" "A700二4 粘贴路径标blocked"
+assert_absent "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys" "A700二4 阻断时不写authorized_keys"
+assert_eq "777" "$(stat -c %a "$VPSDAZI_SYSROOT/root")" "A700二4 不自动改家目录权限"
+assert_contains "$out" "chmod go-w" "A700二4 给手动修复引导"
+reset_case; set_d_defaults; chmod 775 "$VPSDAZI_SYSROOT/root"
+out=$(printf '1\n' | step_ssh_key_optional 2>&1); rc=$?
+assert_eq "2" "$rc" "A700二4 家目录775生成密钥阻断"
+if ls -d "$VPSDAZI_SYSROOT/root"/vpsdazi-key-* >/dev/null 2>&1; then not_ok "A700二4 生成路径阻断时不建密钥目录"; else ok "A700二4 生成路径阻断时不建密钥目录"; fi
+assert_eq "775" "$(stat -c %a "$VPSDAZI_SYSROOT/root")" "A700二4 生成路径不自动改权限"
+
+# H01 公钥 cat 失败不覆盖旧钥；计数旧+1
+reset_case; set_d_defaults; seed_pubkey
+cat > "$FAKEBIN/cat" <<'EOS'
+#!/bin/sh
+case "$*" in *authorized_keys*) exit 1 ;; esac
+exec /bin/cat "$@"
+EOS
+chmod +x "$FAKEBIN/cat"; hash -r
+_a700_newkey="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9r1e2e3e4e5e6e7f8 other@example"
+out=$(printf '%s\n' "$_a700_newkey" | step_ssh_pubkey 2>&1); rc=$?
+rm -f "$FAKEBIN/cat"; hash -r
+if [ "$rc" -ne 0 ]; then ok "A700H01 cat失败粘贴不报成功"; else not_ok "A700H01 cat失败粘贴不报成功"; fi
+assert_file_contains "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys" "test@example" "A700H01 cat失败旧公钥保留"
+if grep -q 'other@example' "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"; then not_ok "A700H01 cat失败不写入新钥冒充成功"; else ok "A700H01 cat失败不写入新钥冒充成功"; fi
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/root/.ssh"; chmod 700 "$VPSDAZI_SYSROOT/root/.ssh"
+printf 'command="echo hi" %s\n%s\n' "$VALID_KEY" "$VALID_KEY" > "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"
+chmod 600 "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"
+_exec_ak_append_key "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys" "$_a700_newkey"; rc=$?
+assert_eq "0" "$rc" "A700H01 追加公钥成功"
+assert_eq "2" "$(_exec_ak_file_count_usable "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys")" "A700H01 可用公钥数旧1+1=2（受限行不计）"
+
+# 三#01/#03/#五#1 socket 端点保留、自有 drop-in、ipv6.disable 条件化
+reset_case; set_d_defaults; D_SSH_SOCKET=yes; _EXEC_STEP_CONFIRMED=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d"
+printf '[Socket]\nListenStream=192.0.2.5:22\nBindIPv6Only=ipv6-only\n' > "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
+printf '192.0.2.5:22 (Stream)\n' > "$FAKE_STATE/socket-listen"
+out=$(printf 'y\n\n' | step_ssh_port 2222 2>&1); rc=$?
+assert_eq "0" "$rc" "A700三01 特定地址端点改端口成功"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=192.0.2.5:22" "A700三01 保留原端点旧端口"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=192.0.2.5:2222" "A700三01 新端口同端点不扩大"
+if grep -q '0.0.0.0\|ListenStream=\[::\]' "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf"; then not_ok "A700三01 不扩大到双栈通配"; else ok "A700三01 不扩大到双栈通配"; fi
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "BindIPv6Only=ipv6-only" "A700三03 用户override.conf不被覆盖"
+reset_case; set_d_defaults; D_SSH_SOCKET=yes; _EXEC_STEP_CONFIRMED=yes
+printf '[::]:22 (Stream)\n' > "$FAKE_STATE/socket-listen"
+out=$(printf 'y\n\n' | step_ssh_port 2222 2>&1); rc=$?
+assert_eq "0" "$rc" "A700三01 默认双栈改端口成功"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=0.0.0.0:2222" "A700三01 默认双栈IPv4不变"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=[::]:2222" "A700三01 默认双栈IPv6不变"
+reset_case; set_d_defaults; D_SSH_SOCKET=yes; _EXEC_STEP_CONFIRMED=yes
+printf 'garbage (Stream)\n' > "$FAKE_STATE/socket-listen"
+out=$(printf 'y\n\n' | step_ssh_port 2222 2>&1); rc=$?
+assert_eq "2" "$rc" "A700三01 端点无法解析fail-closed"
+assert_absent "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "A700三01 解析失败不写drop-in"
+reset_case; set_d_defaults; D_SSH_SOCKET=yes; _EXEC_STEP_CONFIRMED=yes
+rm -rf "$VPSDAZI_SYSROOT/proc/sys/net/ipv6"
+printf '0.0.0.0:22 (Stream)\n' > "$FAKE_STATE/socket-listen"
+out=$(printf 'y\n\n' | step_ssh_port 2222 2>&1); rc=$?
+assert_eq "0" "$rc" "A700五1 ipv6禁用纯v4改端口成功"
+if grep -q 'ListenStream=\[::\]' "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf"; then not_ok "A700五1 ipv6禁用不写[::]"; else ok "A700五1 ipv6禁用不写[::]"; fi
+
+# 三#02 iptables 持久化分族
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/iptables"
+printf -- '-A INPUT -p tcp -m tcp --dport 2222 -j ACCEPT\n' > "$VPSDAZI_SYSROOT/etc/iptables/rules.v4"
+assert_eq "unconfirmed" "$(_exec_fw_persistence_check iptables 2222 both)" "A700三02 只有rules.v4不算双族持久化"
+printf -- '-A INPUT -p tcp -m tcp --dport 2222 -j ACCEPT\n' > "$VPSDAZI_SYSROOT/etc/iptables/rules.v6"
+assert_eq "confirmed" "$(_exec_fw_persistence_check iptables 2222 both)" "A700三02 双族落盘才confirmed"
+rm -f "$VPSDAZI_SYSROOT/etc/iptables/rules.v6"
+assert_eq "confirmed" "$(_exec_fw_persistence_check iptables 2222 v4)" "A700三02 只需v4时rules.v4够"
+printf -- '-A INPUT -s 203.0.113.0/24 -p tcp --dport 2222 -j ACCEPT\n' > "$VPSDAZI_SYSROOT/etc/iptables/rules.v4"
+assert_eq "unconfirmed" "$(_exec_fw_persistence_check iptables 2222 v4)" "A700三02 来源限定落盘不算全放行持久化"
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc"
+printf 'table inet filter { chain input { type filter hook input priority 0; policy drop; tcp dport 2222 accept } }\n' > "$VPSDAZI_SYSROOT/etc/nftables.conf"
+echo enabled > "$FAKE_STATE/nftables-enabled"
+assert_eq "confirmed" "$(_exec_fw_persistence_check nft 2222)" "A700三02 nft落盘无限制accept才confirmed"
+printf 'table inet filter { chain input { type filter hook input priority 0; policy drop; ip saddr 203.0.113.0/24 tcp dport 2222 accept } }\n' > "$VPSDAZI_SYSROOT/etc/nftables.conf"
+assert_eq "unconfirmed" "$(_exec_fw_persistence_check nft 2222)" "A700三02 nft来源限定落盘不confirmed"
+
+# 三#04 deadline 缺失不关旧；三#10 关旧后状态真实
+reset_case; set_d_defaults; rm -f "$(_exec_ssh_state_file ssh-port)"
+printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
+_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_OLD_CLOSED=""
+printf 'y\n' > "$WORK/a700-in"; _exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 <"$WORK/a700-in" >"$WORK/a700-out" 2>&1; out=$(cat "$WORK/a700-out")
+if grep -qx 'Port 22' "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"; then ok "A700三04 deadline缺失保留旧端口"; else not_ok "A700三04 deadline缺失保留旧端口"; fi
+assert_contains "$out" "deadline" "A700三04 说明deadline无法确认"
+reset_case; set_d_defaults
+printf 'Port 22\nPort 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
+mkdir -p "$VPSDAZI_STATE_DIR"
+printf 'unit=vpsdazi-test-close\ndeadline_epoch=%s\nrestore_cmd=true\n' "$(( $(date +%s) + 600 ))" > "$(_exec_ssh_state_file ssh-port)"
+touch "$FAKE_STATE/timer-vpsdazi-test-close.timer"
+_EXEC_SSH_SECOND_CONN=yes; _EXEC_SSH_OLD_CLOSED=""
+printf 'y\n' > "$WORK/a700-in"; _exec_ssh_close_old_offer "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" no 22 2222 <"$WORK/a700-in" >"$WORK/a700-out" 2>&1; out=$(cat "$WORK/a700-out")
+assert_eq "yes" "$_EXEC_SSH_OLD_CLOSED" "A700三10 关旧成功置标志"
+assert_eq "2222" "$D_SSH_PORTS" "A700三10 关旧后端口只剩新端口"
+
+# 三#05 iptables 插入成功但验证失败：标志已置，清理删规则
+reset_case; set_d_defaults; _EXEC_STEP_CONFIRMED=yes; _EXEC_SSH_IPT_V4_ADDED=""; _EXEC_SSH_IPT_V6_ADDED=""
+cat > "$FAKEBIN/iptables" <<'EOS'
+#!/bin/sh
+echo "iptables $*" >> "$FAKE_LOG"
+case "$1" in
+  -S) echo "-P INPUT DROP" ;;
+  -I) exit 0 ;;
+  -C) exit 1 ;;
+  -D) exit 0 ;;
+esac
+exit 0
+EOS
+cat > "$FAKEBIN/ip6tables" <<'EOS'
+#!/bin/sh
+echo "ip6tables $*" >> "$FAKE_LOG"
+case "$1" in -S) echo "-P INPUT ACCEPT" ;; esac
+exit 0
+EOS
+chmod +x "$FAKEBIN/iptables" "$FAKEBIN/ip6tables"; hash -r
+out=$(printf 'y\n' | step_ssh_port 2222 2>&1); rc=$?
+assert_eq "1" "$rc" "A700三05 插入后验证失败中止"
+assert_file_contains "$FAKE_LOG" "iptables -D INPUT -p tcp --dport 2222 -j ACCEPT" "A700三05 清理删除已插入规则"
+rm -f "$FAKEBIN/iptables" "$FAKEBIN/ip6tables"; hash -r
+
+# 四#1 iptables 首匹配模拟 Oracle 布局
+assert_eq "blocked" "$(printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n-A INPUT -j REJECT --reject-with icmp-host-prohibited\n' | _exec_iptables_first_match 2222)" "A700四1 Oracle末尾REJECT挡新端口"
+assert_eq "allowed" "$(printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 2222 -j ACCEPT\n-A INPUT -j REJECT --reject-with icmp-host-prohibited\n' | _exec_iptables_first_match 2222)" "A700四1 REJECT前accept有效"
+assert_eq "blocked" "$(printf -- '-P INPUT ACCEPT\n-A INPUT -j REJECT --reject-with icmp-host-prohibited\n-A INPUT -p tcp --dport 2222 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "A700四1 REJECT后accept被遮蔽"
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -s 203.0.113.0/24 -p tcp --dport 2222 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "A700四1 来源限定accept不算全放行"
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n' | _exec_iptables_first_match 2222)" "A700四1 ctstate accept不算新连接放行"
+assert_eq "open" "$(printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp --dport 22 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "A700四1 策略ACCEPT无终结规则为open"
+
+# 三#06 nft 事务唯一标记，只删本事务规则
+_m1=$(_exec_nft_txn_marker 2222); _m2=$(_exec_nft_txn_marker 2222)
+if [ -n "$_m1" ] && [ "$_m1" != "$_m2" ]; then ok "A700三06 nft标记每事务唯一"; else not_ok "A700三06 nft标记每事务唯一"; fi
+reset_case; set_d_defaults
+cat > "$FAKEBIN/nft" <<'EOS'
+#!/bin/sh
+echo "nft $*" >> "$FAKE_LOG"
+case "$*" in
+  *"delete rule"*) touch "$FAKE_STATE/nft-deleted" ;;
+  *"list chain"*)
+    printf 'tcp dport 2222 accept comment "vpsdazi-ssh-2222" # handle 11\n'
+    [ -f "$FAKE_STATE/nft-deleted" ] || printf 'tcp dport 2222 accept comment "%s" # handle 12\n' "$(cat "$FAKE_STATE/nft-marker")" ;;
+esac
+exit 0
+EOS
+chmod +x "$FAKEBIN/nft"; hash -r
+printf '%s' "$_m1" > "$FAKE_STATE/nft-marker"
+# 删除后复查仍能看到旧标记行（不是本事务的），不应判失败
+_exec_nft_delete_ssh_rules 2222 "$_m1" inet f input; rc=$?
+assert_eq "0" "$rc" "A700三06 只删本事务标记规则"
+assert_file_contains "$FAKE_LOG" "nft delete rule inet f input handle 12" "A700三06 删除本事务handle"
+if grep -q 'handle 11' "$FAKE_LOG"; then not_ok "A700三06 不删旧事务同端口规则"; else ok "A700三06 不删旧事务同端口规则"; fi
+rm -f "$FAKEBIN/nft"; hash -r
+
+# 三#07 Fail2ban 同步回读验生效：jail 无 port 行 / 生效端口 stale 都不报同步成功
+reset_case; set_d_defaults; _EXEC_STEP_CONFIRMED=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"; touch "$FAKE_STATE/fail2ban-active"
+printf '# vpsdazi\n[sshd]\nenabled = true\nbanaction = iptables-multiport\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf '22\n' > "$FAKE_STATE/f2b-port"
+step_ssh_port 2222 < <(printf 'y\n\n') > "$WORK/f2b.out" 2>&1; rc=$?; out=$(cat "$WORK/f2b.out")
+case "$out" in *"Fail2ban jail 端口已同步"*"并重启生效"*) not_ok "A700三07 生效端口未跟上不报同步成功" ;; *) ok "A700三07 生效端口未跟上不报同步成功" ;; esac
+assert_contains "$out" "Fail2ban" "A700三07 同步未确认有说明"
+assert_contains "$_EXEC_STEP_DETAIL" "防爆破可能盯错端口" "残留 f2b同步失败降状态明说"
+case "$_EXEC_STEP_STATE" in success_verified|already_ok) not_ok "残留 f2b同步失败不报成功状态" ;; *) ok "残留 f2b同步失败不报成功状态" ;; esac
+rm -f "$FAKE_STATE/f2b-port"
+
+# 三#11/#13 文案真实：监听 unknown 不报同时监听成功；UFW 只验 IPv4 不宣称双栈
+reset_case; set_d_defaults; _EXEC_STEP_CONFIRMED=yes; touch "$FAKE_STATE/fail-ss"
+out=$(printf 'y\n\n' | step_ssh_port 2222 2>&1); rc=$?
+assert_contains "$out" "无法确认实际监听" "A700三11 监听unknown明说"
+case "$out" in *"SSH 现在同时监听"*) not_ok "A700三11 unknown不报同时监听成功" ;; *) ok "A700三11 unknown不报同时监听成功" ;; esac
+reset_case; set_d_defaults; _EXEC_STEP_CONFIRMED=yes; D_FW=ufw-active; echo 1 > "$FAKE_STATE/ufw-active"
+mkdir -p "$VPSDAZI_SYSROOT/etc/default"; printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+out=$(printf 'y\n\n' | step_ssh_port 2222 2>&1); rc=$?
+case "$out" in *"IPv4和IPv6两边验证"*) not_ok "A700三13 只验IPv4不宣称双栈" ;; *) ok "A700三13 只验IPv4不宣称双栈" ;; esac
+assert_contains "$out" "IPv4" "A700三13 文案写明IPv4验证范围"
+
+# 五#2/一#4 listen 回环排除、双栈验 v6 带条件
+reset_case; set_d_defaults
+cat > "$FAKEBIN/ip" <<'EOS'
+#!/bin/sh
+case "$*" in
+  "-4 -o addr show scope global") [ -f "$FAKE_STATE/no-ipv4-global" ] || echo "2: eth0 inet 192.0.2.2/24 scope global eth0" ;;
+  "-6 -o addr show scope global") echo "2: eth0 inet6 2001:db8::2/64 scope global" ;;
+esac
+exit 0
+EOS
+chmod +x "$FAKEBIN/ip"; hash -r
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 [::1]:22 [::]:*\n' > "$FAKE_STATE/ss-listen-custom"
+touch "$FAKE_STATE/no-ipv4-global"; D_IPV6_GLOBAL=yes
+_exec_ssh_listen_check 22; rc=$?; assert_eq "2" "$rc" "A700五2 纯IPv6回环假通过已堵"
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 [::]:22 [::]:*\n' > "$FAKE_STATE/ss-listen-custom"
+_exec_ssh_listen_check 22; rc=$?; assert_eq "0" "$rc" "A700五2 纯IPv6通配监听通过"
+rm -f "$FAKE_STATE/no-ipv4-global"
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n' > "$FAKE_STATE/ss-listen-custom"
+_exec_ssh_listen_check 22 both; rc=$?; assert_eq "2" "$rc" "A700五2 双栈模式有全局v6却只听v4不通过"
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\nLISTEN 0 128 [::]:22 [::]:*\n' > "$FAKE_STATE/ss-listen-custom"
+_exec_ssh_listen_check 22 both; rc=$?; assert_eq "0" "$rc" "A700五2 双栈模式v4+v6通过"
+D_IPV6_GLOBAL=no
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n' > "$FAKE_STATE/ss-listen-custom"
+_exec_ssh_listen_check 22 both; rc=$?; assert_eq "0" "$rc" "A700五2 无全局v6双栈模式不强求v6"
+rm -f "$FAKEBIN/ip" "$FAKE_STATE/ss-listen-custom"; hash -r
+
+# 一#6 safety-check After 含 ufw/ssh.socket
+reset_case; set_d_defaults
+_exec_safety_boot_install >/dev/null 2>&1
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/vpsdazi-safety-check.service" "ufw.service" "A700一6 safety-check After含ufw"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/vpsdazi-safety-check.service" "ssh.socket" "A700一6 safety-check After含ssh.socket"
+
+
+# ---------- 对抗审阅 P1/P2/P3 回归 ----------
+# P1-2 安全网 verify absent 工具失败/空/非active 不假通过
+reset_case; set_d_defaults
+cat > "$FAKEBIN/ufw" <<'EOS'
+#!/bin/sh
+[ -f "$FAKE_STATE/ufw-fail" ] && exit 1
+[ -f "$FAKE_STATE/ufw-empty" ] && exit 0
+if [ -f "$FAKE_STATE/ufw-inactive" ]; then echo "Status: inactive"; exit 0; fi
+echo "Status: active"
+EOS
+chmod +x "$FAKEBIN/ufw"; hash -r
+touch "$FAKE_STATE/ufw-fail"; _fw=ok; eval "$(_exec_ufw_verify_cmd 2222 v4 absent _fw)"
+assert_eq "fail" "$_fw" "P1-2 ufw失败absent核验不假通过"
+rm -f "$FAKE_STATE/ufw-fail"; touch "$FAKE_STATE/ufw-empty"; _fw=ok; eval "$(_exec_ufw_verify_cmd 2222 v4 absent _fw)"
+assert_eq "fail" "$_fw" "P1-2 ufw空输出absent核验不假通过"
+rm -f "$FAKE_STATE/ufw-empty"; touch "$FAKE_STATE/ufw-inactive"; _fw=ok; eval "$(_exec_ufw_verify_cmd 2222 v4 absent _fw)"
+assert_eq "fail" "$_fw" "P1-2 ufw非active absent核验不假通过"
+rm -f "$FAKE_STATE/ufw-inactive"; _fw=ok; eval "$(_exec_ufw_verify_cmd 2222 v4 absent _fw)"
+assert_eq "ok" "$_fw" "P1-2 ufw active无残留absent核验通过"
+cat > "$FAKEBIN/iptables" <<'EOS'
+#!/bin/sh
+[ -f "$FAKE_STATE/ipt-fail" ] && exit 1
+[ -f "$FAKE_STATE/ipt-empty" ] && exit 0
+echo "-P INPUT DROP"
+EOS
+chmod +x "$FAKEBIN/iptables"; hash -r
+touch "$FAKE_STATE/ipt-fail"; _fw=ok; eval "$(_exec_iptables_verify_cmd iptables 2222 absent _fw)"
+assert_eq "fail" "$_fw" "P1-2 iptables失败absent核验不假通过"
+rm -f "$FAKE_STATE/ipt-fail"; touch "$FAKE_STATE/ipt-empty"; _fw=ok; eval "$(_exec_iptables_verify_cmd iptables 2222 absent _fw)"
+assert_eq "fail" "$_fw" "P1-2 iptables空输出absent核验不假通过"
+rm -f "$FAKE_STATE/ipt-empty"; _fw=ok; eval "$(_exec_iptables_verify_cmd iptables 2222 absent _fw)"
+assert_eq "ok" "$_fw" "P1-2 iptables策略DROP absent核验通过"
+rm -f "$FAKEBIN/iptables"; hash -r
+# 安全网 IPV6 同口径：最后赋值/引号/大小写
+_ipcmd=$(_exec_ufw_ipv6_yes_cmd); _ipcmd=${_ipcmd/\/etc\/default\/ufw/$VPSDAZI_SYSROOT/etc/default/ufw}
+mkdir -p "$VPSDAZI_SYSROOT/etc/default"
+printf 'IPV6=yes\nIPV6="no"\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+if eval "$_ipcmd"; then not_ok "残留 IPV6最后赋值no不算yes"; else ok "残留 IPV6最后赋值no不算yes"; fi
+printf "IPV6='YES' # on\n" > "$VPSDAZI_SYSROOT/etc/default/ufw"
+if eval "$_ipcmd"; then ok "残留 IPV6引号大写yes认"; else not_ok "残留 IPV6引号大写yes认"; fi
+
+# P1-3/P2-5 tuple 同口径 + on 接口受限
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/ufw"
+printf '### tuple ### allow tcp 22 ::/0 any ::/0 OpenSSH - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+assert_eq "anywhere" "$(_exec_ufw_saved_acl_state "$VPSDAZI_SYSROOT/etc/ufw/user6.rules" 22 tcp)" "P1-3 真机OpenSSH tuple算全来源"
+printf '### tuple ### allow tcp 22 ::/0 any ::/0 OpenSSH - in_eth0\n' > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+assert_eq "restricted" "$(_exec_ufw_saved_acl_state "$VPSDAZI_SYSROOT/etc/ufw/user6.rules" 22 tcp)" "P1-3 tuple带接口算受限"
+printf '### tuple ### allow tcp 22 ::/0 1234 ::/0 in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+assert_eq "restricted" "$(_exec_ufw_saved_acl_state "$VPSDAZI_SYSROOT/etc/ufw/user6.rules" 22 tcp)" "P1-3 tuple sport非any算受限"
+printf '### tuple ### allow tcp 22 ::/0 any ::/0 out\n' > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+assert_eq "none" "$(_exec_ufw_saved_acl_state "$VPSDAZI_SYSROOT/etc/ufw/user6.rules" 22 tcp)" "P1-3 tuple out不算入站"
+echo 1 > "$FAKE_STATE/ufw-active"
+printf '22/tcp on eth0 ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+_exec_ufw_allow_in_anywhere 22 tcp; rc=$?
+assert_eq "1" "$rc" "P2-5 on接口规则不算全来源放行"
+printf '22/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+_exec_ufw_allow_in_anywhere 22 tcp; rc=$?
+assert_eq "0" "$rc" "P2-5 无接口全来源放行仍认"
+
+# P1-4 nft drop协议/range/紧凑集合/持久化input链全过
+assert_eq "ok" "$(printf 'udp dport 2222 drop\ntcp dport 2222 accept\n' | _exec_nft_chain_verdict 2222 && echo ok || echo no)" "P1-4 udp drop不遮蔽tcp accept"
+assert_eq "ok" "$(printf 'tcp dport 2000-3000 accept\n' | _exec_nft_chain_verdict 2222 && echo ok || echo no)" "P1-4 dport range含端口算放行"
+assert_eq "ok" "$(printf 'tcp dport {22,2222} accept\n' | _exec_nft_chain_verdict 2222 && echo ok || echo no)" "P1-4 紧凑集合含端口算放行"
+reset_case; set_d_defaults; mkdir -p "$VPSDAZI_SYSROOT/etc"
+printf 'table inet filter { chain output { type filter hook output priority 0; policy drop; tcp dport 2222 accept } }\n' > "$VPSDAZI_SYSROOT/etc/nftables.conf"
+echo enabled > "$FAKE_STATE/nftables-enabled"
+assert_eq "unconfirmed" "$(_exec_fw_persistence_check nft 2222)" "P1-4 accept只在output链不算入站落盘"
+printf 'table inet filter {\n chain input {\n  type filter hook input priority 0; policy drop;\n  tcp dport 2222 accept\n }\n chain input2 {\n  type filter hook input priority 10; policy drop;\n }\n}\n' > "$VPSDAZI_SYSROOT/etc/nftables.conf"
+assert_eq "unconfirmed" "$(_exec_fw_persistence_check nft 2222)" "P1-4 第二条input drop链无accept不confirmed"
+printf 'table inet filter {\n chain input {\n  type filter hook input priority 0; policy drop;\n  tcp dport 2222 accept\n }\n}\n' > "$VPSDAZI_SYSROOT/etc/nftables.conf"
+assert_eq "confirmed" "$(_exec_fw_persistence_check nft 2222)" "P1-4 input链accept落盘confirmed"
+
+# P2-9 iptables未知选项/jump unknown + persist need校验
+assert_eq "unknown" "$(printf -- '-P INPUT DROP\n-A INPUT -p tcp --dport 2222 -m geoip --src-cc CN -j ACCEPT\n' | _exec_iptables_first_match 2222)" "P2-9 未知选项fail-closed unknown"
+assert_eq "unknown" "$(printf -- '-P INPUT DROP\n-A INPUT -p tcp --dport 2222 -j MYCHAIN\n-A INPUT -p tcp --dport 2222 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "P2-9 jump自定义链unknown"
+assert_eq "allowed" "$(printf -- '-P INPUT DROP\n-A INPUT -p tcp --dport 2222 -m comment --comment "allow ssh now" -j ACCEPT\n' | _exec_iptables_first_match 2222)" "P2-9 带空格comment不误判unknown"
+assert_eq "unconfirmed" "$(_exec_fw_persistence_check iptables 2222 garbage)" "P2-9 persist need非法不confirmed"
+assert_eq "unconfirmed" "$(_exec_fw_persistence_check bogus 2222 both)" "P2-9 persist type非法不confirmed"
+
+# P2-6 journald auto 无 /var/log/journal 写 Runtime 键
+reset_case; set_d_defaults; D_DISK_TOTAL=40G; D_DISK_FREE_GB=20; D_MEM_EFFECTIVE_MB=8192
+rm -rf "$VPSDAZI_SYSROOT/var/log/journal"
+mkdir -p "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d"
+printf '[Journal]\n' > "$VPSDAZI_SYSROOT/etc/systemd/journald.conf"
+out=$(step_journal 2>&1); rc=$?
+assert_eq "0" "$rc" "P2-6 auto无journal目录步成功"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "RuntimeMaxUse=" "P2-6 auto无目录写Runtime键"
+if grep -q 'SystemMaxUse' "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf"; then not_ok "P2-6 auto无目录不写System键"; else ok "P2-6 auto无目录不写System键"; fi
+assert_contains "$out" "/var/log/journal 不存在" "P2-6 auto内存日志文案明说"
+
+# P3-11 socket verify 整字段
+reset_case; set_d_defaults
+printf '[Socket]\nListenStream=\nListenStream=0.0.0.0:222\n' > "$WORK/socket-verify.conf"
+printf '0.0.0.0:2222 (Stream)\n' > "$FAKE_STATE/socket-listen"
+_EXEC_SSH_SOCKET_ENDPOINTS="222|0.0.0.0"; _EXEC_SSH_SOCKET_NEW_ADDRS="0.0.0.0"
+if _exec_ssh_socket_verify "$WORK/socket-verify.conf" ssh.socket dual 22 222; then not_ok "P3-11 2222不冒充222监听"; else ok "P3-11 2222不冒充222监听"; fi
+printf '0.0.0.0:222 (Stream)\n' > "$FAKE_STATE/socket-listen"
+if _exec_ssh_socket_verify "$WORK/socket-verify.conf" ssh.socket dual 22 222; then ok "P3-11 整字段精确端点通过"; else not_ok "P3-11 整字段精确端点通过"; fi
+
+# P2-7 v6 need unknown 异常保留安全网
+reset_case; set_d_defaults; D_IPV6_GLOBAL=unknown
+mkdir -p "$VPSDAZI_SYSROOT/etc/default"; printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+step_ufw < <(printf '\n\n') > "$WORK/p27.out" 2>&1; rc=$?; out=$(cat "$WORK/p27.out")
+assert_contains "$out" "是否需要 IPv6 放行无法确认" "P2-7 v6 need unknown明说异常"
+case "$out" in *"规则核对全通过"*) not_ok "P2-7 v6 unknown不报全通过取消安全网" ;; *) ok "P2-7 v6 unknown不报全通过取消安全网" ;; esac
+assert_eq "unknown" "$_EXEC_STEP_STATE" "P2-7 v6 unknown标unknown保留安全网"
+
+# 残留 upgrade_skip 不吞 partial
+reset_case; set_d_defaults; D_PROTECT_MODE=yes
+seed_base_except curl
+printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
+touch "$FAKE_STATE/fail-apt-update-any"
+printf 'Hit:1 http://deb.debian.org/debian trixie InRelease\nErr:2 http://security.debian.org/debian-security trixie-security InRelease\n' > "$FAKE_STATE/apt-update-degraded-log"
+step_apt_all < <(printf '\n') > "$WORK/upg.out" 2>&1; rc=$?; out=$(cat "$WORK/upg.out")
+assert_eq "partial" "$_EXEC_STEP_STATE" "残留 跳过升级+主源partial记partial"
 
 # ---------- 汇总 ----------
 echo ""

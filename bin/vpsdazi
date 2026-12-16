@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="6.1.8"
+VPSDAZI_VERSION="7.0.0"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -309,7 +309,7 @@ cmd_doctor() {
     [ -f "$_sf" ] || continue
     _ssh_any=1
     _unit=$(sed -n 's/^unit=//p' "$_sf" | head -n1)
-    echo "SSH 自动恢复待恢复（定时器 ${_unit:-未知}；状态文件在即按待恢复处理，不要只停 timer。确认能登录后运行 vpsdazi history 选 7 由程序取消，或等自动恢复后核对配置）"
+    echo "SSH 自动恢复待恢复（定时器 ${_unit:-未知}；状态文件在即按待恢复处理，不要只停 timer。确认能登录后运行 vpsdazi history 选 7 由程序取消；已自动恢复的，选 7 会复检原配置与原端口监听，通过后清理残留状态）"
   done
   [ "$_ssh_any" -eq 1 ] || echo "SSH 自动恢复：无待触发"
   if [ -f "$(state_dir)/ufw-disable.state" ]; then

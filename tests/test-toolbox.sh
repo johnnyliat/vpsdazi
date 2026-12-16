@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2181
 # 桩函数与 D_* 字段由被测脚本间接消费，shellcheck 看不到调用点
-# shellcheck disable=SC2034,SC2317,SC2013,SC2016,SC2059
+# shellcheck disable=SC2034,SC2317,SC2013,SC2016,SC2059,SC2030,SC2031
 # 工具箱测试：catalog 22 列 schema、官方入口登记表（latest 不锁版本）、
 # tool_run 分发、官方入口原样运行、非 tty 拒绝。独立可运行，不真跑工具本身。
 set -u
@@ -977,8 +977,9 @@ out=$(tool_acme_home 2>&1); case "$out" in *"必须以 root"*|*"/root/.acme.sh"*
 
 # --- 批次C 回归：Docker --no-remove/模拟 Remv、磁盘97%只读、acme分目录、参数引号 ---
 # C1 Docker：安装命令带 --no-remove，模拟发现 Remv 中止（helper 行为）
-if grep -q 'install -y --no-remove ca-certificates curl gnupg' "$ROOT/core/toolbox.sh" \
-   && grep -q 'install -y --no-remove docker-ce' "$ROOT/core/toolbox.sh"; then ok "C1 Docker前置与正式安装--no-remove"; else bad "C1 Docker前置与正式安装--no-remove"; fi
+if grep -q -- '-o Dpkg::Options::=--force-confold install -y --no-remove ca-certificates curl gnupg' "$ROOT/core/toolbox.sh" \
+   && grep -q -- '-o Dpkg::Options::=--force-confold install -y --no-remove docker-ce' "$ROOT/core/toolbox.sh" \
+   && grep -q -- '-s install --no-remove -o Dpkg::Options::=--force-confold' "$ROOT/core/toolbox.sh"; then ok "B四#3 Docker三处--no-remove+force-confold"; else bad "B四#3 Docker三处--no-remove+force-confold"; fi
 out=$(
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   apt-get() { echo "Inst docker-ce (1.0)"; echo "Remv containerd [1.0]"; echo "Remv runc [1.0]"; }
@@ -1388,6 +1389,72 @@ if command -v sqlite3 >/dev/null 2>&1; then
   else ok "审阅 P1-04 cert目标软链接拒绝"; fi
   [ "$(cat "$C2_TMP/dst-cert.pem")" = "old" ] && ok "审阅 P1-04 cert不写穿" || bad "审阅 P1-04 cert不写穿"
 fi
+
+
+# --- 7.0.0 分工B：一#9 菜单编号动态化 / 七#1 iperf3 守卫嵌套 ---
+_B_TMP=$(mktemp -d)
+mkdir -p "$_B_TMP/sysroot/usr/local/bin" "$_B_TMP/sysroot/etc"
+for _b in nezha-agent ddns-go caddy; do
+  printf '#!/bin/sh\necho "%s 1.0"\n' "$_b" > "$_B_TMP/sysroot/usr/local/bin/$_b"
+  chmod +x "$_B_TMP/sysroot/usr/local/bin/$_b"
+done
+_b_menu() { # $1=id $2=unit(yes/no)
+  (
+    export VPSDAZI_SYSROOT="$_B_TMP/sysroot"
+    if [ "$2" = yes ]; then
+      systemctl() { case "$1" in cat) return 0 ;; is-active) echo active ;; is-enabled) echo enabled ;; *) return 0 ;; esac; }
+      tool_unit_is_ours() { return 0; }
+    else
+      systemctl() { case "$1" in cat) return 1 ;; is-active) echo inactive ;; is-enabled) echo disabled ;; *) return 0 ;; esac; }
+    fi
+    printf '0\n' | tool_archive_installed_menu "$1" 2>&1
+  )
+}
+out=$(_b_menu nezha no)
+case "$out" in *'请选择 [0-4]'*) ok "B一#9 nezha菜单[0-4]" ;; *) bad "B一#9 nezha菜单[0-4]（$out）" ;; esac
+case "$out" in *'[0-5]'*) bad "B一#9 nezha不报[0-5]" ;; *) ok "B一#9 nezha不报[0-5]" ;; esac
+out=$(_b_menu ddns no)
+case "$out" in *'请选择 [0-5]'*) ok "B一#9 ddns无服务菜单[0-5]" ;; *) bad "B一#9 ddns无服务菜单[0-5]" ;; esac
+out=$(_b_menu ddns yes)
+case "$out" in *'请选择 [0-4]'*) ok "B一#9 ddns有服务菜单[0-4]" ;; *) bad "B一#9 ddns有服务菜单[0-4]" ;; esac
+out=$(_b_menu caddy no)
+case "$out" in *'请选择 [0-5]'*) ok "B一#9 caddy菜单[0-5]" ;; *) bad "B一#9 caddy菜单[0-5]" ;; esac
+rm -rf "$_B_TMP"
+# 七#1 嵌套：外层(step_tcpfit) begin -> 内层(tool_run) begin/end 不收尾
+# 不输出 -> 外层 end 才收尾并输出平安句（供 exec 捕获进结果单）
+out=$(
+  export VPSDAZI_TEST_MODE=1
+  unset VPSDAZI_TEST_IPERF3_ENABLED VPSDAZI_TEST_IPERF3_ACTIVE VPSDAZI_TEST_IPERF3_LISTEN
+  tool_iperf3_guard_begin
+  tool_iperf3_guard_begin
+  VPSDAZI_TEST_IPERF3_ENABLED=yes; VPSDAZI_TEST_IPERF3_ACTIVE=yes; VPSDAZI_TEST_IPERF3_LISTEN=yes
+  _inner=$(tool_iperf3_guard_end)
+  echo "inner=[$_inner] listen_after_inner=$VPSDAZI_TEST_IPERF3_LISTEN"
+  _outer=$(tool_iperf3_guard_end)
+  echo "outer=[$_outer] listen_after_outer=$VPSDAZI_TEST_IPERF3_LISTEN"
+  _again=$(tool_iperf3_guard_end)
+  echo "again=[$_again]"
+  # 同一 shell 第二轮嵌套：计数不泄漏，外层捕获仍有平安句
+  unset VPSDAZI_TEST_IPERF3_ENABLED VPSDAZI_TEST_IPERF3_ACTIVE VPSDAZI_TEST_IPERF3_LISTEN
+  tool_iperf3_guard_begin; tool_iperf3_guard_begin
+  VPSDAZI_TEST_IPERF3_ENABLED=yes; VPSDAZI_TEST_IPERF3_ACTIVE=yes; VPSDAZI_TEST_IPERF3_LISTEN=yes
+  _inner2=$(tool_iperf3_guard_end)
+  _outer2=$(tool_iperf3_guard_end)
+  echo "inner2=[$_inner2] outer2=[$_outer2]"
+)
+case "$out" in *'inner=[] listen_after_inner=yes'*) ok "B七#1 内层end不收尾不输出" ;; *) bad "B七#1 内层end不收尾不输出（$out）" ;; esac
+# 外层 end 在 $() 子 shell 里改测试变量传不回父 shell，只断言平安句本身
+case "$out" in *'outer=[iperf3 测速服务：已检查，本次新启的已关闭，5201 未监听、不常驻。]'*) ok "B七#1 外层end收尾输出平安句" ;; *) bad "B七#1 外层end收尾输出平安句（$out）" ;; esac
+case "$out" in *'again=[]'*) ok "B七#1 多余end无副作用" ;; *) bad "B七#1 多余end无副作用" ;; esac
+case "$out" in *'inner2=[] outer2=['*'本次新启的已关闭'*) ok "B七#1 第二轮嵌套计数不泄漏" ;; *) bad "B七#1 第二轮嵌套计数不泄漏（$out）" ;; esac
+# 七#1 原有服务嵌套：外层 end 输出原有说明且不动服务
+out=$(
+  export VPSDAZI_TEST_MODE=1 VPSDAZI_TEST_IPERF3_ENABLED=yes VPSDAZI_TEST_IPERF3_ACTIVE=yes VPSDAZI_TEST_IPERF3_LISTEN=yes
+  tool_iperf3_guard_begin; tool_iperf3_guard_begin
+  _inner=$(tool_iperf3_guard_end); echo "inner=[$_inner]"
+  tool_iperf3_guard_end
+)
+case "$out" in *'inner=[]'*'是你原有的服务，没有动它'*) ok "B七#1 原有服务外层end才说明" ;; *) bad "B七#1 原有服务外层end才说明（$out）" ;; esac
 
 rm -rf "$C2_TMP"
 

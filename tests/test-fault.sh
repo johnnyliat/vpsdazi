@@ -449,6 +449,7 @@ cat > "$C1_BIN/iptables" <<'EOF'
 #!/bin/sh
 _f="$FAKE_SYSTEMD_STATE/iptables-rules"; touch "$_f"
 case "$1" in
+  -S) echo "-P INPUT DROP"; while read -r _p; do [ -n "$_p" ] && echo "-A INPUT -p tcp -m tcp --dport $_p -j ACCEPT"; done < "$_f" ;;
   -C) grep -qx "$6" "$_f" ;;
   -D) [ -f "$FAKE_SYSTEMD_STATE/fail-iptables-delete" ] && exit 1
       grep -vx "$6" "$_f" > "$_f.tmp" 2>/dev/null || true; mv "$_f.tmp" "$_f" ;;
@@ -458,6 +459,7 @@ cat > "$C1_BIN/ip6tables" <<'EOF'
 #!/bin/sh
 _f="$FAKE_SYSTEMD_STATE/ip6tables-rules"; touch "$_f"
 case "$1" in
+  -S) echo "-P INPUT DROP"; while read -r _p; do [ -n "$_p" ] && echo "-A INPUT -p tcp -m tcp --dport $_p -j ACCEPT"; done < "$_f" ;;
   -C) grep -qx "$6" "$_f" ;;
   -D) grep -vx "$6" "$_f" > "$_f.tmp" 2>/dev/null || true; mv "$_f.tmp" "$_f" ;;
 esac

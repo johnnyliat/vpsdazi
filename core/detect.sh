@@ -415,7 +415,11 @@ detect_protect_mode() {
          local _self_only=no _r _port
          if [ "${D_CONFIG_SOURCE:-unknown}" = vpsdazi ] && [ -n "${D_FW_RULE_DETAIL:-}" ]; then
            _self_only=yes
-           local _oldifs="${IFS:- }"; IFS=','
+           # 明细条数须与规则总数对上：OUT/FWD/读不懂的毒丸条目
+           # 被明细丢掉时，剩下的自建规则不能冒充全部规则
+           local _detail_n=0 _oldifs="${IFS-$' \t\n'}"; IFS=','
+           for _r in $D_FW_RULE_DETAIL; do _detail_n=$((_detail_n + 1)); done
+           [ "$_detail_n" -eq "$D_FW_RULES" ] || _self_only=no
            for _r in $D_FW_RULE_DETAIL; do
              _port="${_r%%/*}"
              case "$_r" in
@@ -1057,7 +1061,30 @@ detect_firewall() {
         ufw_rules=$(printf '%s\n' "$out" | grep -c '^\[[[:space:]]*[0-9][0-9]*\]' || true)
         # 规则明细（端口/动作/来源）供业务证据判定：搭子自建的
         # SSH+80/443 放行不算已有业务。格式 port/proto:ACTION:from
-        D_FW_RULE_DETAIL=$(printf '%s\n' "$out" | awk '/^\[[[:space:]]*[0-9]+\]/ {to=$2; act=$3; from=$4; print to":"act":"from}' | paste -sd, -)
+        # 明细解析与 vpscmd_ufw_parse_rules 对齐：剥 [ n] 编号（1-9 号
+        # 编号与目标是两个字段，旧 $2/$3/$4 整体错位）、剥目标后的括号
+        # 应用名/(v6)（22/tcp (OpenSSH)、22/tcp (v6)）、按 ALLOW|LIMIT|
+        # DENY|REJECT 定位动作、其后 IN/OUT 与来源（Anywhere (v6) 含
+        # (v6) 原样保留）；OUT 不算入站明细，行尾注释不参与。
+        D_FW_RULE_DETAIL=$(printf '%s\n' "$out" | awk '
+          /^\[[[:space:]]*[0-9]+\]/ {
+            line=$0; sub(/[[:space:]]#.*$/, "", line)
+            sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", line); $0=line
+            act=""; ai=0
+            for (i=1;i<=NF;i++) if ($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT") { act=$i; ai=i; break }
+            if (act=="") next
+            to=$1
+            # on 接口限定保留在明细里（22/tcp on eth0 不得洗成
+            # 22/tcp 全来源自建规则）；逗号转义防多端口条目拆分
+            for (i=2;i<ai;i++) if ($i=="on") to=to " on " $(i+1)
+            dir=""; fi=ai+1
+            if ($(ai+1)=="IN" || $(ai+1)=="OUT" || $(ai+1)=="FWD") { dir=$(ai+1); fi=ai+2 }
+            if (dir=="OUT" || dir=="FWD") next
+            from=""; for (i=fi;i<=NF;i++) from=from (from==""?"":" ") $i
+            if (from=="") next
+            gsub(/,/, "%2C", to); gsub(/,/, "%2C", from)
+            print to":"act":"from
+          }' | paste -sd, -)
         case "$ufw_rules" in ''|*[!0-9]*) ufw_rules="unknown" ;; esac
       fi
       out=$(LC_ALL=C ufw status verbose 2>/dev/null); rc=$?

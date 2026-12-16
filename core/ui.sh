@@ -526,7 +526,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-6.1.8}"
+  echo "${VPSDAZI_VERSION:-7.0.0}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -603,62 +603,6 @@ ui_ssh_session_note() { # 实际端口 会话端口
 # 卡面以 execution_status 为准，grade 列只是选型记录，不代表运行方式。
 UI_AWK_STATUS='function status_zh(s,t){ if(s=="enabled") return "内置能力可执行"; if(s=="reviewed") return "官方最新版可执行（官方命令原样、原生交互）"; if(s=="restricted") return "官方最新版，运行前单独确认"; if(s=="reviewed-closed") return "已收录但不开放执行"; if(s=="disabled") return "高风险隔离，不提供执行"; return "未开放候选（计划接入，尚未开放执行）" }
 function status_short(s,t){ if(s=="enabled") return "内置可执行"; if(s=="reviewed") return "官方最新版可执行"; if(s=="restricted") return "单独确认后运行"; if(s=="reviewed-closed") return "已收录未开放"; if(s=="disabled") return "高风险隔离"; return "未开放候选" }'
-
-
-# 智能一行推荐：依据状态目录记录（history/managed）、基线（baseline.txt）、
-# 最近一次一条龙结束记录和保护模式判断；判断不了明说无法确认，不猜。
-# $1=可完善项数（plan 拿不到时传空）。只读，不建目录、不写记录。
-ui_home_recommendation() {
-  local n_suggest="${1:-}" dir="" has_baseline=0 has_records=0 finish=""
-  local needs="" cannot=""
-  if command -v state_dir >/dev/null 2>&1; then
-    dir=$(state_dir 2>/dev/null) || dir=""
-  fi
-  if [ -z "$dir" ]; then
-    echo "推荐下一步：无法确认搭子的历史记录（状态目录不可用），先选 1 看体检和方案预览，确认后再决定。"
-    return 0
-  fi
-  [ -s "$dir/baseline.txt" ] && has_baseline=1
-  if [ -s "$dir/history.log" ] || [ -s "$dir/managed.tsv" ]; then
-    has_records=1
-  fi
-  if [ -s "$dir/history.log" ]; then
-    finish=$(grep '|oneclick|finish|' "$dir/history.log" 2>/dev/null | tail -n1) || finish=""
-  fi
-  if [ -n "$finish" ]; then
-    needs=$(printf '%s' "$finish" | sed -n 's/.*需要你处理 \([0-9][0-9]*\) 项.*/\1/p')
-    cannot=$(printf '%s' "$finish" | sed -n 's/.*无法判断 \([0-9][0-9]*\) 项.*/\1/p')
-  fi
-  # 上次没全部完成：有改动记录却没有结束记录，或结束记录里还有待处理/无法判断
-  if [ "$has_records" -eq 1 ] && { [ -z "$finish" ] || [ "${needs:-0}" -gt 0 ] 2>/dev/null || [ "${cannot:-0}" -gt 0 ] 2>/dev/null; }; then
-    if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-      echo "推荐下一步：上次一条龙还没全部完成，且检测到已有业务，谨慎修改——先选 1 看方案预览核对现状，再继续，已合适的项不重复做。"
-    else
-      echo "推荐下一步：上次一条龙还没全部完成，选 1 继续（已合适的项不重复做，危险项仍逐个确认）。"
-    fi
-    return 0
-  fi
-  # 已完成：有基线且结束记录无待处理；只有基线也按已完成说清依据
-  if [ "$has_baseline" -eq 1 ]; then
-    if [ -n "$n_suggest" ] && [ "$n_suggest" -gt 0 ] 2>/dev/null; then
-      echo "推荐下一步：一条龙已完成（有基线记录），现在有 ${n_suggest} 项可完善——选 1 查和基线比有什么变化，或选 2 用 VPS 常用脚本大合集。"
-    else
-      echo "推荐下一步：一条龙已完成（有基线记录）——选 1 查和基线比有什么变化，或选 2 用 VPS 常用脚本大合集（查 IP / 测三网 / 跑分 / 3x-ui / 备份）。"
-    fi
-    return 0
-  fi
-  # 已有业务且没跑完过：先检查，不当新机直接配
-  if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-    echo "推荐下一步：检测到已有业务，先选 1 只看体检和方案预览、核对已有业务再决定（危险项不自动接管）；机器有症状用 vpsdazi doctor 排查，或选 2 找对应工具。"
-    return 0
-  fi
-  if [ "$has_records" -eq 0 ]; then
-    echo "推荐下一步：没找到搭子的一条龙记录，第一次用选 1 VPS 新机一条龙优化——先体检看方案，你确认后才执行（这不代表机器没被别人配置过）。"
-    return 0
-  fi
-  echo "推荐下一步：无法确认一条龙完成到哪一步（记录不完整），先选 1 看体检和方案预览，确认后再决定。"
-}
-
 
 # 首页信息行：整行正文中灰一色；窄终端值折行续排不溢出。
 ui_pad_display() { # $1=文本 $2=目标显示宽，超宽原样顺延不截断
@@ -838,9 +782,11 @@ ui_home() {
   ui_logo
   ui_home_info_row "OS" "$os_pretty  $arch"
   # 动态最小列宽：每段标签/冒号/值三列上下对齐，中文双宽，最小空格
-  local kernel_short="${kernel%%[-+]*}" col1 col2v w1
+  # Kernel 显示完整 uname -r，不截 -1021-aws 这类后缀：截断后
+  # 可能与产品版本撞号误导（7.0.0 真机观察项），列宽动态适配。
+  local kernel_text="$kernel" col1 col2v w1
   col1=0; col2v=0
-  for v in "$kernel_short" "$mem_text" "$ssh_text"; do
+  for v in "$kernel_text" "$mem_text" "$ssh_text"; do
     w1=$(ui_text_width "$v"); [ "$w1" -gt "$col1" ] && col1="$w1"
   done
   local accel_text="无法确认"
@@ -851,14 +797,14 @@ ui_home() {
   if [ "$(ui_width)" -lt 50 ]; then col1=$((col1+1)); col2v=$((col2v+1)); else col1=$((col1+2)); col2v=$((col2v+2)); fi
   # 第二段标签等宽 8 列（BBR/Disk/密码），冒号同列
   if [ "$(ui_width)" -lt 50 ]; then
-    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR : $accel_text"
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_text" "$col1")BBR : $accel_text"
     ui_home_info_row "" "CPU: $cpu_text"
     ui_home_info_row "Memory" "$mem_text"
     ui_home_info_row "" "Disk: $disk_text"
     ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $pw_text"
     ui_home_info_row "" "UFW: $ufw_state"
   else
-    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_short" "$col1")BBR : $(ui_pad_display "$accel_text" "$col2v")CPU: $cpu_text"
+    ui_home_info_row "Kernel" "$(ui_pad_display "$kernel_text" "$col1")BBR : $(ui_pad_display "$accel_text" "$col2v")CPU: $cpu_text"
     ui_home_info_row "Memory" "$(ui_pad_display "$mem_text" "$col1")Disk: $disk_text"
     ui_home_info_row "SSH" "$(ui_pad_display "$ssh_text" "$col1")密码: $(ui_pad_display "$pw_text" "$col2v")UFW: $ufw_state"
   fi
@@ -1541,6 +1487,17 @@ ui_hist_last_init() {
   if [ -f "$dir/handover.txt" ]; then
     echo ""
     echo "-- 机器档案（交接单，$dir/handover.txt）--"
+    # 交接单是生成时刻快照：安全网自动恢复等会让 SSH 端口在生成后
+    # 变化（7.0.0 真机恢复后仍展示旧双端口）。展示时与当前检测
+    # 端口比对，不一致先标注过期，旧端口/登录命令不作现行依据。
+    local _ho_ports _cur_ports
+    _ho_ports=$(sed -n 's/^SSH 端口：//p' "$dir/handover.txt" | head -n1 | tr -d ' \r')
+    _cur_ports="${D_SSH_PORTS:-unknown}"
+    case "$_ho_ports" in ''|unknown|*[!0-9,]*) _ho_ports="" ;; esac
+    case "$_cur_ports" in ''|unknown|*[!0-9,]*) _cur_ports="" ;; esac
+    if [ -n "$_ho_ports" ] && [ -n "$_cur_ports" ] && [ "$_ho_ports" != "$_cur_ports" ]; then
+      echo "提醒：交接单可能已过期：生成时 SSH 端口 $_ho_ports，现在 $_cur_ports。下面旧端口与登录命令可能已失效，以现在实际端口为准，不要照旧端口登录；重跑一条龙会重新生成交接单。"
+    fi
     cat "$dir/handover.txt"
   else
     echo "交接单：还没有（跑完一次一条龙后自动生成，存 $dir/handover.txt）。"
@@ -1952,10 +1909,16 @@ ui_hist_ssh_restore() {
     if [ -n "$unit" ] && command -v systemctl >/dev/null 2>&1; then
       echo "定时器实际状态：$(ui_zh_value "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)")；恢复 service 状态：$(ui_zh_value "$(systemctl is-active "${unit}.service" 2>/dev/null | head -n1)")"
     fi
+    # 自动恢复已执行完的残留状态先复检清理：证明回滚完成才清，
+    # 不是凭旧端口登录提交迁移。复检不过明说原因、继续保留。
+    if declare -F _exec_safety_stale_reverify_clear >/dev/null 2>&1 \
+       && _exec_safety_stale_reverify_clear "$f"; then
+      continue
+    fi
     # Legacy state stores the rollback ports, not the intended committed target.
     # A fresh login to the OLD port cannot authorize committing a pending migration.
     if [ "$module" = ssh-port ] || [ "$module" = ssh-port-close ]; then
-      echo "端口迁移事务尚未结束，当前记录不能证明最终目标入口。保留自动恢复；完成恢复后重新迁移。"
+      echo "端口迁移事务尚未结束，当前记录不能证明最终目标入口。自动恢复完成复检未通过（${_EXEC_SAFETY_STALE_REASON:-原因无法确认}），保留自动恢复；等恢复完成并复检通过后重新迁移。"
       continue
     fi
     echo "取消前必须重新验证独立登录。当前窗口保持打开。"
@@ -2200,6 +2163,7 @@ tool_readonly_dns_cert() {
   esac
   echo "== 域名与证书检查：$domain（只读联网查询）=="
   local resolved="" local_ips="" ip hit=""
+  local IFS=$' \t\n'
   if command -v getent >/dev/null 2>&1; then
     resolved=$( { getent ahostsv4 "$domain" 2>/dev/null; getent ahostsv6 "$domain" 2>/dev/null; } \
       | awk '{print $1}' | sort -u )

@@ -1,5 +1,10 @@
 # 更新记录
 
+## 7.0.0
+
+- 稳定性修复：SSH 改端口保留原监听端点、socket 配置不覆盖用户文件；UFW/iptables/nftables 双栈与首匹配核验、安全网恢复核验 fail-closed；apt 主源判定、journald 有效配置与内存日志上限、Fail2ban 回滚还原开机自启状态、iperf3 守卫结论进结果单；多处状态与文案按实际验证结果如实报告。
+- 安全网自动恢复核验修正：socket 模式停 ssh.service 后补回 privilege separation 运行目录再验 sshd -t，恢复分项结果写入记录；恢复已完成但状态残留时，一条龙与 history 可复检原配置、原端口监听与防火墙放行后清理，不再永久阻断。续跑提示将跳过步单列，首页 Kernel 显示完整版本，交接单端口变化时标注过期。
+
 ## 6.1.8
 
 - 修复 Ubuntu ssh.socket 改 SSH 端口后 IPv4 连不上：socket 监听按 IPv4+IPv6 双栈写入，监听验证按地址族核对。

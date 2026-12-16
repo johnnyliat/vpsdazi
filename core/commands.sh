@@ -639,7 +639,7 @@ vpscmd_fw_ufw_rules() {
 vpscmd_ufw_parse_rules() {
   awk -v port="$1" -v proto="$2" -v mode="$3" -v v6only="${4:-}" '
     function act_of(   i){ for(i=1;i<=NF;i++) if($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT") return $i; return "" }
-    function verdict(a){ done=1; if(a=="ALLOW"||a=="LIMIT"){print tolower(a); exit 0} if(a=="DENY"||a=="REJECT") exit 3 }
+    function verdict(a,tgt){ done=1; if(a=="ALLOW"||a=="LIMIT"){print tolower(a) " " tgt; exit 0} if(a=="DENY"||a=="REJECT") exit 3 }
     {
       line=$0
       sub(/[[:space:]]#.*$/, "", line)
@@ -652,8 +652,8 @@ vpscmd_ufw_parse_rules() {
         if (a!="allow"&&a!="limit"&&a!="deny"&&a!="reject") next
         # 来源限定（from ...）不算全来源
         if (line ~ / from /) next
-        if (tgt==port || tgt==port"/"proto) verdict(toupper(a))
-        if ((tgt=="OpenSSH"||tgt=="ssh") && port==22 && proto=="tcp") verdict(toupper(a))
+        if (tgt==port || tgt==port"/"proto) verdict(toupper(a), tgt)
+        if ((tgt=="OpenSSH"||tgt=="ssh") && port==22 && proto=="tcp") verdict(toupper(a), tgt)
         next
       }
       # active: [ 1] 22/tcp ALLOW IN Anywhere / 22 (v6) DENY IN Anywhere (v6)
@@ -662,6 +662,8 @@ vpscmd_ufw_parse_rules() {
       a=act_of(); if (a=="") next
       # 只看入站：动作后 IN（旧格式无 IN 也认）；OUT 不算
       for(i=1;i<=NF;i++) if($i==a){ if($(i+1)=="OUT") next; break }
+      # on 接口限定（22/tcp on eth0 ALLOW IN Anywhere）不是全来源
+      if (line ~ /(^|[[:space:]])on[[:space:]]+[^[:space:]]+[[:space:]]+(ALLOW|LIMIT|DENY|REJECT)([[:space:]]|$)/) next
       if (line !~ / Anywhere( \(v6\))?[[:space:]]*$/) next
       isv6 = ($2=="(v6)" || line ~ / Anywhere \(v6\)[[:space:]]*$/)
       # 双栈分别验证：默认只看 IPv4 行，v6only 只看 IPv6 行，
@@ -669,18 +671,19 @@ vpscmd_ufw_parse_rules() {
       if (v6only=="v6only" && !isv6) next
       if (v6only=="" && isv6) next
       tgt=$1
-      if (tgt==port || tgt==port"/"proto) verdict(a)
-      if ((tgt=="OpenSSH"||tgt=="ssh") && port==22 && proto=="tcp") verdict(a)
+      if (tgt==port || tgt==port"/"proto) verdict(a, tgt)
+      if ((tgt=="OpenSSH"||tgt=="ssh") && port==22 && proto=="tcp") verdict(a, tgt)
     }
     END{ if(!done) exit 1 }
   '
 }
 # 规则判定：$1=端口 $2=tcp|udp [$3=v6only]。按 UFW 首匹配顺序解析。
 # 返回 0=已放行 1=无放行规则 2=无法确认 3=被更靠前 DENY/REJECT 遮蔽。
-# VPSCMD_RULE_KIND=allow|limit
+# VPSCMD_RULE_KIND=allow|limit；VPSCMD_RULE_TARGET=原规则形式
+# （端口/协议、裸端口或 OpenSSH/ssh，补齐/删除按原形式操作）
 vpscmd_ufw_rule_exists() {
   local port="$1" proto="$2" state out kind rc
-  VPSCMD_RULE_KIND=""
+  VPSCMD_RULE_KIND=""; VPSCMD_RULE_TARGET=""
   state=$(vpscmd_ufw_state)
   if [ "$state" = "active" ]; then
     out=$(LC_ALL=C ufw status verbose 2>/dev/null) || return 2
@@ -697,7 +700,10 @@ vpscmd_ufw_rule_exists() {
     return 2
   fi
   case "$rc" in
-    0) VPSCMD_RULE_KIND="$kind"; return 0 ;;
+    0) VPSCMD_RULE_KIND="${kind%% *}"
+       VPSCMD_RULE_TARGET="${kind#* }"
+       [ "$VPSCMD_RULE_TARGET" = "$kind" ] && VPSCMD_RULE_TARGET=""
+       return 0 ;;
     1) return 1 ;;
     3) return 3 ;;
     *) return 2 ;;
@@ -726,6 +732,152 @@ vpscmd_ufw_default_in() {
     esac
   fi
   echo unknown
+}
+
+# IPv6 已保存规则复验（UFW 未启用时 show added 不分族，唯一实据是
+# /etc/ufw/user6.rules 的 tuple 行）：首条匹配 tuple 决定。
+# 返回 0=allow/limit 放行（VPSCMD_V6_TUPLE_KIND）1=无 2=读不到
+# 3=首条为 deny/reject。文件不存在=确证无 v6 已保存规则（1）。
+vpscmd_ufw_v6_tuple_state() { # <端口> <tcp|udp>
+  local f out
+  VPSCMD_V6_TUPLE_KIND=""
+  f=$(vpscmd_sys_path /etc/ufw/user6.rules)
+  [ -e "$f" ] || return 1
+  [ -r "$f" ] || return 2
+  # 与 exec _exec_ufw_saved_acl_state 同口径：真机 tuple 应用名在
+  # src 后 dir 前（allow tcp 22 ::/0 any ::/0 OpenSSH - in），
+  # dir 可带 _接口；全来源须 dst/src=::/0、sport=any、dir 恰 in。
+  # 受限 allow/deny 不决定全来源结论，继续看后面的 tuple。
+  out=$(awk -v port="$1" -v proto="$2" '
+    $1=="###" && $2=="tuple" && $3=="###" {
+      act=$4; dst=""; src=""; dir=""; sport=""
+      if (($5=="OpenSSH" || $5=="ssh") && port==22 && proto=="tcp") {
+        dst=$6; sport=$7; src=$8; dir=$9
+      } else if (($5==proto || $5=="any") && $6==port) {
+        dst=$7; sport=$8; src=$9
+        if ($10=="in" || $10=="out" || $10=="fwd" || $10 ~ /^(in|out|fwd)_/) dir=$10
+        else dir=$12
+      } else next
+      if (dir!="in") next
+      if (sport!="any" || dst!="::/0" || src!="::/0") next
+      print act; exit
+    }' "$f" 2>/dev/null) || return 2
+  case "$out" in
+    allow|limit) VPSCMD_V6_TUPLE_KIND="$out"; return 0 ;;
+    deny|reject) return 3 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 双栈规则状态：VPSCMD_FW_V4_RC / VPSCMD_FW_V6_RC（口径同
+# vpscmd_ufw_rule_exists：0 放行 1 无 2 无法确认 3 DENY 遮蔽）、
+# VPSCMD_FW_V6_NEEDED（IPV6=yes 或 active 已有 v6 行时须双栈齐全）、
+# VPSCMD_FW_KIND / VPSCMD_FW_TARGET（已有规则的动词与原形式）。
+# active 时 v6 看 status 的 (v6) 行；inactive 看 user6.rules
+# tuple；IPV6=no 时不要求 v6 规则齐全，但已保存的 v6 tuple
+# 恒查（VPSCMD_FW_V6_SAVED_RC）：删除时它残留会在日后改开
+# IPV6 时复活，不能只删 v4 就报删净。
+vpscmd_fw_rule_state() { # <端口> <tcp|udp>
+  local port="$1" proto="$2" cfg="unknown" state
+  VPSCMD_FW_KIND=""; VPSCMD_FW_TARGET=""; VPSCMD_FW_V6_NEEDED=0
+  vpscmd_ufw_v6_tuple_state "$port" "$proto"; VPSCMD_FW_V6_SAVED_RC=$?
+  VPSCMD_FW_IPV6_CFG="$cfg"
+  vpscmd_ufw_rule_exists "$port" "$proto"; VPSCMD_FW_V4_RC=$?
+  if [ "$VPSCMD_FW_V4_RC" -eq 0 ]; then
+    VPSCMD_FW_KIND="$VPSCMD_RULE_KIND"; VPSCMD_FW_TARGET="$VPSCMD_RULE_TARGET"
+  fi
+  if declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1; then
+    cfg=$(detect_ufw_ipv6_cfg "$(vpscmd_sys_path /etc/default/ufw)")
+  fi
+  # shellcheck disable=SC2034 # 跨文件状态变量，调用方读取
+  VPSCMD_FW_IPV6_CFG="$cfg"
+  state=$(vpscmd_ufw_state)
+  if [ "$state" = "active" ]; then
+    vpscmd_ufw_rule_exists "$port" "$proto" v6only; VPSCMD_FW_V6_RC=$?
+    if [ "$cfg" = "yes" ] || [ "$VPSCMD_FW_V6_RC" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 3 ]; then
+      VPSCMD_FW_V6_NEEDED=1
+    fi
+    if [ "$VPSCMD_FW_V6_RC" -eq 0 ] && [ -z "$VPSCMD_FW_KIND" ]; then
+      VPSCMD_FW_KIND="$VPSCMD_RULE_KIND"; VPSCMD_FW_TARGET="$VPSCMD_RULE_TARGET"
+    fi
+  elif [ "$state" = "inactive" ]; then
+    [ "$cfg" = "yes" ] && VPSCMD_FW_V6_NEEDED=1
+    VPSCMD_FW_V6_RC="$VPSCMD_FW_V6_SAVED_RC"
+    if [ "$VPSCMD_FW_V6_RC" -eq 0 ] && [ -z "$VPSCMD_FW_KIND" ]; then
+      VPSCMD_FW_KIND="$VPSCMD_V6_TUPLE_KIND"
+    fi
+  else
+    VPSCMD_FW_V6_RC=1
+  fi
+}
+
+# 已有全来源放行规则时补齐 IPv6 一侧并复验：按原形式（OpenSSH/ssh/
+# 裸端口/端口协议）与原动词（allow/limit）重跑，UFW 只补缺失的一族。
+# 返回 0=双栈齐全（或 v6 不归 UFW 管）1=补齐/复验失败或无 v4 放行
+# 2=状态无法确认 3=被更靠前 DENY/REJECT 遮蔽。
+vpscmd_ufw_ensure_v6() { # <端口> <tcp|udp>
+  vpscmd_fw_rule_state "$1" "$2"
+  if [ "$VPSCMD_FW_V4_RC" -eq 3 ] || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && [ "$VPSCMD_FW_V6_RC" -eq 3 ]; }; then
+    return 3
+  fi
+  if [ "$VPSCMD_FW_V4_RC" -eq 2 ] || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && [ "$VPSCMD_FW_V6_RC" -eq 2 ]; }; then
+    return 2
+  fi
+  [ "$VPSCMD_FW_V4_RC" -eq 0 ] || return 1
+  if [ "$VPSCMD_FW_V6_NEEDED" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 0 ]; then
+    return 0
+  fi
+  local verb="${VPSCMD_FW_KIND:-allow}" target="${VPSCMD_FW_TARGET:-$1/$2}"
+  ufw "$verb" "$target" >/dev/null 2>&1 </dev/null || return 1
+  vpscmd_fw_rule_state "$1" "$2"
+  if [ "$VPSCMD_FW_V4_RC" -eq 0 ] && [ "$VPSCMD_FW_V6_RC" -eq 0 ]; then
+    return 0
+  fi
+  return 1
+}
+
+# 原子写收尾：临时文件先对齐目标 owner/权限再 rename 覆盖。
+# chown 失败但 owner 本已一致（非 root 同用户）可继续，否则中止。
+vpscmd_atomic_finish() { # <临时文件> <目标文件>
+  if ! chown --reference="$2" "$1" 2>/dev/null; then
+    [ "$(stat -c %u:%g "$1" 2>/dev/null)" = "$(stat -c %u:%g "$2" 2>/dev/null)" ] || return 1
+  fi
+  chmod --reference="$2" "$1" 2>/dev/null || return 1
+  mv -f "$1" "$2" 2>/dev/null
+}
+# 原子 sed：同目录临时文件生成新内容后 rename，保留 owner/权限；
+# 目标是软链接时改链接指向的真实文件，链接本身不被顶掉。
+# sed 失败原文件不动、临时文件清理。参数：<文件> <sed 参数...>
+vpscmd_atomic_sed() {
+  local file="$1"; shift
+  local target="$file" tmp
+  if [ -L "$file" ]; then
+    target=$(readlink -f "$file" 2>/dev/null) || return 1
+    [ -n "$target" ] || return 1
+  fi
+  [ -f "$target" ] || return 1
+  tmp=$(mktemp "$(dirname "$target")/.vpsdazi-sed.XXXXXX" 2>/dev/null) || return 1
+  if sed "$@" "$target" > "$tmp" 2>/dev/null && vpscmd_atomic_finish "$tmp" "$target"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+# 原子替换为源文件内容（恢复配置用）：同上保留目标 owner/权限/软链接。
+vpscmd_atomic_replace() { # <源文件> <目标文件>
+  local src="$1" dst="$2" target="$2" tmp
+  [ -f "$src" ] || return 1
+  if [ -L "$dst" ]; then
+    target=$(readlink -f "$dst" 2>/dev/null) || return 1
+    [ -n "$target" ] || return 1
+  fi
+  [ -f "$target" ] || return 1
+  tmp=$(mktemp "$(dirname "$target")/.vpsdazi-atomic.XXXXXX" 2>/dev/null) || return 1
+  if cat "$src" > "$tmp" 2>/dev/null && vpscmd_atomic_finish "$tmp" "$target"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
 }
 
 # 规则增删：$1=allow|delete $2=tcp|udp|both
@@ -781,27 +933,46 @@ vpscmd_fw_rule_change() {
     esac
     fi
   fi
-  local p exists
+  # 双栈口径：IPV6=yes 时已有 v4 缺 v6 也算未完成（allow 补齐、
+  # delete 两族都删净才算删完）；只有 v6 行同样可删。
+  local p _bare_warn=0
   for p in "${protos[@]}"; do
-    vpscmd_ufw_rule_exists "$port" "$p"; exists=$?
-    if [ "$op" = "allow" ] && [ "$exists" -eq 0 ]; then
-      echo "规则 ${port}/${p} 已经存在（ALLOW），不用重复添加。"
-    elif [ "$op" = "delete" ] && [ "$exists" -eq 1 ]; then
-      echo "规则 ${port}/${p} 没有全来源放行规则，没有可删的（来源限定的规则请看现有规则手动处理）。"
-    elif [ "$exists" -eq 3 ]; then
-      vpscmd_result skipped "端口 ${port}/${p} 有更靠前的 DENY/REJECT 规则遮蔽（UFW 首匹配为准），追加放行也不会生效。先到现有规则确认那条拒绝规则的来历，手动删掉后再开放。"
+    vpscmd_fw_rule_state "$port" "$p"
+    [ "$op" = "delete" ] && [ "$VPSCMD_FW_TARGET" = "$port" ] && _bare_warn=1
+    if [ "$VPSCMD_FW_V4_RC" -eq 3 ] || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && [ "$VPSCMD_FW_V6_RC" -eq 3 ]; }; then
+      if [ "$op" = "delete" ]; then
+        vpscmd_result skipped "端口 ${port}/${p} 有更靠前的 DENY/REJECT 规则遮蔽（UFW 首匹配为准），放行规则本来就没生效。先到现有规则确认那条拒绝规则的来历，再决定删哪条。"
+      else
+        vpscmd_result skipped "端口 ${port}/${p} 有更靠前的 DENY/REJECT 规则遮蔽（UFW 首匹配为准），追加放行也不会生效。先到现有规则确认那条拒绝规则的来历，手动删掉后再开放。"
+      fi
       return 0
-    elif [ "$exists" -eq 2 ]; then
+    elif [ "$VPSCMD_FW_V4_RC" -eq 2 ] || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && [ "$VPSCMD_FW_V6_RC" -eq 2 ]; }; then
       ui_notice "无法确认规则 ${port}/${p} 当前是否存在（UFW 状态读不到），先不操作。"
       return 0
+    elif [ "$op" = "allow" ] && [ "$VPSCMD_FW_V4_RC" -eq 0 ] \
+         && { [ "$VPSCMD_FW_V6_NEEDED" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 0 ]; }; then
+      echo "规则 ${port}/${p} 已经存在（ALLOW），不用重复添加。"
+    elif [ "$op" = "allow" ] && [ "$VPSCMD_FW_V4_RC" -eq 0 ] && [ "$VPSCMD_FW_V6_RC" -eq 1 ]; then
+      echo "规则 ${port}/${p} 已有 IPv4 放行但缺 IPv6 放行，将按原规则形式补齐 IPv6。"
+    elif [ "$op" = "delete" ] && [ "$VPSCMD_FW_V4_RC" -eq 1 ] && [ "$VPSCMD_FW_V6_SAVED_RC" -eq 0 ]; then
+      echo "规则 ${port}/${p} 的 IPv4 放行已无，但 IPv6 已保存规则还残留在 user6.rules（IPV6 开关关着时看不到、也删不掉），改开 IPV6 后再删一次才算删净。"
+    elif [ "$op" = "delete" ] && [ "$VPSCMD_FW_V4_RC" -eq 1 ] \
+         && { [ "$VPSCMD_FW_V6_NEEDED" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 1 ]; }; then
+      echo "规则 ${port}/${p} 没有全来源放行规则，没有可删的（来源限定的规则请看现有规则手动处理）。"
     fi
   done
   # 过滤出真正需要操作的协议
   local -a todo=()
   for p in "${protos[@]}"; do
-    vpscmd_ufw_rule_exists "$port" "$p"; exists=$?
-    if [ "$op" = "allow" ] && [ "$exists" -eq 1 ]; then todo+=("$p"); fi
-    if [ "$op" = "delete" ] && [ "$exists" -eq 0 ]; then todo+=("$p"); fi
+    vpscmd_fw_rule_state "$port" "$p"
+    if [ "$op" = "allow" ] && { [ "$VPSCMD_FW_V4_RC" -eq 1 ] \
+         || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && [ "$VPSCMD_FW_V6_RC" -eq 1 ]; }; }; then
+      todo+=("$p")
+    fi
+    if [ "$op" = "delete" ] && { [ "$VPSCMD_FW_V4_RC" -eq 0 ] || [ "$VPSCMD_FW_V6_SAVED_RC" -eq 0 ] \
+         || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && [ "$VPSCMD_FW_V6_RC" -eq 0 ]; }; }; then
+      todo+=("$p")
+    fi
   done
   if [ "${#todo[@]}" -eq 0 ]; then
     vpscmd_result skipped "目标状态已经符合，没有需要修改的规则。"
@@ -810,11 +981,18 @@ vpscmd_fw_rule_change() {
   local verb="开放"
   [ "$op" = "delete" ] && verb="删除放行规则"
   echo "将要${verb}：端口 $port，协议 ${todo[*]}。当前 UFW 状态：$(vpscmd_ufw_state)"
+  if [ "$_bare_warn" -eq 1 ] && [ "${#todo[@]}" -eq 1 ]; then
+    ui_notice "现有的是裸端口规则（$port，不带协议），同时覆盖 TCP 和 UDP；删掉它会一并删掉另一协议的放行，不是只删 ${todo[0]}。"
+  fi
   if [ "$op" = "allow" ]; then
     ui_notice "开放后所有来源都能连这个端口（不限 IP）。只开放你确实要对外提供的服务端口。"
   fi
   if [ "$(vpscmd_ufw_state)" = "inactive" ] && [ "$op" = "allow" ]; then
     ui_notice "UFW 现在没启用，加的规则要等启用后才生效；启用前请先确认 SSH 放行。"
+  fi
+  if [ "$op" = "allow" ] && declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 \
+     && [ "$(detect_ufw_ipv6_cfg "$(vpscmd_sys_path /etc/default/ufw)")" = "no" ]; then
+    ui_notice "UFW 的 IPv6 开关关着（IPV6=no），本次只加 IPv4 规则；以后改开 IPV6 时要再开放一次补 IPv6 放行（启用 UFW 时 SSH 端口会自动补齐）。"
   fi
   vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
   if [ "$pre_confirmed" -eq 0 ]; then
@@ -850,35 +1028,81 @@ vpscmd_fw_rule_change() {
   local ok_list="" fail_list=""
   for p in "${todo[@]}"; do
     # 锁内复查，避免确认期间状态变化导致重复/误删
-    vpscmd_ufw_rule_exists "$port" "$p"; exists=$?
-    if [ "$op" = "allow" ] && [ "$exists" -eq 0 ]; then ok_list="$ok_list $p(已存在)"; continue; fi
-    if [ "$op" = "delete" ] && [ "$exists" -eq 1 ]; then ok_list="$ok_list $p(已不存在)"; continue; fi
-    if [ "$exists" -eq 2 ]; then fail_list="$fail_list $p(状态无法确认)"; continue; fi
-    # 锁内复查发现更靠前 DENY/REJECT 遮蔽：追加 allow 不生效、删
-    # allow 也轮不到，不执行假操作，如实报失败待人工处理那条拒绝。
-    if [ "$exists" -eq 3 ]; then fail_list="$fail_list $p(被更靠前DENY/REJECT遮蔽)"; continue; fi
-    if [ "$op" = "allow" ]; then
-      ufw allow "${port}/${p}" >/dev/null 2>&1 </dev/null
-    elif [ "$VPSCMD_RULE_KIND" = "limit" ]; then
-      ufw --force delete limit "${port}/${p}" >/dev/null 2>&1 </dev/null
-    else
-      ufw --force delete allow "${port}/${p}" >/dev/null 2>&1 </dev/null
+    vpscmd_fw_rule_state "$port" "$p"
+    if [ "$VPSCMD_FW_V4_RC" -eq 3 ] || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && [ "$VPSCMD_FW_V6_RC" -eq 3 ]; }; then
+      # 更靠前 DENY/REJECT 遮蔽：追加 allow 不生效、删 allow 也轮不到，
+      # 不执行假操作，如实报失败待人工处理那条拒绝。
+      fail_list="$fail_list $p(被更靠前DENY/REJECT遮蔽)"; continue
     fi
-    # 重新读取验证，不只看退出码
-    vpscmd_ufw_rule_exists "$port" "$p"; exists=$?
-    if [ "$op" = "allow" ] && [ "$exists" -eq 0 ]; then
-      ok_list="$ok_list $p"
-    elif [ "$op" = "delete" ] && [ "$exists" -eq 1 ]; then
-      ok_list="$ok_list $p"
-    elif [ "$exists" -eq 2 ]; then
-      fail_list="$fail_list $p(执行后无法验证)"
+    if [ "$VPSCMD_FW_V4_RC" -eq 2 ] || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && [ "$VPSCMD_FW_V6_RC" -eq 2 ]; }; then
+      fail_list="$fail_list $p(状态无法确认)"; continue
+    fi
+    if [ "$op" = "allow" ]; then
+      if [ "$VPSCMD_FW_V4_RC" -eq 0 ] \
+         && { [ "$VPSCMD_FW_V6_NEEDED" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 0 ]; }; then
+        ok_list="$ok_list $p(已存在)"; continue
+      fi
+      # 按原动词/原形式补（已有 limit/OpenSSH/裸端口不另加 allow 端口式）
+      local _verb="${VPSCMD_FW_KIND:-allow}" _target="${VPSCMD_FW_TARGET:-${port}/${p}}"
+      ufw "$_verb" "$_target" >/dev/null 2>&1 </dev/null
+      vpscmd_fw_rule_state "$port" "$p"
+      if [ "$VPSCMD_FW_V4_RC" -eq 0 ] \
+         && { [ "$VPSCMD_FW_V6_NEEDED" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 0 ]; }; then
+        ok_list="$ok_list $p"
+      elif [ "$VPSCMD_FW_V4_RC" -eq 2 ] || [ "$VPSCMD_FW_V6_RC" -eq 2 ]; then
+        fail_list="$fail_list $p(执行后无法验证)"
+      else
+        fail_list="$fail_list $p"
+      fi
     else
-      fail_list="$fail_list $p"
+      # 删除按原形式逐条删到双栈都无放行为止：规则可能是
+      # OpenSSH/ssh/裸端口/limit，只删 allow 端口式会漏删假报。
+      local _tries=0 _done=0
+      while [ "$_tries" -lt 8 ]; do
+        vpscmd_fw_rule_state "$port" "$p"
+        if [ "$VPSCMD_FW_V4_RC" -eq 1 ] && [ "$VPSCMD_FW_V6_SAVED_RC" -ne 0 ] && [ "$VPSCMD_FW_V6_SAVED_RC" -ne 2 ] \
+           && { [ "$VPSCMD_FW_V6_NEEDED" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 1 ]; }; then
+          _done=1; break
+        fi
+        if [ "$VPSCMD_FW_V4_RC" -eq 3 ] || [ "$VPSCMD_FW_V4_RC" -eq 2 ] \
+           || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && { [ "$VPSCMD_FW_V6_RC" -eq 3 ] || [ "$VPSCMD_FW_V6_RC" -eq 2 ]; }; }; then
+          break
+        fi
+        local -a _forms=()
+        [ -n "$VPSCMD_FW_TARGET" ] && _forms+=("$VPSCMD_FW_TARGET")
+        _forms+=("${port}/${p}")
+        if [ "$port" -eq 22 ] && [ "$p" = "tcp" ]; then _forms+=(OpenSSH ssh); fi
+        _forms+=("$port")
+        local _kind="${VPSCMD_FW_KIND:-allow}" _other="limit" _progress=0 _form _v
+        [ "$_kind" = "limit" ] && _other="allow"
+        for _form in "${_forms[@]}"; do
+          for _v in "$_kind" "$_other"; do
+            if ufw --force delete "$_v" "$_form" >/dev/null 2>&1 </dev/null; then
+              _progress=1; break 2
+            fi
+          done
+        done
+        [ "$_progress" -eq 1 ] || break
+        _tries=$((_tries + 1))
+      done
+      vpscmd_fw_rule_state "$port" "$p"
+      if [ "$_done" -eq 1 ] || { [ "$VPSCMD_FW_V4_RC" -eq 1 ] && [ "$VPSCMD_FW_V6_SAVED_RC" -ne 0 ] && [ "$VPSCMD_FW_V6_SAVED_RC" -ne 2 ] \
+           && { [ "$VPSCMD_FW_V6_NEEDED" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 1 ]; }; }; then
+        ok_list="$ok_list $p"
+      elif [ "$VPSCMD_FW_V6_SAVED_RC" -eq 0 ]; then
+        fail_list="$fail_list $p(IPv6已保存规则残留在user6.rules，IPV6开关关着时UFW删不掉，改开IPV6后再删一次)"
+      elif [ "$VPSCMD_FW_V4_RC" -eq 2 ] || [ "$VPSCMD_FW_V6_RC" -eq 2 ] || [ "$VPSCMD_FW_V6_SAVED_RC" -eq 2 ]; then
+        fail_list="$fail_list $p(执行后无法验证)"
+      else
+        fail_list="$fail_list $p"
+      fi
     fi
   done
   state_mutation_unlock
+  local _verb_done="开放"
+  [ "$op" = "delete" ] && _verb_done="删除"
   if [ -z "$fail_list" ]; then
-    vpscmd_result ok "端口 $port 的 ${todo[*]} 规则已${verb}，重新读取 UFW 规则验证通过。"
+    vpscmd_result ok "端口 $port 的 ${todo[*]} 放行规则已${_verb_done}，重新读取 UFW 规则验证通过。"
   elif [ -n "$ok_list" ]; then
     vpscmd_result partial "成功：${ok_list}；失败：${fail_list}。请看现有规则复核。"
   else
@@ -1030,7 +1254,7 @@ EOS
   cat > "$unit_file" <<EOF
 [Unit]
 Description=vpsdazi safety-net boot check
-After=network.target ssh.service sshd.service
+After=network.target ufw.service ssh.service sshd.service ssh.socket sshd.socket
 [Service]
 Type=oneshot
 ExecStart=$script
@@ -1171,10 +1395,11 @@ vpscmd_ufw_second_conn_evidence() { # ports
   fi
 }
 
-# IPV6 配置恢复：把备份原样拷回并回读验证 IPV6=no。$1=文件 $2=备份
+# IPV6 配置恢复：备份内容原子写回（保留 owner/权限/软链接）并
+# 回读验证 IPV6=no。$1=文件 $2=备份
 vpscmd_ufw_ipv6_restore() {
   [ -n "${2:-}" ] && [ -f "$2" ] || return 1
-  cp -p "$2" "$1" 2>/dev/null || return 1
+  vpscmd_atomic_replace "$2" "$1" || return 1
   [ "$(detect_ufw_ipv6_cfg "$1")" = "no" ]
 }
 # 启用 UFW：最高风险。SSH 端口/放行规则/默认策略/双栈任一无法可靠
@@ -1268,7 +1493,7 @@ vpscmd_fw_ufw_enable() {
   local _need_ipv6_fix=0 _ipv6_bak=""
   if [ "$ipv6_cfg" = "no" ] && detect_has_global_ipv6; then
     _need_ipv6_fix=1
-    echo "注意：UFW 的 IPv6 开关现在关着（IPV6=no）但本机有全局 IPv6；确认启用后会先备份再改开，启用失败会恢复原配置。取消则不改。"
+    echo "注意：UFW 的 IPv6 开关现在关着（IPV6=no）但本机有全局 IPv6；确认启用后会先备份再改开、启用前补齐 SSH 的 IPv6 放行并复验，补不齐就不启用并恢复原配置。取消则不改。"
   fi
   echo "SSH 放行已确认：端口 $VPSCMD_SSH_PORTS 的 TCP 规则存在（IPv6 开关：$ipv6_cfg）。"
   # 4) Docker 绕过评估
@@ -1281,7 +1506,12 @@ vpscmd_fw_ufw_enable() {
   esac
   ui_notice "云厂商安全组是另一道门，本机看不到也管不了；启用后请另开一个终端验证新 SSH 登录，不要关当前窗口。"
   vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
-  local _ipv6_note=""; [ "$_need_ipv6_fix" -eq 1 ] && _ipv6_note="；并把 IPV6 开关改开（先备份，启用失败恢复原配置）"
+  local _ipv6_note=""
+  if [ "$_need_ipv6_fix" -eq 1 ]; then
+    _ipv6_note="；并把 IPV6 开关改开（先备份）、启用前补齐 SSH 的 IPv6 放行并复验，补不齐不启用并恢复原配置"
+  elif [ "$ipv6_cfg" = "yes" ]; then
+    _ipv6_note="；启用前核对 SSH 的 IPv6 放行，缺失先补齐复验，补不齐不启用"
+  fi
   vpscmd_confirm "确认启用 UFW 吗？SSH 端口 $VPSCMD_SSH_PORTS 已放行，其他没放行的入站会被默认策略处理$_ipv6_note；启用前先挂 10 分钟安全网（自动关闭 UFW），新终端验证登录后才保留" \
     || { vpscmd_result skipped "用户取消。"; return 0; }
   if ! state_mutation_lock; then
@@ -1305,9 +1535,9 @@ vpscmd_fw_ufw_enable() {
   # 确认+加锁+复查都过了，才改 IPV6 配置（备份后改，失败不启用）
   if [ "$_need_ipv6_fix" -eq 1 ]; then
     _ipv6_bak="${ufw_default_file}.bak-vpsdazi-$(date +%Y%m%d%H%M%S)"
-    if cp -p "$ufw_default_file" "$_ipv6_bak" 2>/dev/null && sed -i -E 's/^[[:space:]]*IPV6[[:space:]]*=.*/IPV6=yes/' "$ufw_default_file" 2>/dev/null && [ "$(detect_ufw_ipv6_cfg "$ufw_default_file")" = "yes" ]; then
+    if cp -p "$ufw_default_file" "$_ipv6_bak" 2>/dev/null && vpscmd_atomic_sed "$ufw_default_file" -E 's/^[[:space:]]*IPV6[[:space:]]*=.*/IPV6=yes/' && [ "$(detect_ufw_ipv6_cfg "$ufw_default_file")" = "yes" ]; then
       ipv6_cfg="yes"
-      echo "已把 UFW 的 IPV6 开关改开（旧文件备份 $_ipv6_bak），启用后核对双栈规则。"
+      echo "已把 UFW 的 IPV6 开关改开（旧文件备份 $_ipv6_bak），启用前补齐并复验双栈规则。"
     else
       # 改一半失败也要恢复原配置，不留半改状态
       vpscmd_ufw_ipv6_restore "$ufw_default_file" "$_ipv6_bak" || true
@@ -1315,6 +1545,24 @@ vpscmd_fw_ufw_enable() {
       vpscmd_result skipped "IPV6 开关改开失败，已恢复原配置，拦截不启用 UFW（防 IPv6 入站裸奔）。手动改 /etc/default/ufw 的 IPV6=yes 后再启用。"
       return 0
     fi
+  fi
+  # 启用前补齐 SSH 双栈（IPV6 改开、或已开但缺 v6 规则同类）：
+  # 按原规则形式重跑 allow/limit 只补 v6 一侧，未启用时以
+  # user6.rules tuple 复验。补不齐/复验不过就中止并恢复 IPV6
+  # 配置——此时安全网尚未挂、UFW 未启用，不存在先拆安全网；
+  # 启用后仍再查一次 v6 行，缺失保留安全网（见下方 partial）。
+  local _v6_fail=""
+  for p in "${ports[@]}"; do
+    vpscmd_ufw_ensure_v6 "$p" tcp || _v6_fail="$_v6_fail ${p}/tcp"
+  done
+  if [ -n "$_v6_fail" ]; then
+    local _restore_note0=""
+    if [ "$_need_ipv6_fix" -eq 1 ]; then
+      if vpscmd_ufw_ipv6_restore "$ufw_default_file" "$_ipv6_bak"; then _restore_note0="IPV6 配置已恢复原样（IPV6=no）。"; else _restore_note0="警告：IPV6 配置恢复未验证，备份在 $_ipv6_bak，请手动核对 /etc/default/ufw。"; fi
+    fi
+    state_mutation_unlock
+    vpscmd_result skipped "SSH 的 IPv6 放行补齐/复验失败（${_v6_fail}），没有启用 UFW。${_restore_note0}先手动核对 ufw show added 与 /etc/ufw/user6.rules，补好 SSH 双栈放行再启用。"
+    return 0
   fi
   # 安全网先行（锁内）：挂不上/状态落盘失败就不启用，不裸奔。
   # 快照在启用前拍，第二连接证据只认快照后的新登录。
@@ -1939,7 +2187,7 @@ vpscmd_pkg_list_upgradable() {
   fi
   ui_section "可更新的软件（按当前索引，未联网刷新）"
   local sim sim_rc=0 out
-  sim=$(vpscmd_apt_simulate upgrade) || sim_rc=$?
+  sim=$(vpscmd_apt_simulate upgrade --no-remove) || sim_rc=$?
   if [ "$sim_rc" -ne 0 ]; then
     ui_notice "模拟升级失败（退出码 $sim_rc），无法确认可更新清单，不能当成没有可更新。首行错误：$(printf '%s' "$sim" | head -n1)"
     return 0
@@ -1957,7 +2205,7 @@ vpscmd_pkg_upgrade() {
   vpscmd_apt_guard || return 0
   echo "先模拟预览升级影响（不真改）…"
   local sim sim_rc=0 preview count
-  sim=$(vpscmd_apt_simulate upgrade) || sim_rc=$?
+  sim=$(vpscmd_apt_simulate upgrade --no-remove) || sim_rc=$?
   if [ "$sim_rc" -ne 0 ]; then
     vpscmd_result unknown "模拟升级失败（退出码 $sim_rc），无法确认升级影响，没有执行。首行错误：$(printf '%s' "$sim" | head -n1)"
     return 0
@@ -1984,9 +2232,9 @@ vpscmd_pkg_upgrade() {
     vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有升级，等占用结束再试。"
     return 0
   fi
-  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get upgrade -y </dev/null || rc=$?
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get upgrade -y --no-remove -o Dpkg::Options::=--force-confold </dev/null || rc=$?
   local remain sim2 sim2_rc=0
-  sim2=$(vpscmd_apt_simulate upgrade) || sim2_rc=$?
+  sim2=$(vpscmd_apt_simulate upgrade --no-remove) || sim2_rc=$?
   remain=$(printf '%s\n' "$sim2" | grep -c '^Inst ' || true)
   state_mutation_unlock
   if [ "$sim2_rc" -ne 0 ]; then
@@ -2061,7 +2309,7 @@ vpscmd_pkg_install() {
     vpscmd_result skipped "复查时 APT 锁被占用或无法确认，没有安装。"
     return 0
   fi
-  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-remove -- "$pkg" </dev/null || rc=$?
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Dpkg::Options::=--force-confold install -y --no-remove -- "$pkg" </dev/null || rc=$?
   vpscmd_pkg_installed "$pkg"; installed=$?
   state_mutation_unlock
   if [ "$installed" -eq 0 ] && [ "$rc" -eq 0 ]; then
