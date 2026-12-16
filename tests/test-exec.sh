@@ -4307,7 +4307,7 @@ D_HOSTNAME="myhost"; D_HOSTNAME_IN_HOSTS=no
 mkdir -p "$VPSDAZI_SYSROOT/etc"
 printf '127.0.0.1 localhost\n10.0.0.5 keepme\n' > "$VPSDAZI_SYSROOT/etc/hosts"
 out=$(
-  # 测试桩用 if 不用 case：bash 5.1 解析不了命令替换内的 case 模式括号
+  # 测试桩用 if 不用 case：bash 5.1（Ubuntu 22.04）解析不了命令替换内的 case 模式括号
   # shellcheck disable=SC2329
   cat() { if [[ "$1" == *"/etc/hosts" ]]; then return 1; fi; command cat "$@"; }
   _exec_fix_hostname_hosts 2>&1; echo "RC:$?"
