@@ -28,9 +28,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/inst
 安装完成后进入主菜单，以后直接输入 `vpsdazi` 就能打开。
 
 ```text
-[1] VPS新开机一条龙优化
-[2] 精选常用VPS脚本合集
-[3] 精选VPS常用命令合集
+[1] VPS 新机一条龙优化
+[2] VPS 常用脚本大合集
+[3] VPS 日常运维命令集
 
 [0] 退出    [U] 卸载
 ```
@@ -52,7 +52,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/inst
 
 ## 三大功能
 
-### 1. VPS新开机一条龙优化
+### 1. VPS 新机一条龙优化
 
 先看当前状态和推荐目标，再逐项选择。新机侧重基础配置和调优，已有业务的机器优先保留现有服务及合法配置。
 
@@ -76,7 +76,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/inst
 vpsdazi check --plan
 ```
 
-### 2. 精选常用VPS脚本合集
+### 2. VPS 常用脚本大合集
 
 把常用开源工具集中在一个菜单里，选编号即可使用，无需事先全部安装。
 
@@ -111,7 +111,7 @@ vpsdazi check --plan
 
 第三方工具按项目登记的官方入口运行最新版，保留原生菜单与交互，搭子不锁版本、不额外加参数（个别工具带官方交互入口选择符）；报告及资源消耗以上游实际行为为准。涉及系统修改、网络出口变化或较大流量消耗时，请留意运行前的说明。
 
-### 3. 精选VPS常用命令合集
+### 3. VPS 日常运维命令集
 
 将日常运维中常用的 Linux 原生命令整理成中文菜单，查看类操作直接运行，修改类操作按风险确认。
 

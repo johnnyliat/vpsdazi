@@ -127,6 +127,7 @@ tool_iperf3_guard_end() {
       VPSDAZI_TEST_IPERF3_ENABLED=no; VPSDAZI_TEST_IPERF3_ACTIVE=no; VPSDAZI_TEST_IPERF3_LISTEN=no
       export VPSDAZI_TEST_IPERF3_ENABLED VPSDAZI_TEST_IPERF3_ACTIVE VPSDAZI_TEST_IPERF3_LISTEN
       tool_history iperf3-guard "stop+disable 本次新启 iperf3，5201 已关闭"
+      echo "iperf3 测速服务：已检查，本次新启的已关闭，5201 未监听、不常驻。"
       return 0
     fi
     systemctl disable --now iperf3 >/dev/null 2>&1 || true
@@ -136,12 +137,14 @@ tool_iperf3_guard_end() {
       return 1
     fi
     tool_history iperf3-guard "stop+disable 本次新启 iperf3，5201 已关闭"
+    echo "iperf3 测速服务：已检查，本次新启的已关闭，5201 未监听、不常驻。"
     return 0
   fi
   if [ "$now_l" = unknown ] || [ "$now_e" = unknown ] || [ "$now_a" = unknown ]; then
-    echo "iperf3：状态无法确认（enabled=$now_e active=$now_a listen=$now_l），不要当成 5201 未监听；手动 ss -nltp | grep 5201 复核。"
+    echo "iperf3 测速服务：状态无法确认（enabled=$now_e active=$now_a listen=$now_l），不要当成 5201 未监听；手动 ss -nltp | grep 5201 复核。"
     return 1
   fi
+  echo "iperf3 测速服务：已检查，5201 未监听、不常驻。"
   return 0
 }
 
@@ -902,7 +905,7 @@ tool_run_pkg_tool() {
         _tool_option 2 '预览同步差异（只看不动）' '' plain
         _tool_option 0 '返回' '' plain
         local rchoice rsrc rdst
-        _tool_prompt '请选择 [0-2]：'
+        _tool_prompt '请选择 [0-2]（回车默认 0，返回）：'
         IFS=$' \t' read -r rchoice || return 2
         case "$rchoice" in
           1|2) ;;
@@ -1366,7 +1369,7 @@ tool_xui_service_manage() {
   _tool_option 3 '重启面板服务（面板和业务节点短暂中断，连接会断开重连）' '' plain
   _tool_option 0 '返回' '' plain
   local choice action=""
-  _tool_prompt '请选择 [0-3]：'
+  _tool_prompt '请选择 [0-3]（回车默认 0，返回）：'
   IFS=$' \t' read -r choice || return 2
   case "$choice" in
     1) action="start" ;;
@@ -2252,7 +2255,7 @@ tool_xui_center_menu() {
     if [ "$installed" -eq 1 ]; then
       _tool_option 1 '安装（本机已装，不覆盖安装）' '' plain
     else
-      _tool_option 1 '安装 3x-ui（官方 install.sh 最新版，未装推荐先选这个）' recommended plain
+      _tool_option 1 '安装 3x-ui（官方 install.sh 最新版，未装先选这个——输 1 安装）' '' plain
     fi
     _tool_option 2 '运行状态（面板/Xray/服务/日志摘要，只读）' '' plain
     _tool_option 3 '服务管理（启动/停止/重启，确认后执行）' '' plain
@@ -2262,7 +2265,7 @@ tool_xui_center_menu() {
     _tool_option 7 '恢复验证（先验完整性，真正恢复危险确认+先备份现状）' danger plain
     _tool_option 8 '更新检查（只查不自动升级）' '' plain
     _tool_option 0 '返回' '' plain
-    _tool_prompt '请选择 [0-8]：'
+    _tool_prompt '请选择 [0-8]（回车默认 0，返回）：'
     if ! IFS=$' \t' read -r choice; then echo ""; return 0; fi
     rc=0
     case "$choice" in
@@ -3294,7 +3297,7 @@ tool_archive_installed_menu() { # $1=id
         ;;
     esac
     _tool_option 0 '返回（不做任何改动）'
-    _tool_prompt '请选择：'
+    _tool_prompt '请选择 [0-5]（回车默认 0，返回）：'
     IFS=$' \t' read -r choice || return "$last_rc"
     case "$choice" in
       0|"") echo "已返回，没有改动 $cmd_name。"; return "$last_rc" ;;
@@ -3852,7 +3855,7 @@ tool_acme() {
     _tool_option 2 '查看已有证书'
     _tool_option 3 '续期全部'
     _tool_option 0 '返回'
-    _tool_prompt '请选择：'; local choice; IFS=$' \t' read -r choice || return 0
+    _tool_prompt '请选择 [0-3]（回车默认 0，返回）：'; local choice; IFS=$' \t' read -r choice || return 0
     case "$choice" in
       0|"") return 0 ;;
       2) "$acme" --home "$home" --list ;;
@@ -3895,7 +3898,7 @@ tool_acme() {
         _tool_option 2 '网站目录'
         _tool_option 3 'Cloudflare DNS'
         while true; do
-          _tool_prompt '请选择 [1]：'; IFS=$' \t' read -r method || method=""
+          _tool_prompt '请选择 [1-3]（回车默认 1）：'; IFS=$' \t' read -r method || method=""
           case "${method:-1}" in
             1|2|3) method="${method:-1}"; break ;;
             *) echo "没看懂「$method」，请输入 1、2 或 3（不会默认独立模式）。" ;;
@@ -4069,7 +4072,7 @@ wizard_new_machine() {
   wizard_step_tool "4/4 端口暴露（只读）" "看本机监听与未知端口；本机监听不等于公网放行，云安全组另算。" listeners; rc=$?
   [ "$rc" -eq 2 ] && return 0
   echo ""
-  echo "新机验收向导走完。下一步建议：没配好的选首页 1 VPS新开机一条龙优化；要装面板去脚本合集常用 1（3x-ui）。"
+  echo "新机验收向导走完。下一步建议：没配好的选首页 1 VPS 新机一条龙优化；要装面板去脚本合集常用 1（3x-ui）。"
   return 0
 }
 
@@ -4421,11 +4424,11 @@ tool_first_use_intro() {
   # source 本文件时退回整行，语义不变。
   if declare -F ui_dim >/dev/null 2>&1; then
     ui_dim "第一次打开，先说三句：这是帮你把 VPS 配好、用好、管好的搭子，改动前会先确认、改后会验证。" 2
-    ui_dim "拿不准就直接回车：回车等于选推荐项，推荐项都是相对稳妥的选法。" 2
+    ui_dim "进了一条龙后拿不准就直接回车：回车等于选推荐项，推荐项都是相对稳妥的选法。" 2
     ui_dim "不想做某一步不用硬做：未符合的步最后一项是「跳过这步，不设置」；已符合的步没有跳过项，选保持现状即可。" 2
   else
     echo "  第一次打开，先说三句：这是帮你把 VPS 配好、用好、管好的搭子，改动前会先确认、改后会验证。"
-    echo "  拿不准就直接回车：回车等于选推荐项，推荐项都是相对稳妥的选法。"
+    echo "  进了一条龙后拿不准就直接回车：回车等于选推荐项，推荐项都是相对稳妥的选法。"
     echo "  不想做某一步不用硬做：未符合的步最后一项是「跳过这步，不设置」；已符合的步没有跳过项，选保持现状即可。"
   fi
   tool_state_write_file welcome-seen.txt "seen $(date '+%Y-%m-%d' 2>/dev/null)" || true

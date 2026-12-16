@@ -57,7 +57,7 @@ for spec in "debian|12|Debian GNU/Linux 12" "debian|13|Debian GNU/Linux 13" \
   assert_contains "$pretty status 系统识别" "$out" "$pretty"
   assert_contains "$pretty status 版本字段" "$out" "$os_id $os_ver"
   out=$(run_bin "$fx" check --plan)
-  assert_contains "$pretty 方案表渲染" "$out" "VPS新开机一条龙优化 · 本机方案"
+  assert_contains "$pretty 方案表渲染" "$out" "VPS 新机一条龙优化 · 本机方案"
   assert_contains "$pretty 方案表系统行" "$out" "$pretty"
   assert_not_contains "$pretty 方案表无 unknown 泄漏" "$out" "unknown"
 done
@@ -67,7 +67,7 @@ fx=$(make_fixture ssh-socket "ssh_socket=yes")
 out=$(run_bin "$fx" status)
 assert_contains "ssh.socket status 显示套接字激活" "$out" "套接字激活 是"
 out=$(run_bin "$fx" check --plan)
-assert_contains "ssh.socket 方案 SSH 实际端口" "$out" "SSH 实际端口：22"
+assert_contains "ssh.socket 方案 SSH 端口" "$out" "SSH 端口 22"
 
 # ---- Docker 共存：已有业务判定 + 发布端口绕 UFW 提示 ----
 fx=$(make_fixture docker "has_docker=yes" "docker_published=0.0.0.0:8080" \

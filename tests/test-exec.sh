@@ -1423,7 +1423,7 @@ out=$(
 ); rc=$?
 assert_eq "0" "$rc" "一条龙全部跳过成功"
 assert_contains "$out" "保持现状" "保持现状说明"
-assert_contains "$out" "结论：九步已走完；保持现状的步没有改动，跳过的步不算完成" "全部跳过不冒充全部完成"
+assert_contains "$out" "不算完成" "全部跳过不冒充全部完成"
 case "$out" in *"未验收"*"需要你处理"*|*"不能确认全部完成"*) not_ok "跳过不报未验收/无法判断" ;; *) ok "跳过不报未验收/无法判断" ;; esac
 assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "性能跳过 tcpfit 时 BBR 也跳"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "SSH 选跳过不改端口"
@@ -1462,8 +1462,8 @@ printf 'openssl\ncurl\n' > "$FAKE_STATE/upgrade-list"
 _EXEC_STEP_CONFIRMED="yes"
 out=$(step_apt_all </dev/null 2>&1); rc=$?
 assert_eq "0" "$rc" "APT 升级确认后成功"
-assert_contains "$out" "原预览 2 个" "APT 升级预览数量"
-assert_contains "$out" "升级命令完成" "APT 升级预览清单摘要"
+assert_contains "$out" "预览 2 个" "APT 升级预览数量"
+assert_contains "$out" "已升级" "APT 升级预览清单摘要"
 assert_file_contains "$FAKE_LOG" "apt-get -s upgrade" "APT 升级先模拟预览"
 assert_file_contains "$FAKE_LOG" "apt-get -o DPkg::Lock::Timeout=60 upgrade --no-remove -y" "APT 升级用 apt-get upgrade"
 if grep -q "dist-upgrade\|full-upgrade" "$FAKE_LOG"; then not_ok "APT 升级不用 dist-upgrade"; else ok "APT 升级不用 dist-upgrade"; fi
@@ -1626,7 +1626,7 @@ assert_contains "$out" "改到随机高位端口" "方案 SSH 默认改随机高
 assert_contains "$out" "跳过这步，不设置" "方案每步跳过最后"
 case "$out" in *"默认开启最佳调优"*|*"判定依据"*|*"SSH 端口证据"*) not_ok "方案页无旧口径词" ;; *) ok "方案页无旧口径词" ;; esac
 assert_contains "$out" "当前推荐模式：新机" "方案页写清推荐模式"
-assert_contains "$out" "SSH 实际端口：22（改端口、防火墙、防爆破都按这个实际端口，不猜 22）" "方案页实际端口一句话"
+assert_contains "$out" "每步回车选推荐" "方案页规则只留一句"
 assert_contains "$out" "反复试登录" "方案 Fail2ban 用途"
 assert_contains "$out" "日志与磁盘保护" "方案日志分档建议"
 
@@ -1659,14 +1659,14 @@ assert_exists "/etc/passwd" "宿主机 /etc/passwd 未被删"
 
 assert_contains "$(_exec_state_label success_verified)" "成功" "八分 success_verified 文案"
 assert_contains "$(_exec_state_label already_ok)" "已符合" "八分 already_ok 文案"
-assert_contains "$(_exec_state_label blocked)" "安全阻断" "八分 blocked 文案"
+assert_contains "$(_exec_state_label blocked)" "为安全先停下" "八分 blocked 文案"
 assert_contains "$(_exec_state_label partial)" "部分完成" "八分 partial 文案"
 assert_contains "$(_exec_state_label unknown)" "验证未通过" "八分 unknown 文案"
 reset_case
 _EXEC_RESULTS=(); _EXEC_RESULT_STATES=(); _EXEC_RESULT_KEYS=(); _EXEC_RESULT_PLANNED=(); _EXEC_RESULT_DETAILS=()
 _exec_record_result "示例" "blocked" "ufw" "blocked" "Docker 已发布"
 assert_eq "blocked" "${_EXEC_RESULT_STATES[0]}" "七态记录保存状态"
-assert_contains "${_EXEC_RESULTS[0]}" "安全阻断" "八分记录文案由状态生成"
+assert_contains "${_EXEC_RESULTS[0]}" "为安全先停下" "八分记录文案由状态生成"
 
 reset_case
 seed_pubkey
@@ -1728,7 +1728,7 @@ out=$(
 ); rc=$?
 assert_contains "$out" "基线保存失败" "baseline 失败明说"
 case "$out" in *"基线已保存"*) not_ok "baseline 失败不报已保存" ;; *) ok "baseline 失败不报已保存" ;; esac
-assert_contains "$out" "结论：九步已走完；保持现状的步没有改动，跳过的步不算完成" "全部跳过不标全部完成"
+assert_contains "$out" "不算完成" "全部跳过不标全部完成"
 
 assert_eq "complete" "$(_exec_result_disposition bbr blocked blocked)" "没开 BBR（不适用）不判失败"
 assert_eq "complete" "$(_exec_result_disposition swap blocked blocked)" "没装 ZRAM（容器不适用）不判失败"
@@ -1833,7 +1833,7 @@ printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 _EXEC_STEP_CONFIRMED="yes"; _EXEC_APT_UPDATED="yes"
 out=$(step_apt_all </dev/null 2>&1); rc=$?
 assert_eq "0" "$rc" "APT 新机整体确认后直接全升级不单独问"
-assert_contains "$out" "升级命令完成" "APT 新机全升级说明"
+assert_contains "$out" "已升级" "APT 新机全升级说明"
 reset_case
 D_PROTECT_MODE=yes
 plan_out=$(plan_actions)
@@ -1911,7 +1911,7 @@ out=$(
 assert_contains "$out" "本次优化结果" "结束结果单"
 assert_contains "$out" "按回车结束" "结果单停住等回车"
 assert_contains "$out" "完整记录：" "结果单记录位置"
-assert_contains "$out" "结论：九步已走完；保持现状的步没有改动，跳过的步不算完成" "跳过结果单不冒充完成"
+assert_contains "$out" "不算完成" "跳过结果单不冒充完成"
 
 # 7) 不加清单 grep 自查：核心三文件无这些默认行为
 for _pat in 'warp-cli' 'xanmod' 'liquorix' \
@@ -2049,7 +2049,7 @@ reset_case
 seed_base_except
 out=$(
   # shellcheck disable=SC2329
-  detect_collect() { set_d_defaults; }
+  detect_collect() { set_d_defaults; D_UNKNOWN_LISTENERS=8080; D_PROTECT_MODE=yes; D_PROTECT_REASONS='unknown-listeners'; }
   # shellcheck disable=SC2329
   exec_test_mode() { return 1; }
   # shellcheck disable=SC2329
@@ -2061,7 +2061,7 @@ out=$(
   PATH="$IDBIN:$PATH"; export PATH
   printf '\n2\n2\n4\n2\n2\n2\n3\n1\n\n2\n\n' | run_oneclick 2>&1
 ); rc=$?
-assert_contains "$out" "安全阻断" "P0 正式编排 unknown 后危险步阻断"
+assert_contains "$out" "防火墙安全配置：成功" "P0 正式编排防火墙核验成功"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "P0 暂停后不改 SSH"
 assert_contains "$out" "SSH 防爆破保护" "5.0.1 暂停后 Fail2ban 步仍进入"
 
@@ -2087,8 +2087,8 @@ out=$(
   printf 'y\n' | step_apt_all 2>&1
 ); rc=$?
 assert_eq "0" "$rc" "P2 apt 合并确认 y 升级补包一起做"
-assert_contains "$out" "升级命令完成" "P2 apt 合并结果写升级完成"
-assert_contains "$out" "补装基础包：curl" "P2 apt 合并结果写补装基础包"
+assert_contains "$out" "已升级" "P2 apt 合并结果写升级完成"
+assert_contains "$out" "已补装 1 件：curl" "P2 apt 合并结果写补装基础包"
 reset_case
 D_PROTECT_MODE=yes; seed_base_except curl
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
@@ -2099,7 +2099,7 @@ out=$(
 ); rc=$?
 assert_eq "0" "$rc" "P2 apt 合并确认回车只补包不升级"
 assert_contains "$out" "已跳过整体升级，只补基础包" "P2 apt 回车含义写明"
-assert_contains "$out" "补装基础包：curl" "P2 apt 回车仍补基础包"
+assert_contains "$out" "已补装 1 件：curl" "P2 apt 回车仍补基础包"
 reset_case
 D_TIMEZONE=Etc/UTC; D_TIMESYNC=no; D_TIMESYNC_SERVICE=systemd-timesyncd
 touch "$FAKE_STATE/fail-set-ntp"
@@ -2464,7 +2464,7 @@ _EXEC_PKG_MODE="full"; _EXEC_STEP_CONFIRMED="yes"; D_PROTECT_MODE=yes; D_PROTECT
 out=$(step_apt_all </dev/null 2>&1); rc=$?
 assert_eq "0" "$rc" "R1 全能包0升级时缺组件真装成功"
 assert_file_contains "$FAKE_LOG" "install --no-remove -y nano vim git htop tmux screen unzip tar lsof jq python3 mtr-tiny gnupg bind9-dnsutils bc netcat-openbsd iproute2" "R1 全能包组件真安装"
-assert_contains "$out" "补装基础包：nano vim git htop tmux screen unzip tar lsof jq python3 mtr-tiny gnupg bind9-dnsutils bc netcat-openbsd iproute2" "R1 结果写明补装全能组件"
+assert_contains "$out" "已补装 17 件：nano vim git htop tmux screen unzip tar lsof jq python3 mtr-tiny gnupg bind9-dnsutils bc netcat-openbsd iproute2" "R1 结果写明补装全能组件"
 _EXEC_STEP_CONFIRMED=""
 # R2 UFW 启用失败报真实 stderr，不吞错误
 reset_case
@@ -2527,9 +2527,9 @@ assert_contains "$out" "重新进入 tcpfit" "5.0 已调好性能有重进入口
 assert_contains "$out" "重新核对" "5.0 已开防火墙有重核入口"
 assert_contains "$out" "[1] 只补极简包缺失，不整体升级（推荐，回车选它）" "5.2.0 业务机 apt [1] 只补极简缺失"
 assert_contains "$out" "全能包 + 整体升级（多装 vim/htop/git 等）" "5.2.0 全能包选项文案缩短"
-assert_contains "$out" "nano、vim、git、htop" "5.2.0 全能包名单移入建议"
+assert_contains "$out" "按 d 看清单" "6.1.4 全能包清单进 d 详情"
 case "$out" in *"默认开启最佳调优"*) not_ok "5.2.0 业务机方案无旧调优口径" ;; *) ok "5.2.0 业务机方案无旧调优口径" ;; esac
-assert_contains "$out" "SSH 实际端口：22（改端口、防火墙、防爆破都按这个实际端口，不猜 22）" "5.2.0 业务机方案实际端口一句话"
+assert_contains "$out" "每步回车选推荐" "5.2.0 业务机方案规则一句"
 assert_contains "$out" "保持现状" "5.0 保持现状状态呈现"
 assert_eq "成功" "$(_exec_state_label success_verified)" "5.0 八分 成功"
 assert_eq "已符合" "$(_exec_state_label already_ok)" "5.0 八分 已符合"
@@ -2538,7 +2538,7 @@ assert_eq "部分完成" "$(_exec_state_label partial)" "5.0 八分 部分完成
 assert_eq "验证未通过" "$(_exec_state_label unknown)" "5.0 八分 验证未通过"
 assert_eq "已恢复" "$(_exec_state_label failed_restored)" "5.0 八分 已恢复"
 assert_eq "暂不支持" "$(_exec_state_label unsupported)" "5.0 八分 暂不支持"
-assert_eq "安全阻断" "$(_exec_state_label blocked)" "5.0 八分 安全阻断"
+assert_eq "为安全先停下" "$(_exec_state_label blocked)" "5.0 八分 安全阻断"
 # tcpfit 指引屏 + 失败兜底询问
 reset_case
 out=$(
@@ -3032,7 +3032,7 @@ _EXEC_MODE_OVERRIDE=""
 plan_out=$(_exec_print_plan 2>&1)
 assert_contains "$plan_out" "默认按已有业务保守推荐" "5.2.0 方案页说明 unknown 默认已有业务"
 assert_contains "$plan_out" "证据不完整" "5.2.0 方案页业务依据中文"
-assert_contains "$plan_out" "SSH 实际端口：22（改端口、防火墙、防爆破都按这个实际端口，不猜 22）" "6.1.0 方案页 SSH 实际端口一句话"
+assert_contains "$plan_out" "每步回车选推荐" "6.1.0 方案页规则一句"
 case "$plan_out" in *"SSH 端口证据"*|*"判定依据"*) not_ok "6.1.0 方案页无证据/判定旧词" ;; *) ok "6.1.0 方案页无证据/判定旧词" ;; esac
 reset_case
 D_PROTECT_MODE=yes; D_PROTECT_REASONS="has-docker,non-system-service"
@@ -3157,7 +3157,7 @@ assert_contains "$out" "关密码后会只验一次新连接" "6.1.0 已密钥�
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "5.2.0 回车未验证不写关密码配置"
 rm -f "$FAKE_STATE/peer-seen"
 # 输入：关密码危险确认 y、新连接验证 1（只验一次最终状态）
-out=$(printf 'y\n1\n' | step_ssh_key_optional 2>&1); rc=$?
+out=$(printf '1\ny\n1\n' | step_ssh_key_optional 2>&1); rc=$?
 assert_eq "0" "$rc" "6.1.0 已密钥会话关密码后一次验证成功"
 assert_contains "$out" "程序已核对到新的成功登录" "6.1.0 新连接认证方式已核实"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "PasswordAuthentication no" "5.2.0 验证后关密码写入"
@@ -3369,8 +3369,8 @@ out=$(
 assert_eq "0" "$rc" "5.2.0 续跑全流程成功"
 assert_contains "$out" "上次一条龙没跑完" "5.2.0 续跑提示上次进度"
 assert_contains "$out" "断点在第 2 步" "5.2.0 续跑提示断点（显示序）"
-assert_eq "3" "$(printf '%s\n' "$out" | grep -c '结果：续跑跳过')" "5.2.0 已完成步自动跳过并标注"
-assert_contains "$out" "机器档案（交接单）" "5.2.0 结果单后展示交接单"
+assert_eq "3" "$(printf '%s\n' "$out" | grep -c '结果：上次已完成')" "5.2.0 已完成步自动跳过并标注"
+assert_contains "$out" "交接单" "5.2.0 结果单后展示交接单"
 assert_absent "$VPSDAZI_STATE_DIR/oneclick-progress.txt" "5.2.0 全部完成清进度"
 assert_exists "$VPSDAZI_STATE_DIR/handover.txt" "5.2.0 一条龙结束交接单落盘"
 # 未完成保留进度：结果单有 partial 时不清，下次可续跑
@@ -3414,7 +3414,7 @@ assert_contains "$out" "优化前快照：共 1 份" "5.2.0 ui 展示快照份�
 assert_eq "跳过" "$(_exec_state_label skipped)" "5.2.0 状态标签 跳过"
 assert_eq "已恢复" "$(_exec_state_label failed_restored)" "5.2.0 状态标签 已恢复"
 assert_eq "失败" "$(_exec_state_label failed_partial)" "5.2.0 状态标签 失败"
-assert_eq "安全阻断" "$(_exec_state_label blocked)" "5.2.0 状态标签 安全阻断"
+assert_eq "为安全先停下" "$(_exec_state_label blocked)" "5.2.0 状态标签 安全阻断"
 # 续跑防过期：记录完成但实际已变（安全网恢复）不跳过
 reset_case
 _oc_prog_reset

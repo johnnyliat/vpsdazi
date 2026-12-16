@@ -152,7 +152,7 @@ render_result() {
       "3. 软件更新与组件：成功"
       "1. 系统时间与时区：已符合"
       "6. SSH 密钥登录：保持现状"
-      "8. 防火墙安全配置：安全阻断"
+      "8. 防火墙安全配置：为安全先停下"
       "9. SSH 防爆破保护：待确认"
     )
     _EXEC_RESULT_STATES=(success_verified already_ok keep blocked unknown)
@@ -162,7 +162,7 @@ render_result() {
       "极简基础包已补齐，整体升级完成并独立验证"
       "时区 Asia/Shanghai，时钟已同步，保持现状"
       "你选择跳过这步，密码登录保持原样"
-      "SSH 端口证据不足，安全阻断：先确认实际监听端口"
+      "SSH 端口证据不足，为安全先停下：先确认实际监听端口"
       "Fail2ban 状态无法确认，先核对实际状态再重跑"
     )
     _EXEC_APT_LOG=""

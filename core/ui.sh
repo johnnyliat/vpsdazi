@@ -325,10 +325,10 @@ ui_logo() {
     # 与副标题/分隔线等宽；柔和蓝紫粉橙黄渐变按字母分段。
     # shellcheck disable=SC1003 # 字形反斜杠为单引号字面量
     ui_logo_line '  ' ' _    __' '    _____ ' '    _____ ' '    ____  ' '    _____ ' '    _____ ' '      _____'
-    ui_logo_line '  ' '| |  / /' '   / __  /' '   / ___/ ' '   / __ \ ' '   / __  /' '   /__  / ' '     /_  _/'
+    ui_logo_line '  ' '| |  / /' '   / __  /' '   / ___/ ' '   / __ \ ' '   / __  /' '       // ' '     /_  _/'
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '     / /  ' '      / /  '
-    ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '     / /__' '    _/ /_  '
+    ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '     //   ' '      / /  '
+    ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '   //     ' '    _/ /_  '
     ui_logo_line '  ' '|___/   ' '/_/       ' ' /____/   ' '/_____/   ' '/_/ /_/   ' '   /____/ ' '   /____/  '
     echo ""
     ui_gradient_line "$subtitle" 2
@@ -358,7 +358,8 @@ _ui_style_resolve() { # $1=语义样式
   _UI_STYLE="$1"
   case "$1" in
     '1;36'|'1;37') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;255;255' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;255' ;; *) _UI_STYLE='1;37' ;; esac ;; esac ;;
-    '1;33'|'2') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;154;165;177' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;247' ;; *) _UI_STYLE='90' ;; esac ;; esac ;;
+    '2') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;154;165;177' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;247' ;; *) _UI_STYLE='90' ;; esac ;; esac ;;
+    '1;33'|notice) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;211;61' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;221' ;; *) _UI_STYLE='1;33' ;; esac ;; esac ;;
     '1;32') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;86;211;100' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;78' ;; *) _UI_STYLE='32' ;; esac ;; esac ;;
     '1;31') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;123;114' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;210' ;; *) _UI_STYLE='1;31' ;; esac ;; esac ;;
     rule) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;61;68;77' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;238' ;; *) _UI_STYLE='90' ;; esac ;; esac ;;
@@ -526,7 +527,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-6.1.3}"
+  echo "${VPSDAZI_VERSION:-6.1.4}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -632,18 +633,18 @@ ui_home_recommendation() {
   # 上次没全部完成：有改动记录却没有结束记录，或结束记录里还有待处理/无法判断
   if [ "$has_records" -eq 1 ] && { [ -z "$finish" ] || [ "${needs:-0}" -gt 0 ] 2>/dev/null || [ "${cannot:-0}" -gt 0 ] 2>/dev/null; }; then
     if [ "${D_PROTECT_MODE:-no}" = "yes" ]; then
-      echo "推荐下一步：上次初始化还没全部完成，且检测到已有业务，谨慎修改——先选 1 看方案预览核对现状，再继续，已合适的项不重复做。"
+      echo "推荐下一步：上次一条龙还没全部完成，且检测到已有业务，谨慎修改——先选 1 看方案预览核对现状，再继续，已合适的项不重复做。"
     else
-      echo "推荐下一步：上次初始化还没全部完成，选 1 继续（已合适的项不重复做，危险项仍逐个确认）。"
+      echo "推荐下一步：上次一条龙还没全部完成，选 1 继续（已合适的项不重复做，危险项仍逐个确认）。"
     fi
     return 0
   fi
   # 已完成：有基线且结束记录无待处理；只有基线也按已完成说清依据
   if [ "$has_baseline" -eq 1 ]; then
     if [ -n "$n_suggest" ] && [ "$n_suggest" -gt 0 ] 2>/dev/null; then
-      echo "推荐下一步：初始化已完成（有基线记录），现在有 ${n_suggest} 项可完善——选 1 查和基线比有什么变化，或选 2 用精选常用VPS脚本合集。"
+      echo "推荐下一步：一条龙已完成（有基线记录），现在有 ${n_suggest} 项可完善——选 1 查和基线比有什么变化，或选 2 用 VPS 常用脚本大合集。"
     else
-      echo "推荐下一步：初始化已完成（有基线记录）——选 1 查和基线比有什么变化，或选 2 用精选常用VPS脚本合集（查 IP / 测三网 / 跑分 / 3x-ui / 备份）。"
+      echo "推荐下一步：一条龙已完成（有基线记录）——选 1 查和基线比有什么变化，或选 2 用 VPS 常用脚本大合集（查 IP / 测三网 / 跑分 / 3x-ui / 备份）。"
     fi
     return 0
   fi
@@ -653,10 +654,10 @@ ui_home_recommendation() {
     return 0
   fi
   if [ "$has_records" -eq 0 ]; then
-    echo "推荐下一步：没找到搭子的初始化记录，第一次用选 1 新机初始化（一条龙）——先体检看方案，你确认后才执行（这不代表机器没被别人配置过）。"
+    echo "推荐下一步：没找到搭子的一条龙记录，第一次用选 1 VPS 新机一条龙优化——先体检看方案，你确认后才执行（这不代表机器没被别人配置过）。"
     return 0
   fi
-  echo "推荐下一步：无法确认初始化完成到哪一步（记录不完整），先选 1 看体检和方案预览，确认后再决定。"
+  echo "推荐下一步：无法确认一条龙完成到哪一步（记录不完整），先选 1 看体检和方案预览，确认后再决定。"
 }
 
 
@@ -723,7 +724,7 @@ ui_home_choice_hint() {
     key="${item%%|*}"
     case "$key" in ''|*[!0-9]*) ;; *) [ "$key" -gt "$max" ] && max="$key" ;; esac
   done
-  printf '0-%s' "$max"
+  printf '0-%s/U' "$max"
 }
 ui_home_menu_items() {
   local item key title desc_narrow desc_wide desc first=1
@@ -895,7 +896,7 @@ ui_home_detail() {
   ui_title "详细说明（vpsdazi $(ui_version) 正式版）"
   [ -n "${_UI_HOME_DETAIL_COUNTS:-}" ] && ui_dim "检查细项：$_UI_HOME_DETAIL_COUNTS" 2
   echo ""
-  ui_section "1 VPS新开机一条龙优化"
+  ui_section "1 VPS 新机一条龙优化"
   ui_dim "做什么：先体检这台机器，给出本机方案，你确认后按顺序执行九步，最后给结果单：1 中国标准时间（上海时区）与同步；2 内存网络；3 更新软件与组件；4 日志上限；5 自动安全更新；6 密钥登录关密码；7 改 SSH 端口（验证后关旧 22）；8 防火墙四选一（[1] SSH 实际端口+80/443、[2] 只 SSH、[3] SSH+自定义端口、[4] 跳过）；9 防爆破。" 4
   ui_dim "第 8 步会讲清云安全组和 UFW 两层：云安全组在云厂商后台，UFW 在这台机器里，两层都放行，端口才真正能从外面连进来。" 4
   ui_dim "好处：已经合适的项不折腾；改之前先备份，失败回滚该步。" 4
@@ -903,13 +904,13 @@ ui_home_detail() {
   ui_dim "适合：刚买 VPS 的新手，或想把旧机器状态理清的人。" 4
   ui_dim "说明：Debian/Ubuntu 全版本可用（衍生版未实测放行）；实测 Debian 13 真机、Debian 12/13 与 Ubuntu 22.04/24.04 容器，其余版本未实测。" 4
   echo ""
-  ui_section "2 精选常用VPS脚本合集"
+  ui_section "2 VPS 常用脚本大合集"
   ui_dim "做什么：常用精选 1-10 直接选，更多工具按 11-18 八类找；每个工具先看说明：好处、坏处和代价、适合谁、会不会改系统/联网/上传/耗流量。" 4
   ui_dim "好处：不用到处复制来路不明的脚本；第三方工具按官方最推荐的命令原样运行最新版、保留原生菜单，不锁版本、不额外加参数，报告与测速以原生流程当场询问为准；危险项运行前单独确认。每个工具只留一个入口，常用精选不在分类页重复出现。" 4
   ui_dim "代价：高风险的 DD 重装/换内核不在合集里一键执行；耗流量工具运行前确认。" 4
   ui_dim "适合：想查 IP、测三网线路、跑分、管 3x-ui、做备份的人。" 4
   echo ""
-  ui_section "3 精选VPS常用命令合集"
+  ui_section "3 VPS 日常运维命令集"
   ui_dim "做什么：七大分类中文菜单，调用系统原生命令完成日常管理，不用记命令、不用复制粘贴。七类是：服务管理、端口与防火墙、服务器状态、网络检测、软件管理、日志排查、SSH/安全与时间。" 4
   ui_dim "好处：不下载第三方脚本、不自动装软件；查看直接执行，修改先确认、执行后重新读取真实状态验证；防火墙启用前核对 SSH 放行，无法确认就拒绝启用，防把自己关在门外。" 4
   ui_dim "代价：必须 root 运行；改服务/防火墙/软件/时区/重启会真实影响机器，高风险操作二次确认。没装 UFW 等工具时对应功能不可用，不自动装。" 4
@@ -1507,7 +1508,7 @@ EOF
 }
 
 ui_hist_last_init() {
-  echo "== 上次初始化结果 =="
+  echo "== 上次一条龙结果 =="
   local dir base_file finish
   dir=$(state_dir)
   base_file="$dir/baseline.txt"
@@ -1523,7 +1524,7 @@ ui_hist_last_init() {
     echo "基线保存时间：${saved:-无法确认}（一条龙验收后保存的状态快照）"
     echo "当时状态：系统 ${os_pretty:-无法确认}｜SSH 端口 ${ssh_ports:-无法确认}｜防火墙 ${fw:-无法确认}｜拥塞控制 ${bbr:-无法确认}｜Swap ${swap_mb:-无法确认} MB｜失败服务 ${failed:-无法确认} 个"
   else
-    echo "还没有初始化基线：没跑完过一条龙，或基线保存失败。先选首页 1 跑一条龙验收。"
+    echo "还没有一条龙基线：没跑完过一条龙，或基线保存失败。先选首页 1 跑一条龙验收。"
   fi
   if [ -f "$dir/history.log" ]; then
     finish=$(grep '|oneclick|finish|' "$dir/history.log" | tail -n1)
@@ -1543,7 +1544,7 @@ ui_hist_last_init() {
     echo "-- 机器档案（交接单，$dir/handover.txt）--"
     cat "$dir/handover.txt"
   else
-    echo "机器档案（交接单）：还没有（跑完一次一条龙后自动生成，存 $dir/handover.txt）。"
+    echo "交接单：还没有（跑完一次一条龙后自动生成，存 $dir/handover.txt）。"
   fi
   if [ -d "$dir/snapshots" ]; then
     local _snap_n
@@ -1999,7 +2000,7 @@ ui_history_menu() {
   local choice rc
   while true; do
     echo "== 操作记录与恢复 =="
-    ui_option 1 '看上次初始化结果' '' plain
+    ui_option 1 '看上次一条龙结果（交接单）' '' plain
     ui_option 2 '历史记录' '' plain
     ui_option 3 '备份列表' '' plain
     ui_option 4 '配置变化（改过什么、和基线差在哪）' '' plain

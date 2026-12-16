@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2015 # A&&B||C 兜底语义即 A 或 B 失败同走 C，逐处已核
-# 精选VPS常用命令合集：中文菜单调用系统原生命令做日常管理。
+# VPS 日常运维命令集：中文菜单调用系统原生命令做日常管理。
 # 与脚本合集的区别：这里不下载、不运行第三方脚本，不自动装软件；
 # 只用 Bash、/proc、/sys、coreutils、iproute2、systemd、APT/dpkg。
 # 权限：首页全局 root 门禁不变（bin/menu_main 把关），本模块全部功能
@@ -499,7 +499,7 @@ vpscmd_ssh_port_display() {
     ui_command_box "ss -nltp | grep sshd" 2
     return 0
   fi
-  ui_success "SSH 实际监听端口：$VPSCMD_SSH_PORTS" 2
+  ui_dim "SSH 实际监听端口：$VPSCMD_SSH_PORTS" 2
   echo ""
   case "$VPSCMD_SSH_CONFIDENCE" in
     confirmed)
@@ -2769,7 +2769,7 @@ vpscmd_ssh_time_menu() {
 vpscmd_menu() {
   trap ':' INT
   while true; do
-    vpscmd_choose '精选VPS常用命令合集' '中文菜单调用系统原生命令，不下载脚本、不自动装软件' \
+    vpscmd_choose 'VPS 日常运维命令集' '中文菜单调用系统原生命令，不下载脚本、不自动装软件' \
       '01 服务管理' '02 端口与防火墙' '03 服务器状态' '04 网络检测' \
       '05 软件管理' '06 日志排查' '07 SSH、安全与时间'
     case "$VPSCMD_CHOICE" in

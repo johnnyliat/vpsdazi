@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2181
-# vpsdazi 3.0.0「精选VPS常用命令合集」(core/commands.sh) 专项行为测试。
+# vpsdazi 3.0.0「VPS 日常运维命令集」(core/commands.sh) 专项行为测试。
 # 独立可跑：bash tests/test-commands.sh，退出码反映成败。
 #
 # 隔离方式（绝不真改系统）：
@@ -763,7 +763,7 @@ reset_state
 # =====================================================================
 reset_state
 run_case '1\n0\n2\n0\n3\n0\n4\n0\n5\n0\n6\n0\n7\n0\n0\n' vpscmd_menu
-for needle in '精选VPS常用命令合集' '01 服务管理' '02 端口与防火墙' \
+for needle in 'VPS 日常运维命令集' '01 服务管理' '02 端口与防火墙' \
               '03 服务器状态' '04 网络检测' '05 软件管理' '06 日志排查' \
               '07 SSH、安全与时间' '查看正在运行的服务' '开放 TCP 端口' \
               '查看服务器基本信息' 'Ping 指定 IP 或域名' '更新软件包列表' \
@@ -778,7 +778,7 @@ assert_contains "分类菜单非法输入重问" "$OUT" '请输入 0-6'
 run_case '01\n00\n0\n' vpscmd_menu
 assert_contains "菜单 01 与 1 等价进服务分类" "$OUT" '查看正在运行的服务'
 run_case '' vpscmd_menu
-assert_contains "主菜单 EOF 立即返回" "$OUT" '精选VPS常用命令合集'
+assert_contains "主菜单 EOF 立即返回" "$OUT" 'VPS 日常运维命令集'
 run_case '2\n' vpscmd_menu
 assert_contains "分类菜单 EOF 返回上一级再退出" "$OUT" '02 端口与防火墙'
 # 经菜单选只读项：服务列表（分类1 项1），暂停在管道下不吃输入

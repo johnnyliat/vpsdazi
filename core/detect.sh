@@ -409,7 +409,25 @@ detect_protect_mode() {
   esac
   case "$D_FW_RULES" in
     ''|*[!0-9]*) ;;
-    *) [ "$D_FW_RULES" -gt 0 ] && reasons="${reasons:+$reasons,}firewall-rules" ;;
+    *) if [ "$D_FW_RULES" -gt 0 ]; then
+         # 搭子自己建的放行（SSH 实际端口/80/443 的 tcp ALLOW Anywhere，
+         # 且有搭子记录）不算已有业务证据；其余规则照常算。
+         local _self_only=no _r _port
+         if [ "${D_CONFIG_SOURCE:-unknown}" = vpsdazi ] && [ -n "${D_FW_RULE_DETAIL:-}" ]; then
+           _self_only=yes
+           local _oldifs="${IFS:- }"; IFS=','
+           for _r in $D_FW_RULE_DETAIL; do
+             _port="${_r%%/*}"
+             case "$_r" in
+               */tcp:ALLOW:Anywhere|*/tcp:ALLOW:Anywhere\ \(v6\)) ;;
+               *) _self_only=no ;;
+             esac
+             case ",${D_SSH_PORTS:-},80,443," in *",$_port,"*) ;; *) _self_only=no ;; esac
+           done
+           IFS="$_oldifs"
+         fi
+         [ "$_self_only" = yes ] || reasons="${reasons:+$reasons,}firewall-rules"
+       fi ;;
   esac
   case "$D_DOCKER_PUBLISHED" in
     ''|none|unknown) ;;
@@ -1037,6 +1055,9 @@ detect_firewall() {
       out=$(LC_ALL=C ufw status numbered 2>/dev/null); rc=$?
       if [ "$rc" -eq 0 ]; then
         ufw_rules=$(printf '%s\n' "$out" | grep -c '^\[[[:space:]]*[0-9][0-9]*\]' || true)
+        # 规则明细（端口/动作/来源）供业务证据判定：搭子自建的
+        # SSH+80/443 放行不算已有业务。格式 port/proto:ACTION:from
+        D_FW_RULE_DETAIL=$(printf '%s\n' "$out" | awk '/^\[[[:space:]]*[0-9]+\]/ {to=$2; act=$3; from=$4; print to":"act":"from}' | paste -sd, -)
         case "$ufw_rules" in ''|*[!0-9]*) ufw_rules="unknown" ;; esac
       fi
       out=$(LC_ALL=C ufw status verbose 2>/dev/null); rc=$?
@@ -1539,7 +1560,7 @@ detect_cloud_security_group_guide() {
   case "$_p" in
     aws)
       echo "去 AWS 控制台：EC2 → 实例 → 选中这台 → 安全 → 安全组 → 入站规则 → 编辑入站规则，添加一条「自定义 TCP、端口 $_port、来源 0.0.0.0/0」并保存。保存后规则列表里能看到 TCP $_port 就算放行成功，回到这里按提示输入 y 继续。"
-      echo "如果这台其实是 Lightsail（不在 EC2 列表里），改去 Lightsail 控制台：实例 → Networking（联网）→ IPv4 防火墙 → 添加规则，选 Custom、TCP、端口 $_port，保存后列表里出现该端口算成功。"
+      echo "若不在 EC2 列表里、是 Lightsail，去 Lightsail 控制台 Networking → IPv4 防火墙同样添加 TCP $_port。"
       ;;
     aws-lightsail)
       echo "去 Lightsail 控制台：实例 → 选中这台 → Networking（联网）→ IPv4 防火墙 → 添加规则，选 Custom、协议 TCP、端口 $_port，保存。规则列表里能看到 TCP $_port 就算放行成功，回到这里按提示输入 y 继续。"

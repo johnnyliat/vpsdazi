@@ -124,13 +124,13 @@ assert_contains "run 参数透传到工具" "$out" "域名格式不对"
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
 out=$("${BIN[@]}" status); assert_contains "debian13 status 系统" "$out" "Debian GNU/Linux 13"
 out=$("${BIN[@]}" check --plan)
-assert_contains "check --plan 七模块方案" "$out" "VPS新开机一条龙优化 · 本机方案"
+assert_contains "check --plan 七模块方案" "$out" "VPS 新机一条龙优化 · 本机方案"
 assert_not_contains "check --plan 无未配置旧词" "$out" "未配置"
 assert_contains "check --plan 建议时区" "$out" "Asia/Shanghai"
 assert_contains "check --plan 只读预览" "$out" "只读预览，未执行系统修改"
-assert_contains "check --plan 防火墙统一默认" "$out" "防火墙默认放行 SSH 实际端口+80/443"
-assert_contains "check --plan 防火墙默认SSH+80/443" "$out" "SSH 实际端口+80/443"
-assert_contains "check --plan 防火墙保留访问限制" "$out" "已有规则保留不扩大"
+assert_contains "check --plan 规则一句" "$out" "每步回车选推荐"
+assert_not_contains "check --plan 不剧透防火墙放行" "$out" "防火墙默认放行"
+assert_not_contains "check --plan 不剧透 SSH 端口" "$out" "不猜 22"
 assert_not_contains "check --plan 无只放行SSH旧口径" "$out" "只放行 SSH 实际端口"
 assert_contains "check --plan 极简基础包" "$out" "极简基础包缺：curl wget ufw"
 out=$(printf '' | "${BIN[@]}" check); assert_contains "check 管道只给方案不执行" "$out" "没有交互终端"
@@ -138,7 +138,7 @@ out=$(printf '' | "${BIN[@]}" check); assert_contains "check 管道只给方案�
 # 5 场景：Ubuntu 旧机满盘 OOM
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/ubuntu-old"
 out=$("${BIN[@]}" check --plan)
-assert_contains "ubuntu 方案保留现状" "$out" "保留"
+assert_contains "ubuntu 方案规则一句" "$out" "每步回车选推荐"
 assert_contains "满盘建议" "$out" "90%"
 assert_contains "inode 建议" "$out" "88%"
 assert_not_contains "方案表头无无关3x-ui句" "$out" "已有 3x-ui"
@@ -198,7 +198,7 @@ out=$("${BIN[@]}" toolbox 10); assert_contains "toolbox 10 常用acme" "$out" "[
 # 收尾：标题2行、60列双列、分类不重复常用、常用10 acme、NextTrace需root
 out=$(COLUMNS=60 NO_COLOR=1 "${BIN[@]}" toolbox)
 title_lines=$(printf '%s\n' "$out" | sed -n '1,3p')
-assert_contains "工具箱标题第1行" "$title_lines" "精选常用VPS脚本合集"
+assert_contains "工具箱标题第1行" "$title_lines" "VPS 常用脚本大合集"
 assert_contains "工具箱标题压2行后接常用精选" "$(printf '%s\n' "$out" | sed -n '3p')" "常用精选"
 if printf '%s\n' "$out" | grep -q '\[11\] 系统状态与磁盘.*\[12\] 网络检测与测速'; then ok "60列分类双列"; else bad "60列分类双列"; fi
 assert_contains "常用10 acme" "$out" "[10] acme.sh"
@@ -264,12 +264,12 @@ done
 assert_not_contains "菜单2无三大类" "$out" "三大类"
 assert_not_contains "菜单2无子类" "$out" "子类"
 out=$(printf '2\n12\n0\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单2分类12网络检测" "$out" "NetQuality"
-out=$(printf '3\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单3命令合集" "$out" "精选VPS常用命令合集"
+out=$(printf '3\n0\n0\n' | "${BIN[@]}"); assert_contains "菜单3命令合集" "$out" "VPS 日常运维命令集"
 assert_contains "菜单3七分类" "$out" "07 SSH、安全与时间"
-out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS新开机一条龙优化"
+out=$(printf '4\n0\n' | "${BIN[@]}"); assert_contains "菜单4非入口给提示" "$out" "输入 1 VPS 新机一条龙优化"
 assert_contains "菜单4提示含U/h/0" "$out" "U 卸载、h 详细说明、0 退出"
 out=$(printf 'h\n\n0\n' | "${BIN[@]}"); assert_contains "菜单h详细说明入口" "$out" "详细说明（vpsdazi"
-out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS新开机一条龙优化"
+out=$(printf '9\n0\n' | "${BIN[@]}"); assert_contains "菜单未知输入" "$out" "输入 1 VPS 新机一条龙优化"
 assert_contains "菜单未知提示含U/h/0" "$out" "U 卸载、h 详细说明、0 退出"
 out=$(printf '0\n' | "${BIN[@]}"); assert_contains "菜单退出" "$out" "再见"
 out=$(printf '' | "${BIN[@]}"); assert_contains "EOF立即退出显示首页" "$out" "VPS搭子"
@@ -287,7 +287,7 @@ for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     BBR : 未开" "M
   assert_contains "首页信息区 $info" "$out" "$info"
 done
 assert_not_contains "首页无急救行" "$out" "急救"
-if printf '%s' "$out" | grep -Eq '请选择 \[0-[0-9]+\]：'; then ok "首页提示行只写编号范围"; else bad "首页提示行只写编号范围"; fi
+if printf '%s' "$out" | grep -Eq '请选择 \[0-[0-9]+/U\]'; then ok "首页提示行含 U"; else bad "首页提示行含 U"; fi
 _u_line=$(printf '%s\n' "$out" | grep -n '\[U\] 卸载' | cut -d: -f1)
 _0_line=$(printf '%s\n' "$out" | grep -n '\[0\] 退出' | cut -d: -f1)
 if [ -n "$_u_line" ] && [ -n "$_0_line" ] && [ "$_u_line" -eq "$_0_line" ]; then ok "卸载U与退出同一行最底下"; else bad "卸载U位置 $_0_line/$_u_line"; fi
@@ -360,7 +360,7 @@ if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
 for absent in "只读预览" "公共预览" "待验收" "预留" "未验收" "候选" "UNPUBLISHED" "P0" "P1" "file://"; do
   if grep -qF "$absent" README.md docs/beginner-guide.md docs/recovery-guide.md SECURITY.md; then bad "公开文档无旧表述 $absent"; else ok "公开文档无旧表述 $absent"; fi
 done
-for name in "actions/workflows/ci.yml/badge.svg?branch=main" "actions/workflows/integration.yml/badge.svg?branch=main" "docs/beginner-guide.md" "docs/recovery-guide.md" "SECURITY.md" "CHANGELOG.md" "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "系统时间与时区" "内存与网络优化" "软件更新与组件" "日志与磁盘保护" "自动安全更新" "SSH 密钥登录" "SSH 登录端口" "防火墙安全配置" "SSH 防爆破保护" "服务管理" "SSH、安全与时间" "root" "sudo -i" "3x-ui" "Speedtest CLI" "acme.sh" "s-ui" "原生菜单" "Fork" "交接单"; do
+for name in "actions/workflows/ci.yml/badge.svg?branch=main" "actions/workflows/integration.yml/badge.svg?branch=main" "docs/beginner-guide.md" "docs/recovery-guide.md" "SECURITY.md" "CHANGELOG.md" "[1] VPS 新机一条龙优化" "[2] VPS 常用脚本大合集" "[3] VPS 日常运维命令集" "系统时间与时区" "内存与网络优化" "软件更新与组件" "日志与磁盘保护" "自动安全更新" "SSH 密钥登录" "SSH 登录端口" "防火墙安全配置" "SSH 防爆破保护" "服务管理" "SSH、安全与时间" "root" "sudo -i" "3x-ui" "Speedtest CLI" "acme.sh" "s-ui" "原生菜单" "Fork" "交接单"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
 for name in "上海时区" "tcpfit" "关闭密码后只验一次新连接" "随机高位端口" "SSH 实际端口+80/443" "已有规则保留" "10 分钟内失败 10 次，封禁 1 小时" "每天最多联网查一次" "不会自动更新" "不锁版本、不额外加参数" "云安全组" "配置备份不是整机快照"; do
@@ -402,7 +402,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "6.1.3" ]; then ok "版本 6.1.3"; else bad "版本 6.1.3（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "6.1.4" ]; then ok "版本 6.1.4"; else bad "版本 6.1.4（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 if [ -n "$bin_ver" ] && grep -qF "$bin_ver" README.md; then bad "README 不绑定固定版本号 $bin_ver"; else ok "README 不绑定固定版本号"; fi
@@ -552,7 +552,7 @@ if awk -F'\t' '!/^#/ && ($16=="reviewed"||$16=="restricted"||$16=="enabled") && 
 # shellcheck disable=SC2016 # 字面匹配源码里的 $id
 if grep -q 'xui|sui|tcpfit|tcpquality|nodequality|netquality|warp|yabs|hardwarequality|unlock-media) danger=1' core/toolbox.sh && grep -q '测速耗流量，这是危险确认' core/toolbox.sh && grep -q '选了就直接运行' core/toolbox.sh && grep -qF 'confirm_danger "确认运行 $id 吗？这是危险确认，输入 y 才继续。"' core/toolbox.sh && grep -q 'confirm_danger "确认用官方 apt 源安装 Docker 吗？' core/toolbox.sh; then ok "普通直跑/受限与耗流量危险确认（含sui）"; else bad "确认分流"; fi
 # confirm 括号单独一行：提示句先整行打印，[输入 y...] 另起一行等输入
-if grep -qF "printf '  [输入 y 才执行，回车=取消] '" core/exec.sh && grep -qF "printf '  [回车=是，n=取消] '" core/exec.sh; then ok "confirm括号单独一行"; else bad "confirm括号单独一行"; fi
+if grep -qF "_exec_prompt '  [输入 y 才执行，回车=取消] '" core/exec.sh && grep -qF "printf '  [回车=是，n=取消] '" core/exec.sh; then ok "confirm括号单独一行"; else bad "confirm括号单独一行"; fi
 # shellcheck disable=SC2016 # 字面匹配源码里的 $prompt
 if grep -Eq '_exec_print_line "\$prompt".*\[输入 y|printf.*\$prompt.*\[输入 y' core/exec.sh; then bad "confirm提示与括号不同行"; else ok "confirm提示与括号不同行"; fi
 if grep -q '_exec_ssh_port_rollback' core/exec.sh && grep -q 'ufw delete allow'  core/exec.sh; then ok "SSH回滚同步ufw delete"; else bad "SSH回滚ufw"; fi
@@ -638,7 +638,7 @@ assert_contains "无locale ui_wrap展开字面换行" "$out" "$(printf '  甲\n 
 assert_not_contains "无locale ui_wrap不留字面反斜杠n" "$out" '\\n'
 out=$(printf '\n\n0\n' | VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" "${BIN[@]}")
 assert_contains "主菜单双回车后仍可退出" "$out" "再见"
-assert_not_contains "主菜单空回车不刷提醒" "$out" "输入 1 VPS新开机一条龙优化、2"
+assert_not_contains "主菜单空回车不刷提醒" "$out" "输入 1 VPS 新机一条龙优化、2"
 out=$(printf '2\n\n0\n0\n' | VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new" "${BIN[@]}")
 assert_not_contains "脚本合集空回车不刷提醒" "$out" "请输入列表中的数字"
 if grep -qF '[19]' README.md docs/beginner-guide.md; then bad "文档无向导[19]残留"; else ok "文档无向导[19]残留"; fi

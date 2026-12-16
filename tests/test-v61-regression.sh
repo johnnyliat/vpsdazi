@@ -34,8 +34,8 @@ chk "第三方图形客户端选项" 'grep -q "第三方图形客户端" core/ex
 chk "不解释SFTP" '! grep -qi "sftp 是" core/exec.sh'
 chk "指纹一行标签" 'grep -q "服务器身份指纹" core/exec.sh'
 chk "重复运行重置 NEXT" 'grep -q "_EXEC_NEXT_SSH_NEW=\"\"; _EXEC_NEXT_SSH_PORTS" core/exec.sh'
-chk "版本 6.1.3 bin" 'grep -q "VPSDAZI_VERSION=\"6.1.3\"" bin/vpsdazi'
-chk "版本 6.1.3 install" 'grep -q "VPSDAZI_RELEASE_VERSION=\"6.1.3\"" install.sh'
+chk "版本 6.1.4 bin" 'grep -q "VPSDAZI_VERSION=\"6.1.4\"" bin/vpsdazi'
+chk "版本 6.1.4 install" 'grep -q "VPSDAZI_RELEASE_VERSION=\"6.1.4\"" install.sh'
 
 # 颜色：NO_COLOR 无转义；主菜单标题白粗（256 色含 1;37 或 truecolor 白）
 out=$(NO_COLOR=1 ui_home_menu_items 2>/dev/null || true)
@@ -84,12 +84,22 @@ chk "tool_run 记录 recent" 'grep -q "state_record_recent" core/toolbox.sh'
 _wrap_out=$(COLUMNS=100 bash -c 'source core/ui.sh; ui_wrap_text "代价：必须 root 运行；改服务/防火墙/软件/时区/重启会真实影响机器，高风险操作二次确认。没装 UFW 等工具时对应功能不可用，不自动装。" 4' 2>/dev/null)
 case "$_wrap_out" in *"UFW等"*) bad "折行不吞UFW后空格" ;; *"UFW 等"*) ok "折行不吞UFW后空格" ;; *) bad "折行不吞UFW后空格（未见UFW行）" ;; esac
 # 文案口径
-chk "计划屏已符合无跳过口径" 'grep -q "已符合的步没有跳过项" core/exec.sh'
+chk "计划屏规则只留一句" 'grep -q "每步回车选推荐；未符合的步可跳过" core/exec.sh'
 chk "防火墙已保存规则一并生效口径" 'grep -q "已保存的规则启用后一并生效" core/exec.sh'
 chk "UFW恢复不虚报已恢复原样" '! grep -q "拒绝启用 UFW（IPV6 配置已恢复原样）" core/exec.sh'
 chk "tcpfit痕迹不等于已调优" '! grep -q "已由 tcpfit 调优" core/exec.sh'
 chk "beginner关密码后只验一次" 'grep -q "关闭密码后只验一次新连接" docs/beginner-guide.md'
 chk "TEST_MATRIX第8步防火墙" 'grep -q "第 8 步防火墙" docs/TEST_MATRIX.md'
+
+# 6.1.4 回归
+chk "Swap 不预建交回 tcpfit" '! grep -q "step_swap 2048" core/exec.sh && grep -q "搭子不预建" core/exec.sh'
+chk "下载回车项标注" 'grep -q "暂不下载，保留原登录方式（回车选它）" core/exec.sh'
+chk "已有公钥前置门" 'grep -q "_exec_existing_key_gate" core/exec.sh'
+chk "iperf3 报平安" 'grep -q "5201 未监听、不常驻" core/toolbox.sh'
+chk "统计跳过单列" 'grep -q "n_skip" core/exec.sh'
+chk "自建规则不算业务" 'grep -q "D_FW_RULE_DETAIL" core/detect.sh'
+chk "notice 亮黄语义" 'grep -q "notice) case" core/ui.sh'
+chk "首页提示含U" 'grep -q "0-%s/U" core/ui.sh'
 
 echo "test-v61-regression：通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]
