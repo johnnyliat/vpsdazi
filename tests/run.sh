@@ -280,7 +280,7 @@ HOME_TMP=$(mktemp -d)
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/debian13-new"
 export VPSDAZI_STATE_DIR="$HOME_TMP/first"
 out=$(printf '0\n' | COLUMNS=80 NO_COLOR=1 "${BIN[@]}")
-for name in "[1] VPS新开机一条龙优化" "[2] 精选常用VPS脚本合集" "[3] 精选VPS常用命令合集" "[0] 退出" "[U] 卸载" "Debian GNU/Linux 13"; do
+for name in "[1]  VPS 新机一条龙优化" "[2]  VPS 常用脚本大合集" "[3]  VPS 日常运维命令集" "[0] 退出" "[U] 卸载" "Debian GNU/Linux 13"; do
   assert_contains "首页含 $name" "$out" "$name"
 done
 for info in "OS      : Debian GNU/Linux 13" "Kernel  : 6.12     BBR : 未开" "Memory  : 2.0 GB   Disk: 40 GB（已用 20%）" "SSH     : 端口 22" "GitHub  : https://github.com/johnnyliat/vpsdazi" "TG      : https://t.me/JohnnyMsgBot" "从新机开箱到日常运维"; do
@@ -299,9 +299,9 @@ case "$out" in *$'\033'*) bad "首页无颜色转义（NO_COLOR）" ;; *) ok "�
 order=$(printf '%s\n' "$out" | awk '
   /VPS搭子/ && !a {a=NR}
   /Debian GNU\/Linux 13/ && !b {b=NR}
-  /^  \[1\] VPS新开机一条龙优化/ && !c {c=NR}
-  /^  \[2\] 精选常用VPS脚本合集/ && !d {d=NR}
-  /^  \[3\] 精选VPS常用命令合集/ && !e {e=NR}
+  /^  \[1\]  VPS 新机一条龙优化/ && !c {c=NR}
+  /^  \[2\]  VPS 常用脚本大合集/ && !d {d=NR}
+  /^  \[3\]  VPS 日常运维命令集/ && !e {e=NR}
   /^  \[0\] 退出/ && !f {f=NR}
   END {print (a<b && b<c && c<d && d<e && e<f) ? "ok" : "bad"}')
 if [ "$order" = "ok" ]; then ok "首页顺序 名称→系统→1→2→3→0"; else bad "首页顺序"; fi
@@ -310,7 +310,7 @@ mkdir -p "$HOME_TMP/done"
 printf 'saved_at=2026-01-01 00:00:00\n' > "$HOME_TMP/done/baseline.txt"
 printf '2026-01-01 00:00:00|oneclick|finish|一条龙结束\n' > "$HOME_TMP/done/history.log"
 out=$(printf '0\n' | VPSDAZI_STATE_DIR="$HOME_TMP/done" "${BIN[@]}")
-assert_contains "首页已完成仍三入口" "$out" "[2] 精选常用VPS脚本合集"
+assert_contains "首页已完成仍三入口" "$out" "[2]  VPS 常用脚本大合集"
 assert_not_contains "首页已完成无推荐" "$out" "推荐："
 mkdir -p "$HOME_TMP/half"
 printf '2026-01-01 00:00:00|timezone|write|test\n' > "$HOME_TMP/half/history.log"
@@ -318,7 +318,7 @@ out=$(printf '0\n' | VPSDAZI_STATE_DIR="$HOME_TMP/half" "${BIN[@]}")
 assert_not_contains "首页未完成无推荐" "$out" "推荐："
 export VPSDAZI_FIXTURE_DIR="$PWD/tests/fixtures/unknown-business"
 out=$(printf '0\n' | COLUMNS=80 NO_COLOR=1 VPSDAZI_STATE_DIR="$HOME_TMP/protect" "${BIN[@]}")
-assert_contains "首页已有业务仍三入口" "$out" "[1] VPS新开机一条龙优化"
+assert_contains "首页已有业务仍三入口" "$out" "[1]  VPS 新机一条龙优化"
 assert_not_contains "首页已有业务无提醒" "$out" "提醒："
 assert_not_contains "首页已有业务无状态" "$out" "状态："
 rm -rf "$HOME_TMP"
@@ -402,7 +402,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "6.1.1" ]; then ok "版本 6.1.1"; else bad "版本 6.1.1（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "6.1.2" ]; then ok "版本 6.1.2"; else bad "版本 6.1.2（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 if [ -n "$bin_ver" ] && grep -qF "$bin_ver" README.md; then bad "README 不绑定固定版本号 $bin_ver"; else ok "README 不绑定固定版本号"; fi
@@ -571,7 +571,7 @@ if grep -q 'tcpfit 同样直跑原生菜单，不存输出日志' core/toolbox.s
 if grep -q 'DPkg::Lock::Timeout=60' core/exec.sh; then ok "apt锁等待60秒"; else bad "apt锁"; fi
 if grep -q 'Fail2ban jail 端口已同步' core/exec.sh; then ok "改端口同步fail2ban"; else bad "fail2ban同步"; fi
 if grep -q 'gai.conf' core/diagnostics.sh && grep -q 'D_GAI_IPV4_PREF' core/detect.sh; then ok "双栈IPv6线索"; else bad "gai线索"; fi
-if grep -q '选编号直接运行' core/ui.sh; then ok "首页工具箱直达文案"; else bad "场景直达"; fi
+if grep -q '选编号即可运行' core/ui.sh; then ok "首页工具箱直达文案"; else bad "场景直达"; fi
 if grep -q 'tool_interpret' core/toolbox.sh; then bad "工具判读死代码已删"; else ok "工具判读死代码已删"; fi
 if grep -q 'scripts/check-upstreams.sh' .github/workflows/upstream-check.yml && grep -q 'schedule:' .github/workflows/upstream-check.yml; then ok "upstream定期巡检走check-upstreams脚本"; else bad "upstream URL"; fi
 if grep -q 'ssh-keygen -t ed25519' core/exec.sh; then ok "公钥电脑端命令"; else bad "公钥命令"; fi

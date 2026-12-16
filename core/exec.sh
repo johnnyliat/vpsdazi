@@ -240,10 +240,18 @@ _exec_command_box() { # 命令 [缩进]
     echo "  ────────────────────────────────"
   fi
 }
-# 标签与内容同为正文中灰（同级同色），内容下一行缩进。
+# 分类标签正文中灰加粗、内容同色常规（只加粗不换色），内容下一行缩进。
 _exec_print_labeled() { # 标签 内容
-  _exec_print_dim "$1" 2
+  _exec_paint label "$1" 2
   _exec_print_dim "$2" 4
+}
+# 行内分类标签（如方案页「当前：…」）：标签加粗、内容常规，同色中灰。
+_exec_print_label_line() { # 标签 内容 [缩进]
+  if declare -F ui_paint_label_line >/dev/null 2>&1; then
+    ui_paint_label_line "$1" "$2" "${3:-2}"
+  else
+    _exec_print_dim "$1$2" "${3:-2}"
+  fi
 }
 # 数字选项：统一走 ui.sh 的 ui_option（编号与文字同色、推荐白色加粗、
 # 普通正文中灰、危险红色），选项模型唯一实现；ui.sh 未加载（独立
@@ -274,7 +282,7 @@ _exec_print_result() { # 状态标签 详情 [状态码]
   case "${3:-}" in
     success_verified|already_ok) _style='1;32' ;;
     blocked|failed_restored|failed_partial) _style='1;31' ;;
-    unknown|partial) _style='1;33' ;;
+    unknown|partial) _style='label' ;;
   esac
   _exec_paint "$_style" "结果：$1" 2
   [ -n "${2:-}" ] && _exec_print_dim "$2" 5
@@ -7387,8 +7395,8 @@ _exec_print_plan() {
   local _n
   for _n in $(_exec_step_order); do
     _exec_print_subhead "$(_exec_step_number "$_n"). $(_exec_step_title "$_n")" 2
-    _exec_print_dim "当前：$(_exec_step_current "$_n")" 5
-    _exec_print_dim "目标：$(_exec_step_purpose "$_n")" 5
+    _exec_print_label_line "当前：" "$(_exec_step_current "$_n")" 5
+    _exec_print_label_line "目标：" "$(_exec_step_purpose "$_n")" 5
   done
   echo ''
   _exec_plan_mode_lines

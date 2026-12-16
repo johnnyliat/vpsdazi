@@ -318,6 +318,7 @@ _ui_style_resolve() { # $1=语义样式
     '1;31') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;123;114' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;210' ;; *) _UI_STYLE='1;31' ;; esac ;; esac ;;
     rule) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;61;68;77' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;238' ;; *) _UI_STYLE='90' ;; esac ;; esac ;;
     prompt) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;211;61' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;221' ;; *) _UI_STYLE='1;33' ;; esac ;; esac ;;
+    label) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;154;165;177' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;247' ;; *) _UI_STYLE='1;90' ;; esac ;; esac ;;
   esac
 }
 # 行内上色片段：不折行、不加换行，拼行用（分隔线/提示/信息行）。
@@ -337,6 +338,26 @@ ui_paint() {
   while IFS= read -r line; do
     if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
   done < <(ui_wrap_text "$value" "$indent")
+}
+# 分类标签行：标签（如「当前：」）正文中灰加粗、内容同色常规，
+# 只加粗不换色；先折行后上色，纯文本与整行正文版逐字一致。
+ui_paint_label_line() { # 标签 内容 [缩进]
+  local label="$1" value="$2" indent="${3:-2}" line first=1 pad rest
+  printf -v pad '%*s' "$indent" ''
+  while IFS= read -r line; do
+    if [ "$first" = 1 ] && ui_color_ok; then
+      rest="${line#"$pad$label"}"
+      printf '%s' "$pad"
+      _ui_paint_span label "$label"
+      _ui_paint_span '2' "$rest"
+      printf '\n'
+    elif ui_color_ok; then
+      _ui_paint_span '2' "$line"; printf '\n'
+    else
+      printf '%s\n' "$line"
+    fi
+    first=0
+  done < <(ui_wrap_text "$label$value" "$indent")
 }
 # 选项配色单一来源（6.1.1 定版）：编号与选项文字同色整行一色，
 # 推荐纯白粗体、普通正文中灰、危险亮红粗体。truecolor/256 色用
@@ -458,7 +479,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-6.1.1}"
+  echo "${VPSDAZI_VERSION:-6.1.2}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -599,19 +620,41 @@ ui_pad_display() { # $1=文本 $2=目标显示宽，超宽原样顺延不截断
   if [ "$cur" -lt "$width" ]; then printf -v pad '%*s' $((width-cur)) ''; fi
   printf '%s%s' "$text" "$pad"
 }
+# 信息值里的行内标签（BBR/CPU/Disk/UFW/密码）加粗中灰，冒号与值常规；
+# 只认「标签+冒号」形态且位于行首或空格后，不误伤 URL 等普通文本。
+_ui_paint_info_value() { # 值文本（单行，已折行）
+  local rest="$1" pre tok
+  while [[ "$rest" =~ ^([^:]*[[:space:]])?(BBR|CPU|Disk|UFW|密码)([[:space:]]*:.*)$ ]]; do
+    pre="${BASH_REMATCH[1]:-}"; tok="${BASH_REMATCH[2]}"
+    # 前缀里若已含冒号说明不是标签位（如 URL），整段常规输出
+    case "$pre" in *:*) break ;; esac
+    _ui_paint_span '2' "$pre"
+    _ui_paint_span label "$tok"
+    rest="${BASH_REMATCH[3]}"
+    # 冒号后的值里可能还有下一个标签，继续扫；先输出到下一标签前
+    if [[ "$rest" =~ ^([[:space:]]*:[^:]*[[:space:]][[:space:]]*)(BBR|CPU|Disk|UFW|密码)([[:space:]]*:.*)$ ]]; then
+      _ui_paint_span '2' "${BASH_REMATCH[1]}"
+      _ui_paint_span label "${BASH_REMATCH[2]}"
+      rest="${BASH_REMATCH[3]}"
+    fi
+    break
+  done
+  _ui_paint_span '2' "$rest"
+}
 ui_home_info_row() { # $1=标签 $2=值
   local label="$1" value="$2" line first=1 label_pad=""
-  # 标签、冒号、值整行同为正文中灰，全部走语义样式三档降级；
-  # 纯文本与旧版逐字一致（标签左对齐 8 列、值从第 12 列起）。
+  # 行首标签加粗中灰，冒号与值同色常规；纯文本与旧版逐字一致
+  # （标签左对齐 8 列、值从第 12 列起）。
   printf -v label_pad '%-8s' "$label"
   while IFS= read -r line; do
     if [ "$first" = 1 ]; then
       if [ -z "$label" ]; then
-        printf '           '; _ui_paint_span '2' "${line#           }"; printf '\n'
+        printf '           '; _ui_paint_info_value "${line#           }"; printf '\n'
       else
-        printf '  '; _ui_paint_span '2' "$label_pad"
+        printf '  '; _ui_paint_span label "$label"
+        _ui_paint_span '2' "${label_pad#"$label"}"
         _ui_paint_span '2' ':'; printf ' '
-        _ui_paint_span '2' "${line#           }"; printf '\n'
+        _ui_paint_info_value "${line#           }"; printf '\n'
       fi
       first=0
     else
@@ -623,9 +666,9 @@ ui_home_info_row() { # $1=标签 $2=值
 # 首页功能项数据驱动：新增功能只往列表加一项（编号|标题|窄屏说明|宽屏说明），
 # 渲染、提示行自动跟随；退出 [0] 与卸载 [U] 固定尾部，U 永远最底下。
 UI_HOME_ITEMS=(
-  '1|VPS新开机一条龙优化|新机先选这个，配好安全与性能|刚买的 VPS 先选这个，配好更新、防火墙、时间和安全'
-  '2|精选常用VPS脚本合集|测线路、跑分、装面板，选编号运行|查 IP、测线路、跑分、装面板和证书，选编号直接运行'
-  '3|精选VPS常用命令合集|看状态、管服务端口防火墙和日志|查看服务器状态、管理服务、端口、防火墙和系统日志'
+  '1| VPS 新机一条龙优化|刚买的 VPS 先选这个，配好更新、防火墙、时间和安全，打好稳定运行基础。|刚买的 VPS 先选这个，配好更新、防火墙、时间和安全，打好稳定运行基础。'
+  '2| VPS 常用脚本大合集|查IP、测线路、性能跑分、装面板等常用脚本，分类整理好了选编号即可运行。|查IP、测线路、性能跑分、装面板等常用脚本，分类整理好了选编号即可运行。'
+  '3| VPS 日常运维命令集|系统查询、服务管理、端口、防火墙、日志等，无需记命令，选编号即可执行。|系统查询、服务管理、端口、防火墙、日志等，无需记命令，选编号即可执行。'
 )
 ui_home_choice_hint() {
   local item key max=0
