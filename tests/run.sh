@@ -402,7 +402,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "6.1.0" ]; then ok "版本 6.1.0"; else bad "版本 6.1.0（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "6.1.1" ]; then ok "版本 6.1.1"; else bad "版本 6.1.1（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 if [ -n "$bin_ver" ] && grep -qF "$bin_ver" README.md; then bad "README 不绑定固定版本号 $bin_ver"; else ok "README 不绑定固定版本号"; fi
@@ -428,7 +428,7 @@ case "$out" in *$'\n\n  VPS搭子'*) ok "Logo 与副标题间有空行" ;; *) ba
 case "$out" in *"用得更省心  ·  v$bin_ver"$'\n  ─'*) ok "副标题紧跟分隔线无空行" ;; *) bad "副标题紧跟分隔线无空行" ;; esac
 case "$out" in *$'\n\n  ─'*) bad "副标题与分隔线间无旧空行" ;; *) ok "副标题与分隔线间无旧空行" ;; esac
 if grep -q '48;2;0;70;45' core/ui.sh bin/vpsdazi; then bad "菜单编号无方框背景"; else ok "菜单编号无方框背景"; fi
-if grep -q '1;38;2;255;210;40' core/ui.sh; then ok "菜单编号黄色无背景"; else bad "菜单编号黄色无背景"; fi
+if grep -q '1;38;2;255;255;255' core/ui.sh; then ok "菜单推荐纯白粗体无背景"; else bad "菜单推荐纯白粗体无背景"; fi
 # 5.2.0 选项模型统一（黄金屏基准的选项段，协调人可按此结构扩屏）：
 # 用例维度 = 宽度(80/40) × 类型(recommended/普通/danger) ×
 # 格式([编号]/plain) × 颜色(truecolor/16色/NO_COLOR)；每例只断言
@@ -453,19 +453,19 @@ out=$(COLUMNS=80 COLORTERM=truecolor bash -c '
   ui_option 1 "推荐项（推荐，回车选它）" recommended
   ui_option 2 "$1"
   ui_option 3 "停止服务（站点会打不开）" danger' _ "$_opt_long")
-assert_contains "ui_option 编号黄色" "$out" "$(printf '\033[1;38;2;255;210;40m[1]\033[0m')"
-assert_contains "ui_option 推荐白色加粗" "$out" "$(printf '\033[1;38;2;240;248;255m推荐项')"
-assert_contains "ui_option 普通绿色" "$out" "$(printf '\033[38;2;84;212;148m全能包')"
-assert_contains "ui_option 危险红色" "$out" "$(printf '\033[38;2;238;99;108m停止服务')"
+assert_contains "ui_option 编号与推荐同为纯白粗体" "$out" "$(printf '\033[1;38;2;255;255;255m[1]\033[0m')"
+assert_contains "ui_option 推荐白色加粗" "$out" "$(printf '\033[1;38;2;255;255;255m推荐项')"
+assert_contains "ui_option 普通正文中灰" "$out" "$(printf '\033[38;2;154;165;177m全能包')"
+assert_contains "ui_option 危险亮红粗体" "$out" "$(printf '\033[1;38;2;255;123;114m停止服务')"
 # 续行颜色延续：普通项续行以绿色码开头且带悬挂缩进
-if printf '%s\n' "$out" | sed -n '3p' | grep -q "$(printf '^\033\\[38;2;84;212;148m      ')"; then ok "ui_option 续行同色悬挂"; else bad "ui_option 续行同色悬挂"; fi
+if printf '%s\n' "$out" | sed -n '3p' | grep -q "$(printf '^\033\\[38;2;154;165;177m      ')"; then ok "ui_option 续行同色悬挂"; else bad "ui_option 续行同色悬挂"; fi
 out=$(COLUMNS=80 COLORTERM='' TERM=xterm bash -c '
   source core/ui.sh; ui_color_ok() { return 0; }
   ui_option 1 "推荐项" recommended; ui_option 2 "普通项"; ui_option 3 "危险项" danger')
-assert_contains "ui_option 16色编号黄" "$out" "$(printf '\033[1;33m[1]\033[0m')"
+assert_contains "ui_option 16色编号与推荐同为白粗" "$out" "$(printf '\033[1;37m[1]\033[0m')"
 assert_contains "ui_option 16色推荐白粗" "$out" "$(printf '\033[1;37m推荐项')"
-assert_contains "ui_option 16色普通绿" "$out" "$(printf '\033[32m普通项')"
-assert_contains "ui_option 16色危险红" "$out" "$(printf '\033[31m危险项')"
+assert_contains "ui_option 16色普通中灰" "$out" "$(printf '\033[90m普通项')"
+assert_contains "ui_option 16色危险红粗体" "$out" "$(printf '\033[1;31m危险项')"
 # NO_COLOR 在真 TTY 下也无转义、文本不变（script 提供 pty）
 if command -v script >/dev/null 2>&1; then
   out=$(NO_COLOR=1 COLUMNS=80 script -qec "bash -c 'source core/ui.sh; ui_option 1 \"推荐项\" recommended'" /dev/null 2>&1 | tr -d '\r')
@@ -537,7 +537,7 @@ for w in 80 40; do
   case "$out" in *$'\033'*) bad "5.1.1 NO_COLOR ${w}列无转义" ;; *) ok "5.1.1 NO_COLOR ${w}列无转义" ;; esac
   case "$out" in *unknown*) bad "5.1.1 方案表 ${w}列无 unknown" ;; *) ok "5.1.1 方案表 ${w}列无 unknown" ;; esac
 done
-if grep -q "1;38;2;84;212;148" core/ui.sh && grep -q "38;2;185;205;230" core/ui.sh; then ok "5.1.1 主标题绿/说明灰蓝配色"; else bad "5.1.1 视觉配色"; fi
+if grep -q "38;2;86;211;100" core/ui.sh && grep -q "38;2;154;165;177" core/ui.sh && grep -q "1;38;2;255;211;61" core/ui.sh; then ok "6.1.1 定版配色（成功亮绿/正文中灰/提示亮黄）"; else bad "6.1.1 定版配色"; fi
 # 5.1.1 首页旧窗口：实际监听 30069、会话 22，首页显示 30069
 out=$(COLUMNS=80 NO_COLOR=1 bash -c '
   source core/detect.sh; source core/state.sh; source core/ui.sh

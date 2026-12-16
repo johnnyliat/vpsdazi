@@ -301,24 +301,23 @@ ui_logo() {
   # 1 空行在 ui_home/ui_home_menu_items 里保持）。
   if [ "$w" -ge 71 ]; then ui_rule 69 2; else ui_rule; fi
 }
-# 颜色语义单一来源（6.1.0 收归 ui.sh）：标题青蓝加粗 1;36、提醒黄
-# 1;33、说明灰蓝 2、成功绿 1;32、危险红 1;31、推荐/重点白粗 1;37、
-# 分隔线 rule、输入提示 prompt。truecolor 用柔和色、256 色取近似、
-# 16 色退回基础码；是否上色由 ui_color_ok 把关（NO_COLOR/非 TTY/
-# TERM=dumb 无 ANSI）。未登记的样式（如 1 纯加粗）原样透传。
+# 颜色语义单一来源（6.1.1 定版，黑底）：标题/推荐纯白粗体、正文
+# 中灰、提示亮黄粗体、成功亮绿、危险亮红粗体、分隔线深灰。
+# 同一层级永远同色、一行之内不换色；编号与标题/选项文字同色，
+# 不单独上色。truecolor 用定版色值、256 色取近似、16 色退回
+# 基础码；是否上色由 ui_color_ok 把关（NO_COLOR/非 TTY/TERM=dumb
+# 无 ANSI）。未登记的样式（如 1 纯加粗）原样透传。
 # 结果写入全局 _UI_STYLE，避免子 shell。
 _UI_STYLE=""
 _ui_style_resolve() { # $1=语义样式
   _UI_STYLE="$1"
   case "$1" in
-    '1;36') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;0;220;210' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;80' ;; esac ;; esac ;;
-    '1;33') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;220;40' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;221' ;; esac ;; esac ;;
-    '2') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;185;205;230' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;153' ;; esac ;; esac ;;
-    '1;32') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;84;212;148' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;78' ;; esac ;; esac ;;
-    '1;31') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;238;99;108' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;204' ;; esac ;; esac ;;
-    '1;37') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;240;248;255' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;255' ;; esac ;; esac ;;
-    rule) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;56;120;140' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;66' ;; *) _UI_STYLE='36' ;; esac ;; esac ;;
-    prompt) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;230;0' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;220' ;; *) _UI_STYLE='1;33' ;; esac ;; esac ;;
+    '1;36'|'1;37') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;255;255' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;255' ;; *) _UI_STYLE='1;37' ;; esac ;; esac ;;
+    '1;33'|'2') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;154;165;177' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;247' ;; *) _UI_STYLE='90' ;; esac ;; esac ;;
+    '1;32') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;86;211;100' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;78' ;; *) _UI_STYLE='32' ;; esac ;; esac ;;
+    '1;31') case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;123;114' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;210' ;; *) _UI_STYLE='1;31' ;; esac ;; esac ;;
+    rule) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='38;2;61;68;77' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='38;5;238' ;; *) _UI_STYLE='90' ;; esac ;; esac ;;
+    prompt) case "${COLORTERM:-}" in truecolor|24bit) _UI_STYLE='1;38;2;255;211;61' ;; *) case "${TERM:-}" in *256color*) _UI_STYLE='1;38;5;221' ;; *) _UI_STYLE='1;33' ;; esac ;; esac ;;
   esac
 }
 # 行内上色片段：不折行、不加换行，拼行用（分隔线/提示/信息行）。
@@ -339,38 +338,37 @@ ui_paint() {
     if ui_color_ok; then printf '\033[%sm%s\033[0m\n' "$style" "$line"; else printf '%s\n' "$line"; fi
   done < <(ui_wrap_text "$value" "$indent")
 }
-# 选项配色单一来源（6.0.0）：编号黄色、推荐白色加粗、普通绿色、
-# 危险红色。truecolor/256 色用近似色，16 色退回 1;33/1;37/32/31；
-# 是否上色仍由 ui_color_ok 把关（NO_COLOR/非 TTY/哑终端无 ANSI）。
+# 选项配色单一来源（6.1.1 定版）：编号与选项文字同色整行一色，
+# 推荐纯白粗体、普通正文中灰、危险亮红粗体。truecolor/256 色用
+# 近似色，16 色退回 1;37/90/1;31；是否上色仍由 ui_color_ok 把关
+# （NO_COLOR/非 TTY/哑终端无 ANSI）。
 # 结果写入全局 _UI_OPT_NUM_STYLE/_UI_OPT_TEXT_STYLE，避免子 shell。
 _UI_OPT_NUM_STYLE="" _UI_OPT_TEXT_STYLE=""
 _ui_option_styles() { # [recommended|danger]
   case "${COLORTERM:-}" in
     truecolor|24bit)
-      _UI_OPT_NUM_STYLE='1;38;2;255;210;40'
       case "${1:-}" in
-        recommended) _UI_OPT_TEXT_STYLE='1;38;2;240;248;255' ;;
-        danger) _UI_OPT_TEXT_STYLE='38;2;238;99;108' ;;
-        *) _UI_OPT_TEXT_STYLE='38;2;84;212;148' ;;
+        recommended) _UI_OPT_TEXT_STYLE='1;38;2;255;255;255' ;;
+        danger) _UI_OPT_TEXT_STYLE='1;38;2;255;123;114' ;;
+        *) _UI_OPT_TEXT_STYLE='38;2;154;165;177' ;;
       esac ;;
     *)
       case "${TERM:-}" in
         *256color*)
-          _UI_OPT_NUM_STYLE='1;38;5;221'
           case "${1:-}" in
             recommended) _UI_OPT_TEXT_STYLE='1;38;5;255' ;;
-            danger) _UI_OPT_TEXT_STYLE='38;5;204' ;;
-            *) _UI_OPT_TEXT_STYLE='38;5;78' ;;
+            danger) _UI_OPT_TEXT_STYLE='1;38;5;210' ;;
+            *) _UI_OPT_TEXT_STYLE='38;5;247' ;;
           esac ;;
         *)
-          _UI_OPT_NUM_STYLE='1;33'
           case "${1:-}" in
             recommended) _UI_OPT_TEXT_STYLE='1;37' ;;
-            danger) _UI_OPT_TEXT_STYLE='31' ;;
-            *) _UI_OPT_TEXT_STYLE='32' ;;
+            danger) _UI_OPT_TEXT_STYLE='1;31' ;;
+            *) _UI_OPT_TEXT_STYLE='90' ;;
           esac ;;
       esac ;;
   esac
+  _UI_OPT_NUM_STYLE="$_UI_OPT_TEXT_STYLE"
 }
 # 统一选项渲染：ui_option 编号 文本 [recommended|danger] [plain]
 # 默认「  [编号] 文本」；第 4 参 plain 为既有无括号菜单的
@@ -412,8 +410,8 @@ ui_menu_item() { # 编号 标题 [说明] [recommended|danger]
   [ -z "$desc" ] || ui_paint '2' "$desc" $((5 + ${#n}))
   return 0
 }
-# 双列菜单同行两项（工具箱分类页）：左列定宽、右列紧随，编号黄、
-# 标题普通绿（分类是平级入口、非推荐项）。纯文本与旧自拼版逐字一致；
+# 双列菜单同行两项（工具箱分类页）：左列定宽、右列紧随，整行
+# 正文中灰（分类是平级入口、非推荐项）。纯文本与旧自拼版逐字一致；
 # 调用方须先确认终端够宽，窄屏改走单列 ui_menu_item。
 ui_menu_item_pair() { # 编号1 标题1 编号2 标题2 左列定宽(显示宽)
   local left="[$1] $2" pad="" nwide
@@ -460,7 +458,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-6.1.0}"
+  echo "${VPSDAZI_VERSION:-6.1.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -594,7 +592,7 @@ ui_home_recommendation() {
 }
 
 
-# 首页信息行：标签左对齐青色、值默认色；窄终端值折行续排不溢出。
+# 首页信息行：整行正文中灰一色；窄终端值折行续排不溢出。
 ui_pad_display() { # $1=文本 $2=目标显示宽，超宽原样顺延不截断
   local text="$1" width="$2" cur pad=""
   cur=$(ui_text_width "$text")
@@ -603,21 +601,21 @@ ui_pad_display() { # $1=文本 $2=目标显示宽，超宽原样顺延不截断
 }
 ui_home_info_row() { # $1=标签 $2=值
   local label="$1" value="$2" line first=1 label_pad=""
-  # 标签青蓝加粗、冒号灰蓝、值白粗，全部走语义样式三档降级；
+  # 标签、冒号、值整行同为正文中灰，全部走语义样式三档降级；
   # 纯文本与旧版逐字一致（标签左对齐 8 列、值从第 12 列起）。
   printf -v label_pad '%-8s' "$label"
   while IFS= read -r line; do
     if [ "$first" = 1 ]; then
       if [ -z "$label" ]; then
-        printf '           '; _ui_paint_span '1;37' "${line#           }"; printf '\n'
+        printf '           '; _ui_paint_span '2' "${line#           }"; printf '\n'
       else
-        printf '  '; _ui_paint_span '1;36' "$label_pad"
+        printf '  '; _ui_paint_span '2' "$label_pad"
         _ui_paint_span '2' ':'; printf ' '
-        _ui_paint_span '1;37' "${line#           }"; printf '\n'
+        _ui_paint_span '2' "${line#           }"; printf '\n'
       fi
       first=0
     else
-      _ui_paint_span '1' "$line"; printf '\n'
+      _ui_paint_span '2' "$line"; printf '\n'
     fi
   done < <(ui_wrap_text "$value" 11)
 }
@@ -644,7 +642,7 @@ ui_home_menu_items() {
     if [ "$(ui_width)" -lt 50 ]; then desc="$desc_narrow"; else desc="$desc_wide"; fi
     [ "$first" -eq 1 ] || echo ""
     first=0
-    # 三个入口平级：标题一律白色加粗、说明灰蓝，不标「推荐」字样，
+    # 三个入口平级：标题一律白色加粗、说明正文中灰，不标「推荐」字样，
     # 借 recommended 的白粗样式，不代表其中某个更推荐。
     ui_menu_item "$key" "$title" "$desc" recommended
   done
@@ -652,14 +650,13 @@ ui_home_menu_items() {
   # 尾部固定：[0] 退出与 [U] 卸载同一行，「载」与上方 [3] 标题末字「集」同列、右端齐平（显示宽 23-25）；
   # 窄终端放不下自动换成两行，不溢出。U 永远在最底下。
   if [ "$(ui_width)" -lt 50 ]; then
-    ui_menu_item 0 '退出' ''
+    ui_menu_item 0 '退出' '' recommended
     echo ""
-    ui_menu_item U '卸载' '不再需要时删除程序与记录' danger
+    ui_menu_item U '卸载' '不再需要时删除程序与记录' recommended
   elif ui_color_ok; then
-    # 同行双选项沿用 ui_option 配色：退出普通绿、卸载危险红
+    # 同行双选项与三大标题同色：退出/卸载均为纯白粗体（li 定版）
     local _num_style _exit_style _uninst_style
-    _ui_option_styles ''; _num_style="$_UI_OPT_NUM_STYLE"; _exit_style="$_UI_OPT_TEXT_STYLE"
-    _ui_option_styles danger; _uninst_style="$_UI_OPT_TEXT_STYLE"
+    _ui_option_styles recommended; _num_style="$_UI_OPT_NUM_STYLE"; _exit_style="$_UI_OPT_TEXT_STYLE"; _uninst_style="$_UI_OPT_TEXT_STYLE"
     printf '  \033[%sm[0]\033[0m \033[%sm退出\033[0m       \033[%sm[U]\033[0m \033[%sm卸载\033[0m\n' \
       "$_num_style" "$_exit_style" "$_num_style" "$_uninst_style"
   else
@@ -802,7 +799,7 @@ ui_home() {
 }
 # 输入 h 时由 bin 调用的详细说明
 ui_home_detail() {
-  # 整段走 ui_section/ui_dim 折行：小节标题青蓝加粗、正文灰蓝，
+  # 整段走 ui_section/ui_dim 折行：小节标题纯白粗体、正文中灰，
   # 40 列不溢出；九步顺序与一条龙实际执行一致（时间在最前）。
   ui_title "详细说明（vpsdazi $(ui_version) 正式版）"
   [ -n "${_UI_HOME_DETAIL_COUNTS:-}" ] && ui_dim "检查细项：$_UI_HOME_DETAIL_COUNTS" 2
@@ -1313,7 +1310,7 @@ ui_history() {
     fi
     if [ "$_readonly" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${_bcount:-0}" -gt 10 ] 2>/dev/null; then
       local _hist_lock_preheld="${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}"
-      printf '手动清理旧备份吗？只删最旧的、保留最近 10 份（最近一份恢复点绝不删）。[y 清理 / 回车不删]：'
+      ui_prompt '手动清理旧备份吗？只删最旧的、保留最近 10 份（最近一份恢复点绝不删）。[y 清理 / 回车不删]：'
       local _ans; IFS= read -r _ans || _ans=""
       case "$_ans" in
         y|Y)
@@ -1489,7 +1486,7 @@ EOF
   ui_option 0 '返回（不恢复）' '' plain
   echo "说明：只恢复搭子改过的配置（SSH/防火墙/Fail2ban/时区/日志上限/自动更新等），不卸载包、不删数据、不动密钥。"
   echo "恢复前会先验快照完整、备份现状；SSH 恢复后验语法和监听，失败自动退回现状，不会把你关在门外。"
-  printf '输入数字选快照：'
+  ui_prompt '输入数字选快照：'
   if ! IFS= read -r choice; then echo ""; return 0; fi
   case "$choice" in
     0|"") echo "已返回，没有恢复。"; return 0 ;;
@@ -1797,7 +1794,7 @@ ui_hist_restore_pick() {
 $dirs
 EOF
   ui_option 0 '返回（不恢复）' '' plain
-  printf '输入数字选备份：'
+  ui_prompt '输入数字选备份：'
   if ! IFS= read -r choice; then echo ""; return 0; fi
   case "$choice" in
     0|"") echo "已返回，没有恢复。"; return 0 ;;
@@ -1880,7 +1877,7 @@ ui_hist_ssh_restore() {
     [ "$(_d D_SSH_PASSWORD unknown)" != no ] || auth=publickey
     _exec_ssh_snapshot_peers "$ports"
     _exec_ssh_login_guide "$ports" "$([ "$auth" = publickey ] && echo key || echo any)"
-    printf '新连接登录后输入 1 请求检查（回车=保留）：'
+    ui_prompt '新连接登录后输入 1 请求检查（回车=保留）：'
     IFS= read -r ans || ans=""
     if [ "$ans" = "1" ]; then
       if [ "$(_exec_ssh_second_conn_evidence "$ports" "$auth" "$(_exec_target_user)")" != yes ]; then
@@ -1922,7 +1919,7 @@ ui_history_menu() {
     ui_option 0 '返回' '' plain
     # 空回车静默重问（与首页/工具箱/命令合集一致），不返回不刷提醒
     while true; do
-      printf '请选择 [0-8]：'
+      ui_prompt '请选择 [0-8]：'
       if ! IFS= read -r choice; then echo ""; return 0; fi
       [ -n "$choice" ] && break
     done
@@ -2101,7 +2098,7 @@ tool_readonly_dns_cert() {
       echo "域名与证书检查需要一个域名：vpsdazi run dns-cert <域名>。非交互终端下不提问。" >&2
       return 2
     fi
-    printf '输入要检查的域名（例如 example.com）：'
+    ui_prompt '输入要检查的域名（例如 example.com）：'
     IFS= read -r domain || return 2
   fi
   case "$domain" in

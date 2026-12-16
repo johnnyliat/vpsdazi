@@ -214,19 +214,23 @@ _exec_accel_zh() { # BBR 只说已开/未开
 _exec_val() {
   case "${1:-unknown}" in unknown|'') printf '无法确认' ;; *) printf '%s' "$1" ;; esac
 }
-# 视觉层级（5.1.1）：主标题加粗绿色、说明灰蓝不加粗、危险红字克制。
+# 视觉层级（6.1.1 定版）：标题纯白粗体、正文中灰、提示亮黄、成功亮绿、危险亮红。
 # ui.sh 未加载时（独立测试）退回纯文本，语义不变；ANSI 不计宽度由
 # ui_paint 先折行后上色保证，NO_COLOR/非 TTY 由 ui_color_ok 把关。
 _exec_paint() { # 样式 文本 [缩进]
   if declare -F ui_paint >/dev/null 2>&1; then ui_paint "$1" "$2" "${3:-2}";
   else _exec_print_line "$2" "${3:-2}"; fi
 }
-_exec_print_title() { _exec_paint '1;32' "$1" "${2:-2}"; }
+_exec_print_title() { _exec_paint '1;36' "$1" "${2:-2}"; }
 _exec_print_dim() { _exec_paint '2' "$1" "${2:-2}"; }
 _exec_print_subhead() { _exec_paint '1;36' "$1" "${2:-2}"; }
 _exec_print_danger() { _exec_paint '1;31' "$1" "${2:-2}"; }
 _exec_print_notice() { _exec_paint '1;33' "$1" "${2:-2}"; }
 _exec_print_success() { _exec_paint '1;32' "$1" "${2:-2}"; }
+# 输入提示行亮黄粗体（定版重点层级）：ui.sh 未加载时纯文本同字。
+_exec_prompt() { # 提示文本（已格式化）
+  if declare -F ui_prompt >/dev/null 2>&1; then ui_prompt "$1"; else printf '%s' "$1"; fi
+}
 # 重要命令上下分隔线框出、无侧边框，整行可复制。
 _exec_command_box() { # 命令 [缩进]
   if declare -F ui_command_box >/dev/null 2>&1; then ui_command_box "$1" "${2:-2}";
@@ -236,13 +240,13 @@ _exec_command_box() { # 命令 [缩进]
     echo "  ────────────────────────────────"
   fi
 }
-# 标签一行加粗主色、内容下一行灰蓝缩进（现状/作用/建议/风险共用）。
+# 标签与内容同为正文中灰（同级同色），内容下一行缩进。
 _exec_print_labeled() { # 标签 内容
-  _exec_print_title "$1" 2
+  _exec_print_dim "$1" 2
   _exec_print_dim "$2" 4
 }
-# 数字选项：统一走 ui.sh 的 ui_option（编号黄色、推荐白色加粗、
-# 普通绿色、危险红色），选项模型唯一实现；ui.sh 未加载（独立
+# 数字选项：统一走 ui.sh 的 ui_option（编号与文字同色、推荐白色加粗、
+# 普通正文中灰、危险红色），选项模型唯一实现；ui.sh 未加载（独立
 # 测试）退回纯文本同格式（「  [编号] 文本」+ 悬挂缩进），不上色。
 _exec_print_option() { # 编号 文本 [recommended|danger]
   if declare -F ui_option >/dev/null 2>&1; then
@@ -264,7 +268,7 @@ _exec_print_option() { # 编号 文本 [recommended|danger]
     printf '  %s %s\n' "$_prefix" "$2"
   fi
 }
-# 结果行：标题按状态上色，详情灰蓝缩进续行。
+# 结果行：标题按状态上色，详情正文中灰缩进续行。
 _exec_print_result() { # 状态标签 详情 [状态码]
   local _style='1;37'
   case "${3:-}" in
@@ -1329,7 +1333,7 @@ _exec_journal_offer_cleanup() { # limit_mb
   while true; do
     _exec_print_option 1 "不清理，只设上限等它自己轮转（推荐，回车选它）" recommended
     _exec_print_option 2 "现在清理到 ${limit_mb}M 以内"
-    printf '  请选择 [1-2]：'
+    _exec_prompt '  请选择 [1-2]：'
     IFS= read -r ans || ans="1"
     case "$ans" in
       ''|1|n|N|no|NO)
@@ -2255,7 +2259,7 @@ _exec_entry_fix_offer() { # ports
   fi
   _exec_print_option 1 "一键补放行 ${_EXEC_UFW_SSH_DANGER} 并验证（推荐，回车选它）" recommended
   _exec_print_option 2 "先不处理（保留警告，不要关当前窗口）"
-  printf '  请选择 [1-2]：'
+  _exec_prompt '  请选择 [1-2]：'
   _exec_read_line || return 1
   ans="$_EXEC_READ_ANS"
   case "$ans" in ''|1) ;; *) echo "未补放行，严重警告保留。"; return 1 ;; esac
@@ -2406,7 +2410,7 @@ _exec_ssh_endpoint_choose() {
   candidate=$(_exec_ssh_session_host)
   _exec_print_dim '连接地址用于你自己的电脑。公网出口不一定是登录入口；如果使用域名、内网、跳板机或端口映射，请以原客户端为准。' 2
   while true; do
-    printf '  平时登录的地址%s（输入 n 暂不设置）：' "${candidate:+，回车采用 $candidate}"
+    _exec_prompt "$(printf '  平时登录的地址%s（输入 n 暂不设置）：' "${candidate:+，回车采用 $candidate}")"
     _exec_read_line || return 2
     ans=${_EXEC_READ_ANS:-$candidate}
     [ "$ans" != n ] || return 2
@@ -2470,7 +2474,7 @@ _exec_key_device_guide() { # username server_file port
     _exec_print_option 5 '手机或平板'
     _exec_print_option 6 '暂不下载，保留原登录方式'
     while true; do
-      printf '  请选择 [1-6]（回车暂不下载）：'; _exec_read_line || return 2
+      _exec_prompt '  请选择 [1-6]（回车暂不下载）：'; _exec_read_line || return 2
       ans="$_EXEC_READ_ANS"
       case "$ans" in 1) _EXEC_KEY_DEVICE=sftp;; 2) _EXEC_KEY_DEVICE=windows;; 3) _EXEC_KEY_DEVICE=mac;; 4) _EXEC_KEY_DEVICE=linux;; 5) _EXEC_KEY_DEVICE=mobile;; ''|6) return 2;; *) echo '  请输入 1-6。'; continue;; esac
       break
@@ -3026,7 +3030,7 @@ _exec_ssh_safety_net_wait() { # module ports [keep-net]
   local _try=0
   while [ "$_try" -lt 3 ]; do
   _try=$((_try + 1))
-  printf '新连接已登录成功请输入 1（回车=不确认）：'
+  _exec_prompt '新连接已登录成功请输入 1（回车=不确认）：'
   IFS= read -r ans || ans=""
   if [ "$ans" = "1" ] || [ "$ans" = "verified" ]; then
     local _ev_existing=""
@@ -3129,7 +3133,7 @@ _exec_safety_cancel_offer() { # statefile label
   echo "取消${label}前必须重新验证独立登录。当前窗口保持打开，不要关。"
   _exec_ssh_snapshot_peers "$ports"
   _exec_ssh_login_guide "$ports" "$([ "$auth" = publickey ] && echo key || echo any)"
-  printf '新连接登录成功后输入 1 请求检查（回车=保留自动恢复）：'
+  _exec_prompt '新连接登录成功后输入 1 请求检查（回车=保留自动恢复）：'
   if ! _exec_read_line; then echo "保留${label}自动恢复。"; return 2; fi
   ans="$_EXEC_READ_ANS"
   if [ "$ans" != "1" ] && [ "$ans" != "verified" ]; then
@@ -3208,7 +3212,7 @@ step_ssh_pubkey() { # [no-verify]：一条龙第6步调用时只写入，最终�
   echo "具体怎么显示/复制不懂就问 AI 或查你客户端的官方说明。不要在服务器上生成，也不要粘私钥："
   echo "私钥只留在你自己电脑上，永远不要发到服务器。直接回车=跳过这一步。"
   while true; do
-    printf '公钥（回车跳过）：'
+    _exec_prompt '公钥（回车跳过）：'
     IFS= read -r key || return 2
     if [ -z "$key" ]; then
       echo "已跳过添加公钥。"
@@ -3256,7 +3260,7 @@ step_ssh_pubkey() { # [no-verify]：一条龙第6步调用时只写入，最终�
   fi
   echo "公钥已添加。现在验证这把密钥能否登录："
   _exec_ssh_login_guide "$(_exec_ssh_ports_known)" key
-  printf '新连接用密钥登录成功请输入 1（回车=稍后验证，不标已完成验证）：'
+  _exec_prompt '新连接用密钥登录成功请输入 1（回车=稍后验证，不标已完成验证）：'
   local ans=""
   IFS= read -r ans || ans=""
   if { [ "$ans" = "1" ] || [ "$ans" = "verified" ]; } && [ "$(_exec_ssh_second_conn_evidence "$(_exec_ssh_ports_known)" publickey "$(_exec_target_user)")" = "yes" ]; then
@@ -3461,7 +3465,7 @@ ChallengeResponseAuthentication no
   _exec_ssh_safety_net_wait "ssh-password-off" "$(_exec_ssh_ports_known)"
   if [ "${_EXEC_SSH_SECOND_CONN:-}" != "yes" ] && _exec_is_tty; then
     echo "新连接还没验证通过。登不上就输入 r 立即恢复密码登录；"
-    printf '输入 r 立即恢复，回车保留安全网（10 分钟后自动恢复）：'
+    _exec_prompt '输入 r 立即恢复，回车保留安全网（10 分钟后自动恢复）：'
     local _restore_ans=""; IFS= read -r _restore_ans || _restore_ans=""
     if [ "$_restore_ans" = "r" ] || [ "$_restore_ans" = "R" ]; then
       _exec_ssh_restore_verify "$conf" "$pre_backup" "ssh-password-off" "$(_exec_ssh_ports_known)" reload
@@ -3892,17 +3896,17 @@ step_ssh_port() {
         _exec_print_option 1 "保持现状（已是非 22 端口，不重复改）（推荐，回车选它）" recommended
         [ -n "$pick_port" ] && _exec_print_option 2 "改到随机高位端口 $pick_port"
         _exec_print_option 3 "自选端口（下一步输入端口号，如 2718）"
-        printf '  请选择 [1-3]：'
+        _exec_prompt '  请选择 [1-3]：'
       else
         if [ -n "$pick_port" ]; then
           _exec_print_option 1 "改到随机高位端口 $pick_port（推荐，回车选它）" recommended
           _exec_print_option 2 "自选端口（下一步输入端口号，如 2718）"
           _exec_print_option 3 "跳过这步，不设置"
-          printf '  请选择 [1-3]：'
+          _exec_prompt '  请选择 [1-3]：'
         else
           _exec_print_option 1 "自选端口（下一步输入端口号，如 2718）（推荐，回车选它）" recommended
           _exec_print_option 2 "跳过这步，不设置"
-          printf '  请选择 [1-2]：'
+          _exec_prompt '  请选择 [1-2]：'
         fi
       fi
       if ! _exec_read_line; then new_port="n"; break; fi
@@ -3914,7 +3918,7 @@ step_ssh_port() {
             if [ -n "$pick_port" ]; then new_port="$pick_port"; echo "已选随机新端口：$new_port"; break;
             else echo "随机端口生成失败，选 [3] 自选，或回车保持。"; continue; fi ;;
           3)
-            printf '  输入自选端口号（1024-65535，改回标准端口输 22）：'
+            _exec_prompt '  输入自选端口号（1024-65535，改回标准端口输 22）：'
             if ! _exec_read_line; then new_port="n"; break; fi
             new_port="$_EXEC_READ_ANS"
             [ -n "$new_port" ] || { new_port="n"; break; } ;;
@@ -3924,7 +3928,7 @@ step_ssh_port() {
           ''|1|y|Y|yes|YES) new_port="$pick_port"; echo "已选随机新端口：$new_port"; break ;;
           3|n|N|no|NO) new_port="n"; break ;;
           2)
-            printf '  输入自选端口号（1024-65535，改回标准端口输 22）：'
+            _exec_prompt '  输入自选端口号（1024-65535，改回标准端口输 22）：'
             if ! _exec_read_line; then new_port="n"; break; fi
             new_port="$_EXEC_READ_ANS"
             [ -n "$new_port" ] || { new_port="n"; break; } ;;
@@ -3932,7 +3936,7 @@ step_ssh_port() {
       else
         case "$new_port" in
           ''|1)
-            printf '  输入自选端口号（1024-65535，改回标准端口输 22）：'
+            _exec_prompt '  输入自选端口号（1024-65535，改回标准端口输 22）：'
             if ! _exec_read_line; then new_port="n"; break; fi
             new_port="$_EXEC_READ_ANS"
             [ -n "$new_port" ] || { new_port="n"; break; } ;;
@@ -3966,7 +3970,7 @@ step_ssh_port() {
     # NAT/云厂商映射下改端口要同步改映射；双监听保旧端口不锁死，
     # 用户确认映射层已放行新端口才继续（Lightsail 等云防火墙同理）。
     echo "检测到 NAT/云厂商地址映射：新端口 $new_port 还要在映射/云防火墙层放行，旧端口 $old_ports 会保留双监听不会锁死。"
-    printf '映射层已放行 %s 吗？输入 y 继续，回车取消不改：' "$new_port"
+    _exec_prompt "$(printf '映射层已放行 %s 吗？输入 y 继续，回车取消不改：' "$new_port")"
     local _nat_ans; IFS= read -r _nat_ans || _nat_ans=""
     case "$_nat_ans" in
       y|Y) ;;
@@ -4005,7 +4009,7 @@ step_ssh_port() {
     case ",$old_ports," in
       *,22,*) [ "$new_port" != "22" ] && _exec_cloud_web_ssh_warn_print "$new_port" ;;
     esac
-    printf '如有云安全组、外部防火墙或端口映射，请允许 TCP %s。输入 y 继续受保护的测试，回车保持原设置：' "$new_port"
+    _exec_prompt "$(printf '如有云安全组、外部防火墙或端口映射，请允许 TCP %s。输入 y 继续受保护的测试，回车保持原设置：' "$new_port")"
     local cloud_ok=""; IFS= read -r cloud_ok || cloud_ok=""
     case "$cloud_ok" in
       y|Y|yes|YES) ;;
@@ -4876,9 +4880,9 @@ _exec_ufw_prompt_choice() {
       fi
     done
     if [ "$business" = "yes" ]; then
-      printf '  这台机器已有业务，请明确输入选项数字 [1-4]（回车不默认启用，d 查看详情）：'
+      _exec_prompt '  这台机器已有业务，请明确输入选项数字 [1-4]（回车不默认启用，d 查看详情）：'
     else
-      printf '  请选择 [1-4]（回车默认 1，d 查看详情）：'
+      _exec_prompt '  请选择 [1-4]（回车默认 1，d 查看详情）：'
     fi
     if ! _exec_is_tty || ! _exec_read_line; then _EXEC_UFW_CHOICE="skip"; echo "（已取消，按跳过这步处理）"; return 0; fi
     ans="$_EXEC_READ_ANS"
@@ -4896,14 +4900,14 @@ _exec_ufw_prompt_choice() {
         while true; do
           echo "  输入要额外放行的端口，逗号分隔，可带协议：如 8080,53/udp,8443/tcp（不带协议按 tcp）。"
           echo "  这些端口将对所有来源开放。SSH $ports 会自动放行，不用重复写。回车=返回重选。"
-          printf '  自定义端口：'
+          _exec_prompt '  自定义端口：'
           if ! _exec_read_line; then _EXEC_UFW_CHOICE="skip"; echo "（已取消，按跳过这步处理）"; return 0; fi
           ans="$_EXEC_READ_ANS"
           [ -n "$ans" ] || break
           local _parsed
           if _parsed=$(_exec_ufw_parse_custom "$ans"); then
             echo "  本次新增放行清单：SSH $ports/tcp + $_parsed（所有来源可连）；此前已保存的规则启用后一并生效，不在这份清单里不等于被拒绝。"
-            printf '  输入 y 确认启用，回车返回重选：'
+            _exec_prompt '  输入 y 确认启用，回车返回重选：'
             if ! _exec_read_line; then _EXEC_UFW_CHOICE="skip"; return 0; fi
             case "$_EXEC_READ_ANS" in
               y|Y|yes|YES) _EXEC_UFW_CUSTOM="$_parsed"; _EXEC_UFW_CHOICE="custom"; return 0 ;;
@@ -5460,7 +5464,7 @@ step_ufw() {
   local ans="" _ufw_try=0 _ufw_ev=""
   while [ "$_ufw_try" -lt 3 ]; do
     _ufw_try=$((_ufw_try + 1))
-    printf '  新连接登录成功请输入 1（回车=不确认，10 分钟后自动关闭 UFW 还原）：'
+    _exec_prompt '  新连接登录成功请输入 1（回车=不确认，10 分钟后自动关闭 UFW 还原）：'
     IFS= read -r ans || ans=""
     if [ "$ans" = "1" ] || [ "$ans" = "verified" ]; then
       _ufw_ev=$(_exec_ssh_second_conn_evidence "$ports" any "$(_exec_target_user)")
@@ -6865,7 +6869,7 @@ _exec_snapshot_restore_locked() {
     ev=$(_exec_ssh_second_conn_evidence "$snap_ports" any "$(_exec_target_user)" existing)
     if [ "$ev" != "yes" ] && _exec_is_tty; then
       echo "最后验证：不要关当前窗口，另开终端用恢复后的 SSH 端口 $snap_ports 登录一次，登录成功且保持连接再回来。"
-      printf '新连接已登录请输入 1（回车=未验证，保留旧放行）：'
+      _exec_prompt '新连接已登录请输入 1（回车=未验证，保留旧放行）：'
       _exec_read_line && ans="$_EXEC_READ_ANS" || ans=""
       if [ "$ans" = "1" ]; then
         ev=$(_exec_ssh_second_conn_evidence "$snap_ports" any "$(_exec_target_user)")
@@ -7080,7 +7084,7 @@ _exec_resume_prompt() {
   _exec_print_dim "回车续跑：已完成的步跳过（结果单会标注），从断点继续，快照和业务记录沿用上次开始前的。选 r 重新开始：已改好的不会撤销，只是九步重新逐项检查一遍。" 2
   [ -n "${OC_PROG_MIGRATED:-}" ] && _exec_print_dim "进度文件是旧格式，已迁移到新格式再续跑。" 2
   while true; do
-    printf '  回车续跑，r 放弃进度重新开始，n 取消：'
+    _exec_prompt '  回车续跑，r 放弃进度重新开始，n 取消：'
     if ! _exec_is_tty || ! _exec_read_line; then
       echo "已取消，未修改系统；进度保留，下次还能续跑。"
       return 2
@@ -7410,7 +7414,7 @@ _exec_plan_start() {
     if declare -F ui_prompt >/dev/null; then
       ui_prompt "  开始逐项优化？[回车开始，s 切换到${_other}模式，d 详情，n 取消]："
     else
-      printf '  开始逐项优化？[回车开始，s 切换到%s模式，d 详情，n 取消]：' "$_other"
+      _exec_prompt "$(printf '  开始逐项优化？[回车开始，s 切换到%s模式，d 详情，n 取消]：' "$_other")"
     fi
     if ! _exec_is_tty || ! _exec_read_line; then echo '已取消，未修改系统。'; return 2; fi
     _ans="$_EXEC_READ_ANS"
@@ -7759,7 +7763,7 @@ step_ssh_key_optional() {
   fi
   echo ""
   while true; do
-    printf '请选择 [1-%s]：' "$_key_max"
+    _exec_prompt "$(printf '请选择 [1-%s]：' "$_key_max")"
     if ! _exec_is_tty || ! _exec_read_line; then
       _EXEC_STEP_STATE="skipped"
       _exec_detail "已取消，密码登录保持原样，没有关闭"
@@ -7869,7 +7873,7 @@ step_ssh_key_optional() {
         _EXEC_STEP_STATE=partial; _exec_detail "已生成密钥但未下载，原登录方式保留；临时文件：$_kdir_logical"; _EXEC_KEY_EXPECT_FP=""; _EXEC_KEY_NAME=""; return 2
       fi
       _exec_print_notice "先把私钥下载到你自己电脑并保存好。下一步关密码后只验一次新连接；验证成功后，程序会自动删除服务器上的临时私钥。" 2
-      printf '  私钥已下载保存好请输入 1（回车=还没下载，不关密码）：'
+      _exec_prompt '  私钥已下载保存好请输入 1（回车=还没下载，不关密码）：'
       IFS= read -r ans || ans=""
       if [ "$ans" != "1" ]; then
         _EXEC_STEP_STATE="partial"
@@ -7889,7 +7893,7 @@ step_ssh_key_optional() {
     echo "密码登录本来就已经关闭，不重复关。下面只验一次新连接，确认这把密钥能登录。"
     _exec_ssh_snapshot_peers "$(_exec_ssh_ports_known)"
     _exec_ssh_login_guide "$(_exec_ssh_ports_known)" key
-    printf '  新连接用这把密钥登录成功请输入 1（回车=未验证）：'
+    _exec_prompt '  新连接用这把密钥登录成功请输入 1（回车=未验证）：'
     IFS= read -r ans || ans=""
     if { [ "$ans" = "1" ] || [ "$ans" = "verified" ]; } \
        && [ "$(_exec_ssh_second_conn_evidence "$(_exec_ssh_ports_known)" publickey "$(_exec_target_user)")" = "yes" ]; then
@@ -7955,7 +7959,7 @@ step_tcpfit() {
     while true; do
       _exec_print_option 1 "进入 tcpfit 菜单（推荐，回车选它）" recommended
       _exec_print_option 2 "不运行，保持现状"
-      printf '  请选择 [1-2]：'
+      _exec_prompt '  请选择 [1-2]：'
       IFS= read -r _guide_ans || _guide_ans="2"
       case "$_guide_ans" in
         ''|1|y|Y) break ;;
@@ -8026,7 +8030,7 @@ step_tcpfit() {
           echo "检测到还未启用 $_missing。"
           _exec_print_option 1 "由搭子按推荐兜底补上（推荐，回车选它）" recommended
           _exec_print_option 2 "不补，保持现状"
-          printf '  请选择 [1-2]：'
+          _exec_prompt '  请选择 [1-2]：'
           local _ans; IFS= read -r _ans || _ans="2"
           case "$_ans" in
             ''|1|y|Y)
@@ -8147,7 +8151,7 @@ step_tcpfit() {
         while true; do
           _exec_print_option 1 "由搭子兜底补 $_miss2（推荐，回车选它）" recommended
           _exec_print_option 2 "不补，保持现状"
-          printf '  请选择 [1-2]：'
+          _exec_prompt '  请选择 [1-2]：'
           IFS= read -r _ans2 || _ans2="2"
           case "$_ans2" in
             ''|1|y|Y)
@@ -8240,7 +8244,7 @@ _exec_oneclick_finish() {
   [ -z "${_EXEC_KEY_NAME:-}" ] || _exec_print_dim "本地私钥建议文件名：$_EXEC_KEY_NAME" 2
   echo ''
   for i in "${!_EXEC_RESULTS[@]}"; do
-    # 标题一行按状态上色、详情灰蓝缩进续行，项间空一行，方便逐项扫读
+    # 标题一行按状态上色、详情正文中灰缩进续行，项间空一行，方便逐项扫读
     case "${_EXEC_RESULT_STATES[$i]:-}" in
       success_verified|already_ok) _exec_print_title "${_EXEC_RESULTS[$i]%%$'\n'*}" 2 ;;
       blocked|failed_restored|failed_partial) _exec_print_danger "${_EXEC_RESULTS[$i]%%$'\n'*}" 2 ;;
@@ -8333,7 +8337,7 @@ _exec_oneclick_finish() {
     _exec_print_danger "结论补充：交接单落盘失败，本次不算全部完成；上面全文先截图保存，修好状态目录权限后重跑一条龙重新生成。" 2
   fi
   if _exec_is_tty; then
-    printf '  按回车结束：'
+    _exec_prompt '  按回车结束：'
     local _pause=""
     IFS= read -r _pause || true
   fi
@@ -8363,7 +8367,7 @@ _exec_maybe_danger_stop() { # key rc
 _exec_step8_custom_port() {
   local _n="$1" _title="$2" _key="$3" _fn="$4" _cur="$5" _port=""
   while true; do
-    printf '  输入自选端口号（1024-65535，改回标准端口输 22，回车=跳过这步）：'
+    _exec_prompt '  输入自选端口号（1024-65535，改回标准端口输 22，回车=跳过这步）：'
     if ! _exec_is_tty || ! _exec_read_line; then
       _exec_skip_record "$_n" "$_title" "$_key" "已取消，SSH 端口不改，保持 $_cur"
       return 2

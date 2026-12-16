@@ -34,8 +34,8 @@ chk "第三方图形客户端选项" 'grep -q "第三方图形客户端" core/ex
 chk "不解释SFTP" '! grep -qi "sftp 是" core/exec.sh'
 chk "指纹一行标签" 'grep -q "服务器身份指纹" core/exec.sh'
 chk "重复运行重置 NEXT" 'grep -q "_EXEC_NEXT_SSH_NEW=\"\"; _EXEC_NEXT_SSH_PORTS" core/exec.sh'
-chk "版本 6.1.0 bin" 'grep -q "VPSDAZI_VERSION=\"6.1.0\"" bin/vpsdazi'
-chk "版本 6.1.0 install" 'grep -q "VPSDAZI_RELEASE_VERSION=\"6.1.0\"" install.sh'
+chk "版本 6.1.1 bin" 'grep -q "VPSDAZI_VERSION=\"6.1.1\"" bin/vpsdazi'
+chk "版本 6.1.1 install" 'grep -q "VPSDAZI_RELEASE_VERSION=\"6.1.1\"" install.sh'
 
 # 颜色：NO_COLOR 无转义；主菜单标题白粗（256 色含 1;37 或 truecolor 白）
 out=$(NO_COLOR=1 ui_home_menu_items 2>/dev/null || true)

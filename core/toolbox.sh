@@ -13,7 +13,7 @@
 # history_append / state_dir 由 state.sh 提供，存在才调用。
 # set -u 安全：所有可能未绑定的变量都用 ${VAR:-} 形式。
 
-# 选项渲染统一走 ui.sh 的 ui_option（编号黄/推荐白粗/普通绿/危险红、
+# 选项渲染统一走 ui.sh 的 ui_option（编号与文字同色/推荐白粗/普通中灰/危险红、
 # 续行悬挂缩进同色）；单独 source 本文件（测试）时退回同格式纯文本。
 _tool_option() { # 编号 文本 [recommended|danger] [plain]
   if declare -F ui_option >/dev/null 2>&1; then
@@ -588,7 +588,7 @@ tool_readonly_offer_ss() {
   command -v ss >/dev/null 2>&1 && return 0
   tool_is_tty || return 0
   [ "$(tool_cap_uid)" = 0 ] || { echo "提示：本机缺 ss 命令，上面明细可能不全；装 iproute2 后可看完整监听信息。"; return 0; }
-  printf '上面是已有信息。缺 ss 命令明细不全，要现在补装 iproute2 再看一次吗？[y 装 / 回车不装]：'
+  _tool_prompt '上面是已有信息。缺 ss 命令明细不全，要现在补装 iproute2 再看一次吗？[y 装 / 回车不装]：'
   IFS=$' \t' read -r ans || return 0
   case "$ans" in
     y|Y|yes|YES)
@@ -712,7 +712,7 @@ tool_readonly_dns_cert() {
       echo "域名与证书检查需要一个域名：vpsdazi run dns-cert <域名>。非交互终端下不提问。" >&2
       return 2
     fi
-    printf '输入要检查的域名（例如 example.com）：'
+    _tool_prompt '输入要检查的域名（例如 example.com）：'
     IFS= read -r domain || return 2
   fi
   case "$domain" in
@@ -831,7 +831,7 @@ tool_run_pkg_tool() {
     mtr)
       if [ "$#" -eq 0 ]; then
         local host=""
-        printf '输入要持续探测的目标（域名或 IP）：'
+        _tool_prompt '输入要持续探测的目标（域名或 IP）：'
         IFS= read -r host || return 2
         case "$host" in
           ''|*[!A-Za-z0-9.:\[\]-]*)
@@ -844,7 +844,7 @@ tool_run_pkg_tool() {
     iperf3)
       if [ "$#" -eq 0 ]; then
         local server=""
-        printf '输入对端 iperf3 服务端地址（对端要先跑 iperf3 -s，可写 IP:端口或 IP 端口）：'
+        _tool_prompt '输入对端 iperf3 服务端地址（对端要先跑 iperf3 -s，可写 IP:端口或 IP 端口）：'
         IFS= read -r server || return 2
         server=$(printf '%s' "$server" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/[[:space:]][[:space:]]*/:/')
         case "$server" in
@@ -908,9 +908,9 @@ tool_run_pkg_tool() {
           1|2) ;;
           *) echo "已返回，没有运行 rsync。"; return 2 ;;
         esac
-        printf '源目录（例如 /srv/data/）：'
+        _tool_prompt '源目录（例如 /srv/data/）：'
         IFS= read -r rsrc || return 2
-        printf '目标目录（例如 /backup/data/ 或 user@主机:/backup/data/）：'
+        _tool_prompt '目标目录（例如 /backup/data/ 或 user@主机:/backup/data/）：'
         IFS= read -r rdst || return 2
         case "$rsrc" in ''|-*) echo "源目录不合法：$rsrc" >&2; return 2 ;; esac
         case "$rdst" in ''|-*) echo "目标目录不合法：$rdst" >&2; return 2 ;; esac
@@ -1742,7 +1742,7 @@ tool_xui_restore() {
   done
   _tool_option 0 '返回' '' plain
   local choice dir=""
-  printf '选要验证的备份编号：'
+  _tool_prompt '选要验证的备份编号：'
   IFS=$' \t' read -r choice || return 2
   case "$choice" in
     0|"") echo "已返回，没有恢复。"; return 0 ;;
@@ -2319,7 +2319,7 @@ tool_run_binary() {
   if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 "$url" -o "$file"; then echo "下载失败，未执行。" >&2; rm -rf "$tmpdir"; tool_history run "$id download-failed"; return 1; fi
   if [ "$id" = "nexttrace" ]; then
     chmod +x "$file"
-    printf '输入要追踪的目标域名或IP（回车取消）：'
+    _tool_prompt '输入要追踪的目标域名或IP（回车取消）：'
     IFS= read -r target || target=""
     case "$target" in ''|*[[:space:]]*|-*) echo "目标为空或不合法，已取消。" >&2; rm -rf "$tmpdir"; return 2 ;; esac
     tool_exit_hint "$id"
@@ -2950,7 +2950,7 @@ tool_caddy_ufw_offer() { # $1=Caddyfile
   done
   [ "$shown" -eq 0 ] && echo "  （没看到 $ports 的放行规则，外网可能打不开站点）"
   local ports_tcp=""; for port in $ports; do ports_tcp="$ports_tcp $port/tcp"; done
-  printf '现在用 UFW 放行网站端口%s 吗？（所有来源可连，只新增规则不改已有规则）[y 放行 / 回车不放行]：' "$ports_tcp"
+  _tool_prompt "$(printf '现在用 UFW 放行网站端口%s 吗？（所有来源可连，只新增规则不改已有规则）[y 放行 / 回车不放行]：' "$ports_tcp")"
   IFS=$' \t' read -r ans || ans=""
   case "$ans" in
     y|Y) ;;
@@ -3444,7 +3444,7 @@ tool_run_archive() {
       old_ver=$(timeout 5 "$dest" "$ver_arg" 2>/dev/null | head -n 1)
       new_ver=$(timeout 5 "$bin" "$ver_arg" 2>/dev/null | head -n 1)
       echo "已存在 $dest（现有：${old_ver:-版本无法确认}；官方新版：${new_ver:-无法确认}）。"
-      printf '覆盖替换吗？回车=不覆盖（用现有程序继续），y=备份原文件后替换：'
+      _tool_prompt '覆盖替换吗？回车=不覆盖（用现有程序继续），y=备份原文件后替换：'
       local ow; IFS=$' \t' read -r ow || ow=""
       case "$ow" in
         y|Y)
@@ -3490,7 +3490,7 @@ tool_run_archive() {
            echo "  ssh -L 9876:127.0.0.1:9876 root@你的VPS地址"
            echo "  然后浏览器打开 http://127.0.0.1:9876"
            if [ "$(id -u)" = 0 ] && command -v systemctl >/dev/null 2>&1; then
-             printf '装成后台常驻服务吗？开机自启、断开 SSH 也不停（ddns-go -s install）。[y 装 / 0 返回不运行 / 回车先前台运行]：'
+             _tool_prompt '装成后台常驻服务吗？开机自启、断开 SSH 也不停（ddns-go -s install）。[y 装 / 0 返回不运行 / 回车先前台运行]：'
              IFS=$' \t' read -r args || args=""
              case "$args" in
                0) echo "已返回，ddns-go 程序已装好但没有运行；下次选 ddns 或直接敲 ddns-go -l 127.0.0.1:9876。"; rc=0 ;;
@@ -3515,7 +3515,7 @@ tool_run_archive() {
              1) tool_caddy_deploy_service; rc=$? ;;
              2) echo "常用法：反代先写 Caddyfile（例：example.com { reverse_proxy 127.0.0.1:8080 }），再 run --config Caddyfile（自动 HTTPS，域名须先解析到本机）"
                 echo "临时文件服务：file-server --listen 127.0.0.1:8080 --root /var/www（默认不 --browse，不公开目录列表）"
-                printf '输入 caddy 参数直接运行（回车结束）：'; IFS= read -r args || args=""
+                _tool_prompt '输入 caddy 参数直接运行（回车结束）：'; IFS= read -r args || args=""
                 if [ -n "$args" ]; then
                   if tool_args_confirm caddy "$args" stop; then tool_run_tty "$bin" "${TOOL_USER_ARGS[@]}"; rc=$?; else rc=2; fi
                 else rc=0; fi ;;
@@ -3526,7 +3526,7 @@ tool_run_archive() {
             echo "  初始化：restic -r /备份目录 init"
             echo "  备份：restic -r /备份目录 backup /要备份的目录"
             echo "  查看快照：restic -r /备份目录 snapshots"
-            printf '输入 restic 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
+            _tool_prompt '输入 restic 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
             if [ -z "$args" ]; then tool_run_tty "$bin" --help; rc=$?
             elif tool_args_confirm restic "$args" forget prune rewrite repair migrate restore tag remove passwd unlock --prune --remove --remove-all --cleanup; then
               tool_run_tty "$bin" "${TOOL_USER_ARGS[@]}"; rc=$?
@@ -3535,12 +3535,12 @@ tool_run_archive() {
             echo "  先配云存储：rclone config（按提示选网盘并授权）"
             echo "  查看远程：rclone lsd 远程名: ；复制：rclone copy 本地目录 远程名:目标目录"
             echo "  sync 会删目标多余文件，先加 --dry-run 预览"
-            printf '输入 rclone 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
+            _tool_prompt '输入 rclone 参数直接运行（回车看帮助）：'; IFS= read -r args || args=""
             if [ -z "$args" ]; then tool_run_tty "$bin" --help; rc=$?
             elif tool_args_confirm rclone "$args" sync move moveto copyto purge delete deletefile rmdir rmdirs cleanup dedupe bisync --delete-before --delete-during --delete-after --delete-excluded --max-delete --rmdirs --drive-use-trash=false; then
               tool_run_tty "$bin" "${TOOL_USER_ARGS[@]}"; rc=$?
             else rc=2; fi ;;
-    *) printf '输入 %s 参数（如 --help，回车看帮助）：' "$id"; IFS= read -r args || args=""
+    *) _tool_prompt "$(printf '输入 %s 参数（如 --help，回车看帮助）：' "$id")"; IFS= read -r args || args=""
        if [ -z "$args" ]; then tool_run_tty "$bin" --help; rc=$?
        elif tool_args_confirm "$id" "$args" delete purge remove; then tool_run_tty "$bin" "${TOOL_USER_ARGS[@]}"; rc=$?
        else rc=2; fi ;;
@@ -3865,7 +3865,7 @@ tool_acme() {
       1)
         local domain email method webroot token root_domain="" include_root=0 root_ans=""
         local -a issue_domains=()
-        printf '域名（如 example.com；泛域名写 *.example.com，泛域名必须选 Cloudflare DNS 验证）：'; IFS= read -r domain || continue
+        _tool_prompt '域名（如 example.com；泛域名写 *.example.com，泛域名必须选 Cloudflare DNS 验证）：'; IFS= read -r domain || continue
         if ! tool_acme_valid_domain "$domain"; then
           echo "域名格式不对（须是 example.com 或 *.example.com 这类完整域名，标签不能以 - 开头/结尾），已取消。"
           continue
@@ -3876,7 +3876,7 @@ tool_acme() {
             root_domain="${domain#\*.}"
             echo "这是泛域名，必须选 [3] Cloudflare DNS 验证，独立模式/网站目录签不了泛域名。"
             echo "注意：$domain 只覆盖一级子域名（如 www.$root_domain），不覆盖根域 $root_domain 本身。"
-            printf '同时把根域 %s 也加进这张证书吗？[回车加 / n 只签泛域名]：' "$root_domain"
+            _tool_prompt "$(printf '同时把根域 %s 也加进这张证书吗？[回车加 / n 只签泛域名]：' "$root_domain")"
             IFS=$' \t' read -r root_ans || root_ans=""
             case "$root_ans" in
               n|N) echo "只签泛域名 $domain，根域 $root_domain 不在这张证书里。" ;;
@@ -3885,7 +3885,7 @@ tool_acme() {
             esac
             ;;
         esac
-        printf '邮箱（可选，回车跳过，证书通知用）：'; IFS= read -r email || email=""
+        _tool_prompt '邮箱（可选，回车跳过，证书通知用）：'; IFS= read -r email || email=""
         if [ -n "$email" ] && ! tool_acme_valid_email "$email"; then
           echo "邮箱格式不对：$email，已取消本次申请（改对再来，或回车跳过邮箱）。"
           continue
@@ -3911,13 +3911,13 @@ tool_acme() {
         fi
         local rc=1
         case "${method:-1}" in
-          2) printf '网站根目录（如 /var/www/html）：'; IFS= read -r webroot || webroot=""
+          2) _tool_prompt '网站根目录（如 /var/www/html）：'; IFS= read -r webroot || webroot=""
              if ! tool_acme_valid_webroot "$webroot"; then
                echo "网站根目录不合法：$webroot（须是已存在、可写的绝对路径目录，不能是 /etc、/root 等系统目录），已取消。"
                continue
              fi
              "$acme" --home "$home" --issue --server letsencrypt "${issue_domains[@]}" -w "$webroot" -k ec-384; rc=$? ;;
-          3) printf 'Cloudflare Token（隐藏输入，最小权限）：'; IFS= read -rs token; echo ""
+          3) _tool_prompt 'Cloudflare Token（隐藏输入，最小权限）：'; IFS= read -rs token; echo ""
              [ -n "$token" ] || { echo "没有 Token，已取消。"; continue; }
              CF_Token="$token" "$acme" --home "$home" --issue --server letsencrypt "${issue_domains[@]}" --dns dns_cf -k ec-384; rc=$?
              unset token ;;
@@ -3982,7 +3982,7 @@ tool_acme() {
             esac
             if [ -s "$certdir/fullchain.pem" ] || [ -s "$certdir/key.pem" ]; then
               echo "目录 $certdir 里已有证书，继续会覆盖已有证书文件（续期部署也会更新这里）。"
-              printf '确认覆盖已有证书吗？[y 覆盖 / 回车不覆盖]：'
+              _tool_prompt '确认覆盖已有证书吗？[y 覆盖 / 回车不覆盖]：'
               local _ow_ans=""; IFS=$' \t' read -r _ow_ans || _ow_ans=""
               case "$_ow_ans" in
                 y|Y) echo "将覆盖 $certdir 里的已有证书。" ;;
@@ -4037,7 +4037,7 @@ wizard_ask() { # $1=步号标题 $2=说明；0=执行 1=跳过 2=结束
   echo "-- $1 --"
   echo "$2"
   local ans=""
-  printf '执行这一步吗？[y 执行 / 回车跳过 / q 结束向导]：'
+  _tool_prompt '执行这一步吗？[y 执行 / 回车跳过 / q 结束向导]：'
   if ! IFS=$' \t' read -r ans; then echo ""; return 2; fi
   case "$ans" in
     y|Y) return 0 ;;
