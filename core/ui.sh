@@ -303,32 +303,31 @@ ui_logo() {
   if [ "$frame" -ge 71 ]; then
     extra=$((frame - 71))
     _UI_LOGO_EXTRA="$extra"
-    # 副标题基础宽 71 列（含左缩进 2）：多出列数均匀加到六处
-    # 双空格间距，文案不动，右端与框同列。
-    if [ "$extra" -gt 0 ]; then
-      local _parts=() _rest="$subtitle" _i _gap _joined=""
-      while case "$_rest" in *'  '*) true ;; *) false ;; esac; do
-        _parts+=("${_rest%%  *}"); _rest="${_rest#*  }"
-      done
-      _parts+=("$_rest")
-      for _i in "${!_parts[@]}"; do
-        if [ "$_i" -gt 0 ]; then
-          _gap=$((2 + extra / 6))
-          [ "$_i" -le $((extra % 6)) ] && _gap=$((_gap + 1))
-          printf -v _joined '%s%*s' "$_joined" "$_gap" ''
-        fi
-        _joined="$_joined${_parts[$_i]}"
-      done
-      subtitle="$_joined"
-    fi
+    # 副标题与 Logo/分隔线等宽（frame-2）、左右端对齐：两端
+    # 「VPS搭子 ·」「· v版本号」紧挨不动，中间文字分段均等
+    # 铺平拉长，间距按累计取整均匀分布，不集中在某一处。
+    local _left="VPS搭子 · " _right=" · v$(ui_version)"
+    local _units=(从新机开箱 到日常运维， 陪你把 VPS 用得更省心)
+    local _mid="" _i _gap _extra _gaps=$((${#_units[@]} - 1))
+    _extra=$((frame - 2 - $(ui_text_width "$_left") - $(ui_text_width "$_right")))
+    for _i in "${!_units[@]}"; do _extra=$((_extra - $(ui_text_width "${_units[$_i]}"))); done
+    [ "$_extra" -lt 0 ] && _extra=0
+    for _i in "${!_units[@]}"; do
+      if [ "$_i" -gt 0 ]; then
+        _gap=$(( (_i * _extra) / _gaps - ((_i - 1) * _extra) / _gaps ))
+        printf -v _mid '%s%*s' "$_mid" "$_gap" ''
+      fi
+      _mid="$_mid${_units[$_i]}"
+    done
+    subtitle="$_left$_mid$_right"
     # li 参考源码字形：七字母等高 5 行、共 69 列，
     # 与副标题/分隔线等宽；柔和蓝紫粉橙黄渐变按字母分段。
     # shellcheck disable=SC1003 # 字形反斜杠为单引号字面量
     ui_logo_line '  ' ' _    __' '    _____ ' '    _____ ' '    ____  ' '    _____ ' '    _____ ' '      _____'
-    ui_logo_line '  ' '| |  / /' '   / __  /' '   / ___/ ' '   / __ \ ' '   / __  /' '       // ' '     /_  _/'
+    ui_logo_line '  ' '| |  / /' '   / __  /' '   / ___/ ' '   / __ \ ' '   / __  /' '   /__  / ' '     /_  _/'
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '     //   ' '      / /  '
-    ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '   //     ' '    _/ /_  '
+    ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '     / /  ' '      / /  '
+    ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '     / /__' '    _/ /_  '
     ui_logo_line '  ' '|___/   ' '/_/       ' ' /____/   ' '/_____/   ' '/_/ /_/   ' '   /____/ ' '   /____/  '
     echo ""
     ui_gradient_line "$subtitle" 2
@@ -527,7 +526,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-6.1.4}"
+  echo "${VPSDAZI_VERSION:-6.1.5}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出

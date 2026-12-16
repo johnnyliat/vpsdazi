@@ -1,5 +1,5 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 6.1.4 一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 6.1.5 一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到独立版本目录、原子切换 current、
 #       切换后自检（--version + doctor），打开中文菜单。
@@ -27,9 +27,9 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="6.1.4"
+VPSDAZI_RELEASE_VERSION="6.1.5"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="275a72665c9c0234d568f9884a4e29b1741c73e2"
+VPSDAZI_PIN_COMMIT="9e59fac379cb567fbff5685d7198cbeb14fdbec8"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
@@ -37,7 +37,7 @@ MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
 README.md 6c902f267797a8f10b158706a8a7baeb9e1e93ef3b64ac8d8a6f6f73cdf06ce2
-bin/vpsdazi b50b98770a30a78729e22879731863ca2f640d5cd2ce42606c9436cbf8809b70
+bin/vpsdazi 7a1ab3a031bde2dbd97d18431232a172dcb1c87219d9f4cd15555da383184cf0
 catalog/locks.tsv cf40420c67d4e51fc2222f66eb2c96dd72d6f7e1553b65300deccac600bd223d
 catalog/tools.tsv cb6d26382d9a8f30c3dc9e4d74347a0ee7a1ee7b7729f69aa5070ba5d3b9ecdd
 core/commands.sh 96c1e9e132217eb6cca9a79ce0fbf657909fc895bea231426a325525cdd82cec
@@ -47,7 +47,7 @@ core/exec.sh bc9c5ebdbd94b8fa2c6a3cfe856f7e9a1c40831c084a28e4271a6507799d68d8
 core/rules.sh dc18e5c90b53e929cd47f6ce39f62d1aa692b2c2fa2efb316d8b7f87e9493d60
 core/state.sh fe82e54378a07a835fcd17ab5147984fe92d1d1fd1c9ae4b770d042693788833
 core/toolbox.sh 982118d55729b4475fd8889006cb629720a4d2865dbdd55049759466e3671e06
-core/ui.sh fc4cfe6416bd5399908b90144804dfe0ecd07f7e811c37b13c72f4038f543112
+core/ui.sh 3f74762bc599960fa403c96219faa6427e2153ba1b1514141816c6214792178e
 docs/ONECLICK_DESIGN.md 14bc6fc5fe77f6cedbfea2ca2cf47ee51d892b6c4c06044cf9a55620315dbcbb
 docs/TEST_MATRIX.md 7fafdd1900298079ea8529f60950912a9175cd5af398dd1339c063408b383230
 docs/V6_HANDOFF.md 9aa57a1718dadf0cfc98746b8fb66e0d27f9504ddbe1032a263387e25fc1bf51
