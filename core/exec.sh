@@ -2064,37 +2064,48 @@ _exec_ssh_chain_reset() {
   _EXEC_CHAIN_EXTRA_MISSING=""
 }
 
-# 实际监听检查：ss -tln 读监听端口集合。返回 0 预期端口全在听；
-# 1 ss 不可用/读不到（证据不明）；2 读到了但预期端口没在听（确证缺失）
+# 本机是否有全局 IPv4：纯 IPv6 机器只要求 IPv6 监听，不误杀；
+# 读不到证据时按有 IPv4 处理（宁可回滚，不放行 IPv4 连不上的假成功）
+_exec_has_global_ipv4() {
+  local out
+  out=$(ip -4 -o addr show scope global 2>/dev/null) || return 0
+  [ -n "$out" ]
+}
+# 实际监听检查：ss -tln 按地址族核对。返回 0 预期端口全在听且
+# IPv4 可达（本机有全局 IPv4 时须有非回环 IPv4 监听，[::] 单独
+# 不算——Ubuntu ssh.socket BindIPv6Only=ipv6-only 下 IPv4 会 refused，
+# li 真机实锤）；1 ss 不可用/读不到；2 确证缺失（含只有 IPv6）
 _exec_ssh_listen_check() {
-  local expected="$1" out rc ports p
-  # 端口未知/不合法：无法核对，返回 1（unknown）不回滚，不拿 unknown 当端口匹配
+  local expected="$1" out rc addrs p need_v4=yes
   case ",$expected," in
     *",unknown,"*|",," ) return 1 ;;
   esac
   case "$expected" in *[!0-9,]*) return 1 ;; esac
-  if ! command -v ss >/dev/null 2>&1; then
-    return 1
-  fi
+  command -v ss >/dev/null 2>&1 || return 1
   out=$(ss -tln 2>/dev/null); rc=$?
   [ "$rc" -eq 0 ] && [ -n "$out" ] || return 1
-  # ss 列位随参数变化（有无 Netid 列），按「地址:端口」词形提取监听端口，
-  # 只看每行第一个带端口的地址词（本地地址），不对端地址
-  ports=$(printf '%s\n' "$out" | awk 'NR>1 {
-      for (i=1; i<=NF; i++) if ($i ~ /:[0-9]+$/) { n=split($i,a,":"); print a[n]; break }
-    }' | sort -un | paste -sd, -)
-  [ -n "$ports" ] || return 1
+  _exec_has_global_ipv4 || need_v4=no
+  addrs=$(printf '%s\n' "$out" | awk 'NR>1 {
+      for (i=1; i<=NF; i++) if ($i ~ /:[0-9]+$/) { print $i; break }
+    }')
+  [ -n "$addrs" ] || return 1
   local old_ifs="${IFS-$' \t\n'}"
   IFS=','
   # shellcheck disable=SC2206
-  local -a want_ports=($expected)
+  local want_ports=($expected)
   IFS="$old_ifs"
   for p in "${want_ports[@]}"; do
     p=$(printf '%s' "$p" | tr -d ' ')
-    case ",$ports," in
-      *",$p,"*) ;;
-      *) return 2 ;;
-    esac
+    if [ "$need_v4" = yes ]; then
+      printf '%s\n' "$addrs" | awk -v p=":$p" '
+        substr($0, length($0)-length(p)+1) == p {
+          a=substr($0,1,length($0)-length(p))
+          if (a=="0.0.0.0" || a=="*") ok=1
+          else if (a ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && a !~ /^127\./) ok=1
+        } END { exit(ok?0:1) }' || return 2
+    else
+      printf '%s\n' "$addrs" | grep -Eq ":$p$" || return 2
+    fi
   done
   return 0
 }
@@ -3049,8 +3060,18 @@ _exec_ssh_safety_net_wait() { # module ports [keep-net]
     else
       ev=$(_exec_ssh_second_conn_evidence "$ports" any "$(_exec_target_user)" "$_ev_existing")
     fi
+    local _ev_retry=0
+    while [ "$ev" = "no" ] && [ "$_ev_retry" -lt 2 ]; do
+      _ev_retry=$((_ev_retry + 1)); sleep 1
+      if [ "$module" = "ssh-password-off" ] || [ "$(_d D_SSH_PASSWORD unknown)" = "no" ]; then
+        ev=$(_exec_ssh_second_conn_evidence "$ports" publickey "$(_exec_target_user)" "$_ev_existing")
+      else
+        ev=$(_exec_ssh_second_conn_evidence "$ports" any "$(_exec_target_user)" "$_ev_existing")
+      fi
+    done
     if [ "$ev" = "yes" ]; then
       _EXEC_SSH_SECOND_CONN="yes"
+      [ "$module" = "ssh-password-off" ] && _EXEC_SSH_KEY_VERIFIED=yes
       echo "程序已核对到新的成功登录，新连接验证通过。"
       if [ "${_EXEC_SSH_SYNTAX_OK:-}" != yes ] || [ "${_EXEC_SSH_EFFECTIVE_OK:-}" != yes ] || [ "${_EXEC_SSH_LISTEN_OK:-}" != yes ]; then
         _EXEC_SSH_TIMER_CANCELLED=no
@@ -3742,7 +3763,8 @@ _exec_ssh_close_old_offer() { # conf socket_mode old_ports new_port
     content="# vpsdazi：ssh.socket 只监听新端口（旧端口已关闭）
 [Socket]
 ListenStream=
-ListenStream=$new_port
+ListenStream=0.0.0.0:$new_port
+ListenStream=[::]:$new_port
 "
   else
     content="# vpsdazi：SSH 只监听新端口（旧端口已关闭）
@@ -3758,18 +3780,22 @@ Port $new_port
   fi
   if [ "$apply_ok" = "yes" ]; then
     if [ "$socket_mode" = "yes" ]; then
-      grep -qx "ListenStream=$new_port" "$conf" 2>/dev/null || eff_ok=no
+      grep -qFx "ListenStream=0.0.0.0:$new_port" "$conf" 2>/dev/null || eff_ok=no
+      grep -qFx "ListenStream=[::]:$new_port" "$conf" 2>/dev/null || eff_ok=no
       for p in "${olds[@]}"; do
         p=$(printf '%s' "$p" | tr -d ' ')
-        _exec_is_number "$p" && grep -qx "ListenStream=$p" "$conf" 2>/dev/null && eff_ok=no
+        _exec_is_number "$p" && grep -Eq "^ListenStream=(0\.0\.0\.0:|\[::\]:)?$p$" "$conf" 2>/dev/null && eff_ok=no
       done
       local _lo; _lo=$(systemctl show -p Listen --value "${_EXEC_SSH_SOCKET_UNIT:-ssh.socket}" 2>/dev/null)
       if [ -n "$_lo" ]; then
-        printf '%s\n' "$_lo" | grep -Eq "[: ]$new_port([[:space:]]|$)" || eff_ok=no
+        printf '%s\n' "$_lo" | grep -Eq "(^|[[:space:]])0\.0\.0\.0:$new_port([[:space:]]|$)" || eff_ok=no
+        printf '%s\n' "$_lo" | grep -Eq "(^|[[:space:]])\[::\]:$new_port([[:space:]]|$)" || eff_ok=no
         for p in "${olds[@]}"; do
           p=$(printf '%s' "$p" | tr -d ' ')
           _exec_is_number "$p" && printf '%s\n' "$_lo" | grep -Eq "[: ]$p([[:space:]]|$)" && eff_ok=no
         done
+      else
+        eff_ok=no
       fi
     else
       local _t; _t=$(sshd -T 2>/dev/null)
@@ -4256,10 +4282,12 @@ ListenStream=
 "
     for p in "${olds[@]}"; do
       p=$(printf '%s' "$p" | tr -d ' ')
-      _exec_is_number "$p" && content="${content}ListenStream=$p
+      _exec_is_number "$p" && content="${content}ListenStream=0.0.0.0:$p
+ListenStream=[::]:$p
 "
     done
-    content="${content}ListenStream=$new_port
+    content="${content}ListenStream=0.0.0.0:$new_port
+ListenStream=[::]:$new_port
 "
   else
     # Port 指令会累积；把旧端口也写进来，保证双监听（只写新端口会关掉默认旧端口）
@@ -4299,15 +4327,19 @@ ListenStream=
   fi
   local effective_ok=yes
   if [ "$socket_mode" = "yes" ]; then
-    grep -qx "ListenStream=$new_port" "$conf" 2>/dev/null || effective_ok=no
+    grep -qFx "ListenStream=0.0.0.0:$new_port" "$conf" 2>/dev/null || effective_ok=no
+    grep -qFx "ListenStream=[::]:$new_port" "$conf" 2>/dev/null || effective_ok=no
     # 合并验证：systemctl show -p Listen 实际生效监听含新旧端口
     local _listen_out; _listen_out=$(systemctl show -p Listen --value "$_EXEC_SSH_SOCKET_UNIT" 2>/dev/null)
     if [ -n "$_listen_out" ]; then
-      printf '%s\n' "$_listen_out" | grep -Eq "[: ]$new_port([[:space:]]|$)" || effective_ok=no
+      printf '%s\n' "$_listen_out" | grep -Eq "(^|[[:space:]])0\.0\.0\.0:$new_port([[:space:]]|$)" || effective_ok=no
+      printf '%s\n' "$_listen_out" | grep -Eq "(^|[[:space:]])\[::\]:$new_port([[:space:]]|$)" || effective_ok=no
+    else
+      effective_ok=no
     fi
     for p in "${olds[@]}"; do
       p=$(printf '%s' "$p" | tr -d ' ')
-      _exec_is_number "$p" && { grep -qx "ListenStream=$p" "$conf" 2>/dev/null || effective_ok=no; }
+      _exec_is_number "$p" && { grep -qFx "ListenStream=0.0.0.0:$p" "$conf" 2>/dev/null || effective_ok=no; grep -qFx "ListenStream=[::]:$p" "$conf" 2>/dev/null || effective_ok=no; }
     done
   else
     # sshd -T 双监听：旧+新端口都须在有效配置里
@@ -6977,10 +7009,15 @@ _exec_handover_text() {
   [ -z "${_EXEC_LOGIN_HOST:-}" ] || echo "本次连接地址：$_EXEC_LOGIN_HOST（候选/用户输入，以实际登录验证为准）"
   [ -z "${_EXEC_KEY_NAME:-}" ] || echo "本地私钥建议文件名：$_EXEC_KEY_NAME"
   echo "SSH 端口：$(_exec_val "$(_exec_ssh_ports_known)")"
-  echo "登录方式：密码登录 $(case "$(_d D_SSH_PASSWORD unknown)" in yes) echo 开着 ;; no) echo 已关闭 ;; *) echo 无法确认 ;; esac)；密钥登录 $(case "$(_d D_SSH_PUBKEY unknown)" in yes) echo 开着 ;; no) echo 没开 ;; *) echo 无法确认 ;; esac)（已保存的公钥有 $ak_n 把可用公钥，带限制的公钥不算）"
-  echo "下次登录：用 SSH 端口 $(_exec_val "$(_exec_ssh_ports_known)")$(case "$(_d D_SSH_PASSWORD unknown)" in no) echo '，密码已关，必须用密钥（私钥文件）登录，记好私钥放哪' ;; yes) echo '，密码登录还开着' ;; *) echo '，密码开关无法确认，先别关当前窗口，另开终端验证能登录再关' ;; esac)。"
+  local _pw_state _pk_state _login_port
+  _pw_state=$(_d D_SSH_PASSWORD unknown); _pk_state=$(_d D_SSH_PUBKEY unknown)
+  if [ "${_EXEC_SSH_KEY_VERIFIED:-}" = yes ]; then _pw_state=no; _pk_state=yes; fi
+  echo "登录方式：密码登录 $(case "$_pw_state" in yes) echo 开着 ;; no) echo 已关闭 ;; *) echo 无法确认 ;; esac)；密钥登录 $(case "$_pk_state" in yes) echo 开着 ;; no) echo 没开 ;; *) echo 无法确认 ;; esac)（已保存的公钥有 $ak_n 把可用公钥，带限制的公钥不算）"
+  _login_port="$(_exec_ssh_ports_known)"
+  case ",$_login_port," in *",${_EXEC_NEXT_SSH_NEW:-},"*) [ -n "${_EXEC_NEXT_SSH_NEW:-}" ] && _login_port="$_EXEC_NEXT_SSH_NEW" ;; esac
+  echo "下次登录：用 SSH 端口 $_login_port$(case "$_pw_state" in no) echo '，密码已关，必须用密钥（私钥文件）登录，记好私钥放哪' ;; yes) echo '，密码登录还开着' ;; *) echo '，密码开关无法确认，先别关当前窗口，另开终端验证能登录再关' ;; esac)。"
   local _login_cmd
-  if _login_cmd=$(_exec_ssh_login_example "$(_exec_ssh_ports_known)"); then
+  if _login_cmd=$(_exec_ssh_login_example "$_login_port"); then
     echo "登录命令：$_login_cmd"
   fi
   local _ufw_user_n="无法确认"
@@ -8066,6 +8103,7 @@ step_tcpfit() {
   echo "  [1] 一键调优（菜单默认回车，约 10 分钟）：自动测速找最佳参数，含基础调优、"
   echo "      网络加速（BBR）和流量整形；Swap 由 tcpfit 自己检测，小内存没 Swap 时结尾会问建多大（回车=默认大小，0=不建，以它提示为准），搭子不预建。"
   echo "      新机推荐一键调优；带宽不清楚时按工具当前提示选择自动检测，用途按实际使用场景选择。"
+  echo "      测速流量按实测带宽走：填的带宽和实际差很多时，实际消耗可能远超按填写值估算，流量计费先想清楚；装 iperf3 时可能有一段无输出等待，不要关窗口。"
   echo "  [2] 基础调优（约 1-2 分钟）：开网络加速（BBR）+ 基础网络参数，不建 Swap；"
   echo "      会自动探测带宽并做短测速（耗流量）。已有业务选这个；问用途和带宽时回车=自动探测。"
   echo "  [0] 退出 tcpfit 菜单，回到一条龙。一键调优跑完会自动退出回到一条龙；基础调优跑完按提示回菜单，再输 0 退出；"

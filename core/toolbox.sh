@@ -110,7 +110,7 @@ tool_iperf3_guard_begin() {
   if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v debconf-set-selections >/dev/null 2>&1; then
     echo "iperf3 iperf3/start_daemon boolean false" | debconf-set-selections 2>/dev/null || true
   fi
-  export DEBIAN_FRONTEND=noninteractive
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 }
 # 跑后收尾：输出一句结果说明；只停本次新启（原未启用/未运行、现已启用/运行或 5201 新监听）
 tool_iperf3_guard_end() {

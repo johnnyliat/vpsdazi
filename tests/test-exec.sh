@@ -214,12 +214,12 @@ case "$1" in
     esac
     ;;
   show)
-    case "$2" in
+    case "$*" in
       *Listen*)
         if [ -f "$FAKE_STATE/socket-listen" ]; then cat "$FAKE_STATE/socket-listen"; exit 0; fi
         _ov="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
         if [ -f "$_ov" ]; then
-          grep '^ListenStream=[0-9]' "$_ov" | sed 's/^ListenStream=/[::]:/;s/$/ (Stream)/'
+          grep '^ListenStream=' "$_ov" | grep -v '^ListenStream=$' | sed 's/^ListenStream=//;s/$/ (Stream)/'
         else
           echo '[::]:22 (Stream)'
         fi
@@ -404,7 +404,7 @@ case "$*" in
       fi
       sock="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
       if [ -f "$sock" ]; then
-        grep '^ListenStream=[0-9]' "$sock" | sed 's/^ListenStream=//' | while read -r port; do
+        grep '^ListenStream=' "$sock" | sed 's/^ListenStream=//;s/.*://' | sort -u | while read -r port; do
           echo "ESTAB 0 0 10.0.0.2:$port 203.0.113.9:$_dyn"
         done
       fi
@@ -419,8 +419,8 @@ echo "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process"
 portconf="$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
 sockconf="$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf"
 if [ -f "$sockconf" ] && [ ! -f "$FAKE_STATE/ss-missing-new-port" ]; then
-  grep '^ListenStream=[0-9]' "$sockconf" | sed 's/^ListenStream=//' | while read -r port; do
-    echo "LISTEN 0 128 0.0.0.0:$port 0.0.0.0:*"
+  grep '^ListenStream=' "$sockconf" | grep -v '^ListenStream=$' | sed 's/^ListenStream=//' | while read -r addr; do
+    echo "LISTEN 0 128 $addr ${addr%:*}:*"
   done
 elif [ -f "$portconf" ] && [ ! -f "$FAKE_STATE/ss-missing-new-port" ]; then
   grep '^Port ' "$portconf" | while read -r _ port; do
@@ -1220,9 +1220,11 @@ D_SSH_SOCKET=yes
 out=$(printf 'y\ny\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "0" "$rc" "ssh.socket override 改端口成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=" "socket override 先清默认"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=22" "socket override 保留旧端口"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=0.0.0.0:22" "socket override 保留旧端口 IPv4"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=[::]:22" "socket override 保留旧端口 IPv6"
 sock_port=$(grep -o "已选随机新端口：[0-9]*" <<<"$out" | grep -o "[0-9]*$")
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=$sock_port" "socket override 随机新端口"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=0.0.0.0:$sock_port" "socket override 随机新端口 IPv4"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=[::]:$sock_port" "socket override 随机新端口 IPv6"
 assert_file_contains "$FAKE_LOG" "systemctl daemon-reload" "socket override daemon-reload"
 assert_file_contains "$FAKE_LOG" "systemctl restart ssh.socket" "socket override 重启 socket"
 assert_contains "$out" "ssh.socket override" "socket override 说明"
@@ -1699,7 +1701,8 @@ reset_case
 D_FW=ufw-active; D_SSH_SOCKET=yes
 out=$(printf '2222\ny\n\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "0" "$rc" "ssh.socket override 改端口兼容"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=2222" "socket override 自选端口"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=0.0.0.0:2222" "socket override 自选端口 IPv4"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/override.conf" "ListenStream=[::]:2222" "socket override 自选端口 IPv6"
 
 reset_case
 out=$(
