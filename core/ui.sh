@@ -307,7 +307,8 @@ ui_logo() {
     # 文字逐字均等间距，拉长只在两个「·」前后加空格（四处
     # 对称均分），不往中间文字里塞大空隙。
     local _mid="从 新 机 开 箱 到 日 常 运 维，陪 你 把 VPS 用 得 更 省 心"
-    local _ver="v$(ui_version)" _extra _base _rem _g1 _g2 _g3 _g4
+    local _ver _extra _base _rem _g1 _g2 _g3 _g4
+    _ver="v$(ui_version)"
     # 两个「·」终端实际宽 1、ui_text_width 按 2 算，补回 2 列真等长
     _extra=$((frame - 2 + 2 - $(ui_text_width "VPS搭子") - $(ui_text_width "$_mid") - $(ui_text_width "$_ver") - 4))
     [ "$_extra" -lt 0 ] && _extra=0
