@@ -402,7 +402,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "6.1.6" ]; then ok "版本 6.1.6"; else bad "版本 6.1.6（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "6.1.7" ]; then ok "版本 6.1.7"; else bad "版本 6.1.7（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 if [ -n "$bin_ver" ] && grep -qF "$bin_ver" README.md; then bad "README 不绑定固定版本号 $bin_ver"; else ok "README 不绑定固定版本号"; fi
@@ -420,12 +420,12 @@ for w in 80 60 52 51 40; do
   if [ "$over" = "0" ]; then ok "Logo ${w}列不溢出"; else bad "Logo ${w}列不溢出（$over 行超宽）"; fi
 done
 out=$(COLUMNS=80 NO_COLOR=1 bash -c 'source core/ui.sh; ui_logo')
-assert_contains "Logo 副标题一行含版本" "$out" "VPS搭子· 从 新 机 开 箱 到 日 常 运 维，陪 你 把 VPS 用 得 更 省 心 ·v$bin_ver"
+assert_contains "Logo 副标题一行含版本" "$out" "VPS搭子 · 从 新 机 开 箱 到 日 常 运 维，陪 你 把 VPS 用 得 更 省 心 · v$bin_ver"
 assert_not_contains "Logo 版本不单独一行" "$out" "$(printf '\n  v%s\n' "$bin_ver")"
 assert_not_contains "Logo 无公共预览" "$out" "公共预览"
 assert_not_contains "副标题无旧文案" "$out" "陪您从新机"
 case "$out" in *$'\n\n  VPS搭子'*) ok "Logo 与副标题间有空行" ;; *) bad "Logo 与副标题间有空行" ;; esac
-case "$out" in *"更 省 心 ·v$bin_ver"$'\n  ─'*) ok "副标题紧跟分隔线无空行" ;; *) bad "副标题紧跟分隔线无空行" ;; esac
+case "$out" in *"更 省 心 · v$bin_ver"$'\n  ─'*) ok "副标题紧跟分隔线无空行" ;; *) bad "副标题紧跟分隔线无空行" ;; esac
 case "$out" in *$'\n\n  ─'*) bad "副标题与分隔线间无旧空行" ;; *) ok "副标题与分隔线间无旧空行" ;; esac
 if grep -q '48;2;0;70;45' core/ui.sh bin/vpsdazi; then bad "菜单编号无方框背景"; else ok "菜单编号无方框背景"; fi
 if grep -q '1;38;2;255;255;255' core/ui.sh; then ok "菜单推荐纯白粗体无背景"; else bad "菜单推荐纯白粗体无背景"; fi

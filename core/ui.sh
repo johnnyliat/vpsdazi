@@ -311,6 +311,7 @@ ui_logo() {
     _ver="v$(ui_version)"
     # 两个「·」终端实际宽 1、ui_text_width 按 2 算，补回 2 列真等长
     _extra=$((frame - 2 + 2 - $(ui_text_width "VPS搭子") - $(ui_text_width "$_mid") - $(ui_text_width "$_ver") - 4))
+    _extra=$((_extra + 2))
     [ "$_extra" -lt 0 ] && _extra=0
     _base=$((_extra / 4)); _rem=$((_extra % 4))
     _g1=$_base; _g2=$_base; _g3=$_base; _g4=$_base
@@ -323,10 +324,10 @@ ui_logo() {
     # 与副标题/分隔线等宽；柔和蓝紫粉橙黄渐变按字母分段。
     # shellcheck disable=SC1003 # 字形反斜杠为单引号字面量
     ui_logo_line '  ' ' _    __' '    _____ ' '    _____ ' '    ____  ' '    _____ ' '    _____ ' '      _____'
-    ui_logo_line '  ' '| |  / /' '   / __  /' '   / ___/ ' '   / __ \ ' '   / __  /' '  /__  /  ' '     /_  _/'
+    ui_logo_line '  ' '| |  / /' '   / __  /' '   / ___/ ' '   / __ \ ' '   / __  /' '   /__  / ' '     /_  _/'
     # shellcheck disable=SC1003 # 字形里的反斜杠是故意单引号字面量
-    ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '    / /   ' '      / /  '
-    ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '    / /__ ' '    _/ /_  '
+    ui_logo_line '  ' '| | / / ' '  / /_/ / ' '   \__ \  ' '  / / / / ' '  / /_/ / ' '     / /  ' '      / /  '
+    ui_logo_line '  ' '| |/ /  ' ' / ____/  ' '  ___/ /  ' ' / /_/ /  ' ' / / / /  ' '     / /__' '    _/ /_  '
     ui_logo_line '  ' '|___/   ' '/_/       ' ' /____/   ' '/_____/   ' '/_/ /_/   ' '   /____/ ' '   /____/  '
     echo ""
     ui_gradient_line "$subtitle" 2
@@ -525,7 +526,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-6.1.6}"
+  echo "${VPSDAZI_VERSION:-6.1.7}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
