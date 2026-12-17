@@ -15,6 +15,8 @@
   <a href="docs/beginner-guide.md"><img src="assets/link-guide.svg" alt="新手指南" height="24"></a><img src="assets/link-dot.svg" alt="" height="24"><a href="docs/recovery-guide.md"><img src="assets/link-recovery.svg" alt="备份与恢复" height="24"></a><img src="assets/link-dot.svg" alt="" height="24"><a href="CHANGELOG.md"><img src="assets/link-changelog.svg" alt="更新记录" height="24"></a><img src="assets/link-dot.svg" alt="" height="24"><a href="https://github.com/johnnyliat/vpsdazi/issues"><img src="assets/link-issues.svg" alt="问题反馈" height="24"></a>
 </p>
 
+---
+
 ## 快速开始
 
 通过 SSH 登录 VPS，以 root 身份执行下面的命令（普通用户可先运行 `sudo -i`）：
