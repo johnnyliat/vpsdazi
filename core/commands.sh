@@ -655,8 +655,111 @@ vpscmd_fw_ufw_rules() {
 # 目标地址成立，不是全来源全目标放行，也不遮蔽全来源流量；
 # Anywhere/(all) 目标带来源限定、多端口带来源/目标限定时同理，
 # 判 restricted-only，不判 none。
+# 来源/目标重叠判定（与 exec.sh _EXEC_UFW_OVERLAP_AWK 同逻辑，改一处须同步另一处）：
+# ov_overlap 1=重叠 0=不重叠 -1=无法判定；ov_covers 1=前者完全覆盖后者。
+# 受限 DENY 在受限 ALLOW 前且完全覆盖/无法判定 -> 该 ALLOW 不算存活放行；
+# 部分重叠仍有存活来源。安全网核验更严（任一重叠即失败），见 exec.sh。
+VPSCMD_UFW_OVERLAP_AWK='function ov_any(s) { return (s=="" || s=="any" || s=="Anywhere" || s=="Anywhere (v6)" || s=="0.0.0.0/0" || s=="::/0") }
+function ov_is4(s) { return (s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) }
+function ov_is6(s) { return (index(s,":")>0 && s ~ /^[0-9A-Fa-f:.]+(\/[0-9]+)?$/) }
+function ov4_range(s,   n,a,p,o,i,addr,blk,lo) {
+  n=split(s,a,"/"); p=(n==2 ? a[2]+0 : 32)
+  if (p<0 || p>32) return ""
+  if (split(a[1],o,".")!=4) return ""
+  addr=0
+  for (i=1;i<=4;i++) { if (o[i] !~ /^[0-9]+$/ || o[i]+0>255) return ""; addr=addr*256+o[i] }
+  blk=2^(32-p); lo=int(addr/blk)*blk
+  return lo " " (lo+blk-1) " " p
+}
+function ov6_parse(s,   n,a,p,addr,halves,nh,lg,rg,nl,nr,i,g,gn,hex,part,v4o) {
+  n=split(s,a,"/"); p=(n==2 ? a[2]+0 : 128)
+  if (p<0 || p>128) return ""
+  addr=tolower(a[1])
+  if (addr ~ /\./) {
+    n=split(addr,halves,":")
+    if (split(halves[n],v4o,".")!=4) return ""
+    for (i=1;i<=4;i++) if (v4o[i] !~ /^[0-9]+$/ || v4o[i]+0>255) return ""
+    halves[n]=sprintf("%x:%x", v4o[1]*256+v4o[2], v4o[3]*256+v4o[4])
+    addr=halves[1]; for (i=2;i<=n;i++) addr=addr ":" halves[i]
+  }
+  nh=split(addr,halves,"::")
+  if (nh>2) return ""
+  nl=0; nr=0; gn=0
+  if (nh==2) {
+    if (halves[1]!="") nl=split(halves[1],lg,":")
+    if (halves[2]!="") nr=split(halves[2],rg,":")
+    if (nl+nr>8) return ""
+    for (i=1;i<=nl;i++) g[++gn]=lg[i]
+    for (i=nl+nr+1;i<=8;i++) g[++gn]="0"
+    for (i=1;i<=nr;i++) g[++gn]=rg[i]
+  } else {
+    gn=split(addr,g,":")
+  }
+  if (gn!=8) return ""
+  hex=""
+  for (i=1;i<=8;i++) {
+    if (g[i] !~ /^[0-9a-f]{1,4}$/) return ""
+    part=g[i]; while (length(part)<4) part="0" part
+    hex=hex part
+  }
+  return hex " " p
+}
+function ov6_bitcmp(h1,h2,bits,   full,rem,i,d1,d2,div) {
+  full=int(bits/4); rem=bits%4
+  if (substr(h1,1,full)!=substr(h2,1,full)) return 0
+  if (rem==0) return 1
+  d1=index("0123456789abcdef",substr(h1,full+1,1))-1
+  d2=index("0123456789abcdef",substr(h2,full+1,1))-1
+  div=2^(4-rem)
+  return (int(d1/div)==int(d2/div))
+}
+function ov_overlap(a,b,   ra,rb,x,y) {
+  if (a==b) return 1
+  if (ov_is4(a) && ov_is4(b)) {
+    ra=ov4_range(a); rb=ov4_range(b); if (ra=="" || rb=="") return -1
+    split(ra,x," "); split(rb,y," ")
+    return (x[1]<=y[2] && y[1]<=x[2]) ? 1 : 0
+  }
+  if (ov_is6(a) && ov_is6(b)) {
+    ra=ov6_parse(a); rb=ov6_parse(b); if (ra=="" || rb=="") return -1
+    split(ra,x," "); split(rb,y," ")
+    return ov6_bitcmp(x[1],y[1],(x[2]<y[2]?x[2]:y[2]))
+  }
+  if ((ov_is4(a) && ov_is6(b)) || (ov_is6(a) && ov_is4(b))) return 0
+  return -1
+}
+function ov_covers(a,b,   ra,rb,x,y) {
+  if (a==b) return 1
+  if (ov_is4(a) && ov_is4(b)) {
+    ra=ov4_range(a); rb=ov4_range(b); if (ra=="" || rb=="") return -1
+    split(ra,x," "); split(rb,y," ")
+    return (x[1]<=y[1] && y[2]<=x[2]) ? 1 : 0
+  }
+  if (ov_is6(a) && ov_is6(b)) {
+    ra=ov6_parse(a); rb=ov6_parse(b); if (ra=="" || rb=="") return -1
+    split(ra,x," "); split(rb,y," ")
+    if (x[2]>y[2]) return 0
+    return ov6_bitcmp(x[1],y[1],x[2])
+  }
+  if ((ov_is4(a) && ov_is6(b)) || (ov_is6(a) && ov_is4(b))) return 0
+  return -1
+}
+function ov_dims_overlap(s1,d1,i1,s2,d2,i2,   r,unk) {
+  if (i1!="" && i2!="" && i1!=i2) return 0
+  unk=0
+  if (!ov_any(s1) && !ov_any(s2)) { r=ov_overlap(s1,s2); if (r==0) return 0; if (r<0) unk=1 }
+  if (!ov_any(d1) && !ov_any(d2)) { r=ov_overlap(d1,d2); if (r==0) return 0; if (r<0) unk=1 }
+  return unk ? -1 : 1
+}
+function ov_dims_covers(s1,d1,i1,s2,d2,i2,   r,unk) {
+  if (i1!="" && i1!=i2) return 0
+  unk=0
+  if (!ov_any(s1)) { if (ov_any(s2)) return 0; r=ov_covers(s1,s2); if (r==0) return 0; if (r<0) unk=1 }
+  if (!ov_any(d1)) { if (ov_any(d2)) return 0; r=ov_covers(d1,d2); if (r==0) return 0; if (r<0) unk=1 }
+  return unk ? -1 : 1
+}'
 vpscmd_ufw_parse_engine() { # port proto active|inactive [v6only] rules|classify|scan
-  awk -v port="$1" -v proto="$2" -v mode="$3" -v v6only="${4:-}" -v omode="${5:-rules}" '
+  awk -v port="$1" -v proto="$2" -v mode="$3" -v v6only="${4:-}" -v omode="${5:-rules}" "$VPSCMD_UFW_OVERLAP_AWK"'
     function covers(tgt,   base,p,n,parts,rparts,i,seg) {
       if ((tgt=="OpenSSH" || tgt=="ssh") && port==22 && proto=="tcp") return "exact"
       if (tgt=="Anywhere" || tgt=="(all)") return "covering"
@@ -694,6 +797,12 @@ vpscmd_ufw_parse_engine() { # port proto active|inactive [v6only] rules|classify
     }
     function verdict(a,tgt,form) {
       done=1
+      if ((a=="DENY" || a=="REJECT") && r_allow_seen) {
+        # 受限放行在全来源拒绝之前首匹配存活，不判 blocked
+        if (omode=="classify") { print "restricted-only " r_kind " " r_tgt " " r_form; exit 0 }
+        print tolower(a) " " tgt " " form
+        exit 1
+      }
       if (omode=="classify") {
         print ((a=="ALLOW"||a=="LIMIT") ? "anywhere" : "blocked") " " tolower(a) " " tgt " " form
         exit 0
@@ -702,8 +811,10 @@ vpscmd_ufw_parse_engine() { # port proto active|inactive [v6only] rules|classify
       if (a=="ALLOW" || a=="LIMIT") exit 0
       exit 3
     }
-    function relevant(a,tgt,form,restricted) {
+    function relevant(a,tgt,form,restricted,rsrc,rdst,riface,   di,alive) {
       if (form=="") return
+      # on lo 只决定回环流量，不证明外部放行/拒绝（与 iptables 同口径）
+      if (riface=="lo") return
       if (omode=="scan") {
         if (!restricted && (a=="ALLOW" || a=="LIMIT")) {
           if (form=="covering" && covering=="") covering=tgt
@@ -712,10 +823,14 @@ vpscmd_ufw_parse_engine() { # port proto active|inactive [v6only] rules|classify
         return
       }
       if (restricted) {
-        if ((a=="ALLOW" || a=="LIMIT") && !r_allow_seen) {
-          r_allow_seen=1; r_kind=tolower(a); r_tgt=tgt; r_form=form
-        } else if (!r_seen) {
-          r_seen=1; r2_kind=tolower(a); r2_tgt=tgt; r2_form=form
+        if (a=="DENY" || a=="REJECT") {
+          nd++; deny_src[nd]=rsrc; deny_dst[nd]=rdst; deny_if[nd]=riface
+          if (!r_seen) { r_seen=1; r2_kind=tolower(a); r2_tgt=tgt; r2_form=form }
+        } else if (!r_allow_seen) {
+          alive=1
+          for (di=1;di<=nd;di++) if (ov_dims_covers(deny_src[di],deny_dst[di],deny_if[di],rsrc,rdst,riface)!=0) alive=0
+          if (alive) { r_allow_seen=1; r_kind=tolower(a); r_tgt=tgt; r_form=form }
+          else if (!r_seen) { r_seen=1; r2_kind="deny"; r2_tgt=tgt; r2_form=form }
         }
         return
       }
@@ -734,16 +849,16 @@ vpscmd_ufw_parse_engine() { # port proto active|inactive [v6only] rules|classify
         if ($2=="route") next
         a=toupper($2)
         if (a!="ALLOW" && a!="LIMIT" && a!="DENY" && a!="REJECT") next
-        restricted=0; tgt=""; pspec=""; skip=0
+        restricted=0; tgt=""; pspec=""; skip=0; rsrc="any"; rdst="any"; riface=""
         for (i=3;i<=NF;i++) {
           t=$i
           if (t=="comment") break
           else if (t=="in") continue
           else if (t=="out") { skip=1; break }
-          else if (t=="on") { restricted=1; i++ }
+          else if (t=="on") { restricted=1; riface=$(i+1); i++ }
           else if (t=="proto") { pspec=$(i+1); i++ }
-          else if (t=="from") { if ($(i+1)!="any") restricted=1; i++ }
-          else if (t=="to") { if ($(i+1)!="any") restricted=1; i++ }
+          else if (t=="from") { rsrc=$(i+1); if (rsrc!="any") restricted=1; i++ }
+          else if (t=="to") { rdst=$(i+1); if (rdst!="any") restricted=1; i++ }
           else if (t=="port" || t=="app") { tgt=$(i+1); i++ }
           else if (t=="log" || t=="log-all") continue
           else if (tgt=="") tgt=t
@@ -753,7 +868,7 @@ vpscmd_ufw_parse_engine() { # port proto active|inactive [v6only] rules|classify
         if (tgt=="") { tgt="(all)"; form="covering" }
         else form=covers(tgt)
         cur_bare=(tgt==port && pspec=="")
-        relevant(a, tgt, form, restricted)
+        relevant(a, tgt, form, restricted, rsrc, rdst, riface)
         next
       }
       # active: [ 1] 22/tcp ALLOW IN Anywhere / 22 (v6) DENY IN Anywhere (v6)
@@ -775,10 +890,10 @@ vpscmd_ufw_parse_engine() { # port proto active|inactive [v6only] rules|classify
       # To 列逐 token 解析：目标 IP / Anywhere/(all) / 端口规格 /
       # (v6) / 应用名注释 / on 接口限定。目标 IP 是目标限定，
       # 与来源限定同判 restricted-only，绝不算全来源放行。
-      tgt=""; dest_ip=""; to_v6=0; other_port=0
+      tgt=""; dest_ip=""; to_v6=0; other_port=0; riface=""
       for (i=1;i<ai;i++) {
         t=$i
-        if (t=="on") { restricted=1; i++; continue }
+        if (t=="on") { restricted=1; riface=$(i+1); i++; continue }
         if (t=="(v6)") { to_v6=1; continue }
         if (t=="(all)" || t=="Anywhere") { if (tgt=="") tgt=t; continue }
         if (is_ip(t)) { dest_ip=t; restricted=1; continue }
@@ -799,7 +914,7 @@ vpscmd_ufw_parse_engine() { # port proto active|inactive [v6only] rules|classify
         if (v6only=="" && isv6) next
       }
       cur_bare=(tgt==port && dest_ip=="")
-      relevant(a, tgt, form, restricted)
+      relevant(a, tgt, form, restricted, src, dest_ip, riface)
     }
     END {
       if (done) exit
@@ -899,7 +1014,7 @@ vpscmd_ufw_default_in() {
 VPSCMD_V6_TUPLE_CLASS="unknown"; VPSCMD_V6_TUPLE_FORM=""; VPSCMD_V6_TUPLE_TARGET=""
 # tuple 全表/首匹配共用 awk：omode=classify|scan，输出同解析器。
 vpscmd_ufw_v6_tuple_parse() { # <文件> <端口> <tcp|udp> classify|scan
-  awk -v port="$2" -v proto="$3" -v omode="$4" '
+  awk -v port="$2" -v proto="$3" -v omode="$4" "$VPSCMD_UFW_OVERLAP_AWK"'
     function dport_form(dp,   n,parts,rparts,i,seg) {
       if (dp=="any") return "covering"
       if (dp ~ /^[0-9]+$/) return (dp+0==port+0) ? "exact" : ""
@@ -942,13 +1057,23 @@ vpscmd_ufw_v6_tuple_parse() { # <文件> <端口> <tcp|udp> classify|scan
         }
         next
       }
+      iface=""; if (dir ~ /^in_/) iface=substr(dir,4)
       if (!anywhere) {
-        if ((act=="allow" || act=="limit") && !r_allow_seen) {
-          r_allow_seen=1; r_kind=act; r_tgt=tgt; r_form=form
-        } else if (!r_seen) { r_seen=1; r2_kind=act; r2_tgt=tgt; r2_form=form }
+        if (act=="deny" || act=="reject") {
+          nd++; deny_src[nd]=src; deny_dst[nd]=dst; deny_if[nd]=iface
+          if (!r_seen) { r_seen=1; r2_kind=act; r2_tgt=tgt; r2_form=form }
+        } else if (!r_allow_seen) {
+          alive=1
+          for (di=1;di<=nd;di++) if (ov_dims_covers(deny_src[di],deny_dst[di],deny_if[di],src,dst,iface)!=0) alive=0
+          if (alive) { r_allow_seen=1; r_kind=act; r_tgt=tgt; r_form=form }
+          else if (!r_seen) { r_seen=1; r2_kind="deny"; r2_tgt=tgt; r2_form=form }
+        }
         next
       }
       done=1
+      if ((act=="deny" || act=="reject") && r_allow_seen) {
+        print "restricted-only " r_kind " " r_tgt " " r_form; exit
+      }
       print ((act=="allow"||act=="limit") ? "anywhere" : "blocked") " " act " " tgt " " form
       exit
     }
@@ -1831,6 +1956,10 @@ vpscmd_fw_ufw_enable() {
   state=$(vpscmd_ufw_state)
   if [ "$state" = "active" ]; then
     echo "UFW 已经启用（重新查询状态为已启用），不用重复启用。"
+    local _jump0; _jump0=$(detect_ufw_input_jump_state "$([ "$(detect_ufw_ipv6_cfg "$(vpscmd_sys_path /etc/default/ufw)")" = "yes" ] && echo both || echo v4)")
+    if [ "$_jump0" != "ok" ]; then
+      ui_notice "严重警告：UFW 显示已启用，但 INPUT 跳转链核验未通过（$_jump0），status 的放行行可能不被遍历、入站可能全断或不设防。不要关当前窗口，手动核对 iptables -S INPUT（须有 -j ufw-before-input）与 ip6tables -S INPUT（须有 -j ufw6-before-input）。"
+    fi
     local _boot_note0
     _boot_note0=$(vpscmd_ufw_boot_note)
     if [ -n "$_boot_note0" ]; then
@@ -2051,6 +2180,16 @@ vpscmd_fw_ufw_enable() {
     if [ -n "$v6_missing" ]; then
       state_mutation_unlock
       vpscmd_result partial "UFW 已启用，但 SSH 的 IPv6 放行行缺失：${v6_missing}。经 IPv6 登录可能失联，不要关当前窗口；10 分钟安全网保留（会自动关闭 UFW），先在本窗口补放行并验证，确认保留后运行 vpsdazi history 选 7 由程序取消安全网（不要只停 timer）。${_boot_note}"
+      ufw status verbose 2>/dev/null | head -n 20
+      return 0
+    fi
+    # INPUT 跳转核验：status active+ALLOW 行不证明规则被遍历
+    # （手动删跳转后 enable 不补跳转，真机实测）；缺失/读不到保留
+    # 安全网标 partial，不靠新连接假验证后取消安全网。
+    local _jump_st; _jump_st=$(detect_ufw_input_jump_state "$([ "$ipv6_cfg" = "yes" ] && echo both || echo v4)")
+    if [ "$_jump_st" != "ok" ]; then
+      state_mutation_unlock
+      vpscmd_result partial "UFW 显示已启用，但 INPUT 跳转链核验未通过（$_jump_st），status 的放行行可能不被遍历。不要关当前窗口；10 分钟安全网保留（会自动关闭 UFW），先手动核对 iptables -S INPUT（须有 -j ufw-before-input）与 ip6tables -S INPUT（须有 -j ufw6-before-input），跳转恢复并验证新连接后运行 vpsdazi history 选 7 由程序取消安全网（不要只停 timer）。${_boot_note}"
       ufw status verbose 2>/dev/null | head -n 20
       return 0
     fi

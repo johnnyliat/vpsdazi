@@ -167,6 +167,9 @@ case "$1" in
       fail2ban|fail2ban.service)
         v=$(cat "$FAKE_STATE/fail2ban-enabled" 2>/dev/null || echo enabled); echo "$v"
         [ "$v" = enabled ] && exit 0; exit 1 ;;
+      ufw|ufw.service)
+        v=$(cat "$FAKE_STATE/ufw-enabled" 2>/dev/null || echo enabled); echo "$v"
+        [ "$v" = enabled ] && exit 0; exit 1 ;;
     esac
     echo enabled; exit 0 ;;
   is-active)
@@ -275,6 +278,12 @@ case "$*" in
   *"vpsdazi-safety-check.service"*)
     case "$1" in enable) touch "$FAKE_STATE/boot-check-enabled" ;; disable) rm -f "$FAKE_STATE/boot-check-enabled" ;; esac
     ;;
+  *"ufw"*)
+    case "$1" in
+      enable) [ -f "$FAKE_STATE/fail-systemctl-enable-ufw" ] && exit 1; echo enabled > "$FAKE_STATE/ufw-enabled" ;;
+      disable) [ -f "$FAKE_STATE/fail-systemctl-disable-ufw" ] && exit 1; echo disabled > "$FAKE_STATE/ufw-enabled" ;;
+    esac
+    ;;
   *zram*)
     mkdir -p "$VPSDAZI_SYSROOT/proc"
     if [ "$1" = "start" ]; then
@@ -285,15 +294,95 @@ esac
 exit 0
 EOF
 
+make_fake iptables <<'EOF'
+#!/bin/sh
+echo "iptables $*" >> "$FAKE_LOG"
+[ -f "$FAKE_STATE/ipt-fail" ] && exit 1
+case "$*" in
+  "-S INPUT"|"-S")
+    if [ "$(cat "$FAKE_STATE/ufw-active" 2>/dev/null)" = "1" ]; then
+      echo "-P INPUT DROP"
+      [ -f "$FAKE_STATE/ipt-no-jump" ] || echo "-A INPUT -j ufw-before-input"
+    else
+      echo "-P INPUT ACCEPT"
+    fi
+    [ "$*" = "-S" ] && { echo "-P FORWARD ACCEPT"; echo "-P OUTPUT ACCEPT"; }
+    exit 0 ;;
+  "-t nat -S") exit 1 ;;
+  "-C "*) exit 1 ;;
+  *) exit 0 ;;
+esac
+EOF
+make_fake ip6tables <<'EOF'
+#!/bin/sh
+echo "ip6tables $*" >> "$FAKE_LOG"
+[ -f "$FAKE_STATE/ip6-fail" ] && exit 1
+case "$*" in
+  "-S INPUT"|"-S")
+    if [ "$(cat "$FAKE_STATE/ufw-active" 2>/dev/null)" = "1" ]; then
+      echo "-P INPUT DROP"
+      [ -f "$FAKE_STATE/ip6-no-jump" ] || echo "-A INPUT -j ufw6-before-input"
+    else
+      echo "-P INPUT ACCEPT"
+    fi
+    [ "$*" = "-S" ] && { echo "-P FORWARD ACCEPT"; echo "-P OUTPUT ACCEPT"; }
+    exit 0 ;;
+  "-t nat -S") exit 1 ;;
+  "-C "*) exit 1 ;;
+  *) exit 0 ;;
+esac
+EOF
+
 make_fake ufw <<'EOF'
 #!/bin/sh
 echo "ufw $*" >> "$FAKE_LOG"
 active=$(cat "$FAKE_STATE/ufw-active" 2>/dev/null || echo 0)
 case "$1" in
+  show)
+    # ufw show added：已保存规则（inactive 也列），双栈 exact 只列一条
+    [ "$2" = "added" ] || exit 1
+    [ -f "$FAKE_STATE/fail-ufw-show-added" ] && exit 1
+    awk '
+      {
+        line=$0; sub(/[[:space:]]#.*$/, "", line); $0=line
+        ai=0; for(i=1;i<=NF;i++) if($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT"){ai=i;break}
+        if(!ai) next
+        act=tolower($ai); ss=ai+1; if($(ai+1)=="IN"||$(ai+1)=="OUT"||$(ai+1)=="FWD") ss=ai+2
+        src=""; for(i=ss;i<=NF;i++) src=src (src==""?"":" ") $i
+        tgt=""; dest=""; app=""
+        for(i=1;i<ai;i++){
+          if($i=="(v6)") continue
+          if($i=="on"){i++;continue}
+          if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/ || $i ~ /:/){dest=$i;continue}
+          if($i=="Anywhere"||$i=="(all)"){tgt="(all)";continue}
+          if($i ~ /^[0-9,:]+(\/(tcp|udp))?$/){tgt=$i;continue}
+          app=app (app==""?"":" ") $i
+        }
+        if(app!="" && tgt=="") tgt=app
+        key=act"|"tgt"|"src"|"dest
+        gsub(/ \(v6\)/,"",key)
+        if(seen[key]++) next
+        if(src=="Anywhere" || src=="Anywhere (v6)"){
+          if(tgt=="(all)") print "ufw " act " from any to any"
+          else if(dest!="") {
+            if(tgt ~ /\//){split(tgt,a,"/"); print "ufw " act " from any to " dest " port " a[1] " proto " a[2]}
+            else print "ufw " act " from any to " dest " port " tgt
+          }
+          else if(app!="") print "ufw " act " \x27" app "\x27"
+          else print "ufw " act " " tgt
+        } else {
+          if(tgt=="(all)") print "ufw " act " from " src " to any"
+          else if(tgt ~ /\//){split(tgt,a,"/"); print "ufw " act " from " src " to any port " a[1] " proto " a[2]}
+          else if(tgt ~ /^[0-9,:]+$/) print "ufw " act " from " src " to any port " tgt
+          else print "ufw " act " from " src " to any app \x27" tgt "\x27"
+        }
+      }' "$FAKE_STATE/ufw-rules" 2>/dev/null
+    ;;
   status)
+    [ -f "$FAKE_STATE/fail-ufw-status" ] && exit 1
     if [ "$active" = "1" ]; then echo "Status: active"; else echo "Status: inactive"; fi
     if [ "$2" = "verbose" ] && [ "$active" = "1" ]; then
-      echo "Default: deny (incoming), allow (outgoing), disabled (routed)"
+      echo "Default: $(cat "$FAKE_STATE/ufw-default-in" 2>/dev/null || echo deny) (incoming), allow (outgoing), disabled (routed)"
     fi
     if [ "$2" = "numbered" ]; then
       awk '{ printf "[%2d] %s\n", NR, $0 }' "$FAKE_STATE/ufw-rules" 2>/dev/null
@@ -313,11 +402,20 @@ case "$1" in
   default) [ -f "$FAKE_STATE/fail-ufw-default" ] && exit 1 ;;
   --force)
     if [ "$2" = "delete" ]; then
-      # ufw --force delete 编号：删该编号的原始规则行
       [ -f "$FAKE_STATE/fail-ufw-delete" ] && exit 1
+      case "$3" in
+        allow|limit|deny|reject)
+          # ufw --force delete allow PORT/proto：规格删，双栈 exact 一并删
+          _act=$(printf '%s' "$3" | tr 'a-z' 'A-Z')
+          awk -v t="$4" -v a="$_act" 'BEGIN{d=0} ($1==t && $2==a) || ($1==t && $2=="(v6)" && $3==a) {d=1; next} {print} END{exit(d?0:1)}' \
+            "$FAKE_STATE/ufw-rules" > "$FAKE_STATE/ufw-rules.tmp" 2>/dev/null
+          _rc=$?; mv "$FAKE_STATE/ufw-rules.tmp" "$FAKE_STATE/ufw-rules"; exit $_rc ;;
+      esac
+      # ufw --force delete 编号：删该编号的原始规则行
       awk -v n="$3" 'NR != n' "$FAKE_STATE/ufw-rules" > "$FAKE_STATE/ufw-rules.tmp" 2>/dev/null || true
       mv "$FAKE_STATE/ufw-rules.tmp" "$FAKE_STATE/ufw-rules"
     elif [ "$2" = "enable" ]; then
+      if [ -f "$FAKE_STATE/fail-ufw-enable-once" ]; then rm -f "$FAKE_STATE/fail-ufw-enable-once"; echo 0 > "$FAKE_STATE/ufw-active"; echo "ERROR: problem running ufw-init once (simulated)" >&2; exit 1; fi
       if [ -f "$FAKE_STATE/fail-ufw-enable" ]; then echo "ERROR: problem running ufw-init (simulated)" >&2; exit 1; fi
       echo 1 > "$FAKE_STATE/ufw-active"
     fi
@@ -327,10 +425,11 @@ case "$1" in
     [ -f "$FAKE_STATE/fail-ufw-delete" ] && exit 1
     case "$2" in
       ''|*[!0-9]*)
-        # 旧规格 ufw delete allow PORT/tcp（保留兼容，生产代码已不用）
-        _port=$(printf '%s' "$3" | sed 's|/.*||')
-        awk -v p="$_port" 'BEGIN{d=0} !d && ($1==p || $1==p"/tcp") && /ALLOW/ {d=1; next} {print}' \
-          "$FAKE_STATE/ufw-rules" > "$FAKE_STATE/ufw-rules.tmp" 2>/dev/null || true
+        # 规格删 ufw delete allow PORT/tcp：双栈 exact 一并删
+        _act=$(printf '%s' "$2" | tr 'a-z' 'A-Z')
+        awk -v t="$3" -v a="$_act" 'BEGIN{d=0} ($1==t && $2==a) || ($1==t && $2=="(v6)" && $3==a) {d=1; next} {print} END{exit(d?0:1)}' \
+          "$FAKE_STATE/ufw-rules" > "$FAKE_STATE/ufw-rules.tmp" 2>/dev/null
+        _rc=$?; mv "$FAKE_STATE/ufw-rules.tmp" "$FAKE_STATE/ufw-rules"; exit $_rc
         ;;
       *)
         awk -v n="$2" 'NR != n' "$FAKE_STATE/ufw-rules" > "$FAKE_STATE/ufw-rules.tmp" 2>/dev/null || true
@@ -511,7 +610,7 @@ if [ "$1" = "get" ]; then
       exit 255 ;;
     actions)
       _act=""
-      [ -f "$_jail" ] && _act=$(sed -n 's/^banaction = //p' "$_jail" | head -1 | sed 's/\[.*$//')
+      [ -f "$_jail" ] && _act=$(sed -n 's/^[[:space:]]*banaction[[:space:]]*=[[:space:]]*//p' "$_jail" | head -1 | sed 's/\[.*$//;s/[[:space:]]*$//')
       [ -n "$_act" ] || _act="iptables-multiport"
       echo "The jail sshd has the following actions:"
       echo "$_act"
@@ -741,7 +840,13 @@ _f2b_ipt_verified_fake() {
 echo "iptables $*" >> "$FAKE_LOG"
 case "$*" in
   "-S f2b-sshd") echo "-N f2b-sshd"; echo "-A f2b-sshd -j RETURN"; exit 0 ;;
-  "-S INPUT") echo "-P INPUT ACCEPT"; echo "-A INPUT -p tcp -m multiport --dports 22,2222,27182 -j f2b-sshd"; exit 0 ;;
+  "-S INPUT") echo "-P INPUT ACCEPT"
+    if grep -q 'banaction = iptables-allports' "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" 2>/dev/null; then
+      echo "-A INPUT -p tcp -j f2b-sshd"
+    else
+      echo "-A INPUT -p tcp -m multiport --dports 22,2222,27182 -j f2b-sshd"
+    fi
+    exit 0 ;;
   "-C INPUT"*) exit 0 ;;
 esac
 exit 0
@@ -796,7 +901,7 @@ reset_case() {
   _EXEC_LOGIN_HOST=""; _EXEC_KEY_DEVICE=""; _EXEC_KEY_NAME=""; _EXEC_KEY_EXPECT_FP=""; _EXEC_LOGIN_EXTERNAL_PORT=""; _EXEC_PUBLIC_HOST=""
   _EXEC_BIZ_LISTENERS=""; _EXEC_BIZ_SERVICES=""; _EXEC_BIZ_VERDICT=""; _EXEC_BIZ_DETAIL=""
   _EXEC_SNAPSHOT_DIR=""; _EXEC_SNAPSHOT_ID=""; _EXEC_SNAPSHOT_ERROR=""; _EXEC_HANDOVER_PATH=""
-  rm -f "$FAKEBIN/unattended-upgrade" "$FAKEBIN/iptables" "$FAKEBIN/ip6tables" "$FAKEBIN/nft"
+  rm -f "$FAKEBIN/unattended-upgrade" "$FAKEBIN/nft"
 }
 
 seed_base_except() {
@@ -1395,17 +1500,18 @@ assert_eq "2" "$rc" "UFW 无输入 EOF 按跳过不启用"
 
 # ---------- step_fail2ban ----------
 reset_case
+rm -f "$FAKEBIN/iptables" "$FAKEBIN/ip6tables"; hash -r  # 全新无后端工具场景
 export SSH_CONNECTION="203.0.113.7 51000 198.51.100.2 22"
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 assert_eq "0" "$rc" "Fail2ban 成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 22" "Fail2ban jail 匹配实际 SSH 端口"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "backend = systemd" "Fail2ban backend=systemd"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-multiport" "Fail2ban 全新无后端工具时选 nft（与将装的包一致）"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-allports" "Fail2ban 全新无后端工具时选 nft allports（与将装的包一致）"
 assert_file_contains "$FAKE_LOG" "nftables" "Fail2ban 封禁后端工具 nftables 一并安装"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "maxretry = 10" "Fail2ban 温和档 maxretry=10"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "findtime = 600" "Fail2ban 温和档 findtime=600（10 分钟）"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "bantime = 3600" "Fail2ban 温和档 bantime=3600（1 小时）"
-assert_contains "$out" "10 分钟内 10 次失败封 1 小时" "Fail2ban 说明温和档"
+assert_contains "$out" "封禁该 IP 访问本机全部端口 1 小时" "Fail2ban 说明温和档（nft allports 直接封 IP）"
 assert_file_contains "$FAKE_LOG" "python3-systemd" "Fail2ban 按需装 python3-systemd"
 if grep '^ignoreip =' "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" | grep -q "203.0.113.7"; then not_ok "Fail2ban 动态 IP 不写永久白名单"; else ok "Fail2ban 动态 IP 不写永久白名单"; fi
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "ignorecommand = test \"<ip>\" = \"203.0.113.7\"" "Fail2ban 临时保护只在 ignorecommand"
@@ -1424,7 +1530,7 @@ assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "
 reset_case
 D_FW=nftables
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-multiport" "Fail2ban banaction 兼容 nftables"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-allports" "Fail2ban banaction 兼容 nftables allports"
 reset_case
 touch "$FAKE_STATE/fail-fail2ban-status"
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
@@ -1974,6 +2080,7 @@ reset_case
 D_SSH_PASSWORD=unknown
 plan_out=$(plan_actions)
 assert_contains "$plan_out" "unknown|fail2ban" "Fail2ban 认证不明计划 unknown 先查"
+rm -f "$FAKEBIN/iptables" "$FAKEBIN/ip6tables"; hash -r  # 全新无后端工具场景
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 assert_eq "0" "$rc" "Fail2ban 认证不明也按实际端口自动配"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 22" "Fail2ban 自动配实际端口"
@@ -1985,6 +2092,7 @@ reset_case
 D_FAIL2BAN=active
 mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
 printf '# vpsdazi：SSH 防护\n[sshd]\nenabled = true\nport = 22\nbackend = systemd\nbanaction = iptables-multiport\nmaxretry = 5\nbantime = 1h\nignoreip = 127.0.0.1/8 ::1\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+_f2b_ipt_verified_fake
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 assert_eq "0" "$rc" "Fail2ban 旧 vpsdazi jail 更新成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "findtime = 600" "Fail2ban 旧 jail 补 findtime=600"
@@ -2421,13 +2529,14 @@ assert_file_contains "$FAKE_LOG" "fail2ban-client get sshd actions" "A2 先查ac
 assert_file_contains "$FAKE_LOG" "action iptables-multiport port" "A2 再逐action查port"
 # A2 写后验证同样走真实接口；nft/iptables banaction 带 actionstart_on_demand=false
 reset_case
+rm -f "$FAKEBIN/iptables" "$FAKEBIN/ip6tables"; hash -r  # 全新无后端工具场景
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 assert_eq "0" "$rc" "A2 新写jail写后验证走actions接口成功"
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-multiport[actionstart_on_demand=false]" "A2 默认nft banaction带on_demand=false"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-allports[actionstart_on_demand=false]" "A2 默认nft banaction带on_demand=false"
 reset_case
 D_FW=nftables
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
-assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-multiport[actionstart_on_demand=false]" "A2 nftables banaction带on_demand=false"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-allports[actionstart_on_demand=false]" "A2 nftables banaction带on_demand=false"
 reset_case
 echo 1 > "$FAKE_STATE/ufw-active"; D_FW=ufw-active
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
@@ -2693,6 +2802,7 @@ assert_contains "$out" "STATE:partial" "5.0 tcpfit 失败记部分完成"
 reset_case
 D_SSH_PASSWORD=no; D_FAIL2BAN=inactive
 _EXEC_STEP_CONFIRMED="yes"
+rm -f "$FAKEBIN/iptables" "$FAKEBIN/ip6tables"; hash -r  # 全新无后端工具场景
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 _EXEC_STEP_CONFIRMED=""
 assert_eq "0" "$rc" "5.0 密码已关主动选装 Fail2ban 真执行"
@@ -3094,7 +3204,7 @@ out=$(
 ); rc=$?
 assert_eq "0" "$rc" "5.1.1 密码已关一条龙成功"
 assert_contains "$out" "[1] 安装并启用（推荐，回车选它）" "5.1.1 Fail2ban 默认推荐安装"
-assert_contains "$out" "10 分钟内 10 次失败封 1 小时" "5.1.1 Fail2ban 参数讲清"
+assert_contains "$out" "封禁该 IP 访问本机全部端口 1 小时" "5.1.1 Fail2ban 参数讲清"
 assert_contains "$out" "白名单只含回环与已有 ignoreip" "5.1.1 Fail2ban 白名单讲清"
 assert_contains "$out" "当前 IP 不写永久白名单" "5.1.1 Fail2ban 当前 IP 不永久白名单"
 assert_contains "$out" "封错会把自己挡在门外" "5.1.1 Fail2ban 封错风险讲清"
@@ -3692,18 +3802,18 @@ assert_contains "$(_exec_safety_cancel_hint ufw)" "重新运行一条龙" "C1 P0
 reset_case
 echo 1 > "$FAKE_STATE/ufw-active"
 printf 'OpenSSH ALLOW IN Anywhere\n27182 ALLOW IN Anywhere\n27182 (v6) ALLOW IN Anywhere (v6)\n27182/tcp ALLOW IN 203.0.113.0/24\n80/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
-if _exec_ufw_delete_allow_rules 27182; then ok "C1 P1-01 按编号删裸端口原始规则双栈"; else not_ok "C1 P1-01 按编号删裸端口原始规则双栈"; fi
+if _exec_ufw_delete_allow_rules 27182; then ok "C1 P1-01 exact口径裸端口保留不算失败"; else not_ok "C1 P1-01 exact口径裸端口保留不算失败"; fi
 assert_file_contains "$FAKE_STATE/ufw-rules" "27182/tcp ALLOW IN 203.0.113.0/24" "C1 P1-01 来源限定规则不动"
 assert_file_contains "$FAKE_STATE/ufw-rules" "80/tcp ALLOW" "C1 P1-01 其他端口规则不动"
-if grep -q '27182 ALLOW\|27182 (v6)' "$FAKE_STATE/ufw-rules"; then not_ok "C1 P1-02 双栈放行都已删"; else ok "C1 P1-02 双栈放行都已删"; fi
+if grep -q '27182 ALLOW\|27182 (v6)' "$FAKE_STATE/ufw-rules"; then ok "C1 P1-02 裸端口双栈保留明说"; else not_ok "C1 P1-02 裸端口双栈保留明说"; fi
 if grep -q 'ufw delete allow' "$FAKE_LOG"; then not_ok "C1 P1-01 不用裸端口规格 delete"; else ok "C1 P1-01 不用裸端口规格 delete"; fi
-if _exec_ufw_delete_allow_rules 22; then ok "C1 P1-01 OpenSSH 应用名规则按编号删"; else not_ok "C1 P1-01 OpenSSH 应用名规则按编号删"; fi
-if grep -q 'OpenSSH' "$FAKE_STATE/ufw-rules"; then not_ok "C1 P1-01 OpenSSH 规则已删"; else ok "C1 P1-01 OpenSSH 规则已删"; fi
+if _exec_ufw_delete_allow_rules 22; then ok "C1 P1-01 OpenSSH应用名保留不算失败"; else not_ok "C1 P1-01 OpenSSH应用名保留不算失败"; fi
+if grep -q 'OpenSSH' "$FAKE_STATE/ufw-rules"; then ok "C1 P1-01 OpenSSH 规则保留"; else not_ok "C1 P1-01 OpenSSH 规则保留"; fi
 reset_case
 echo 1 > "$FAKE_STATE/ufw-active"
 printf '27182 ALLOW IN Anywhere\n27182 (v6) ALLOW IN Anywhere (v6)\n27182/tcp ALLOW IN 203.0.113.0/24\n' > "$FAKE_STATE/ufw-rules"
 /bin/sh -c "$(_exec_ufw_delete_allow_cmd 27182)"
-if grep -q '27182 ALLOW\|27182 (v6)' "$FAKE_STATE/ufw-rules"; then not_ok "C1 P1-01 安全网撤销片段双栈删净"; else ok "C1 P1-01 安全网撤销片段双栈删净"; fi
+if grep -q '27182 ALLOW\|27182 (v6)' "$FAKE_STATE/ufw-rules"; then ok "C1 P1-01 安全网撤销片段裸端口保留"; else not_ok "C1 P1-01 安全网撤销片段裸端口保留"; fi
 assert_file_contains "$FAKE_STATE/ufw-rules" "203.0.113.0/24" "C1 P1-01 安全网撤销不动来源限定"
 
 # P0-05 iptables 双栈分别记录、只删新增、按原状态验证
@@ -3810,6 +3920,7 @@ mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
 printf '[DEFAULT]\nignoreip = 127.0.0.1/8 ::1\n[nginx-http-auth]\nignoreip = 10.9.9.9\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.conf"
 printf '[sshd]\nignoreip = 203.0.113.5, 127.0.0.1/8\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.local"
 assert_eq "203.0.113.5 127.0.0.1/8" "$(_exec_f2b_ignoreip_merged)" "C1 P1-07 D6 sshd覆盖DEFAULT取有效值不并集"
+rm -f "$FAKEBIN/iptables" "$FAKEBIN/ip6tables"; hash -r  # 全新无后端工具场景
 out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
 assert_eq "0" "$rc" "C1 P1-07 Fail2ban 启用成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "ignoreip = 203.0.113.5 127.0.0.1/8" "C1 P1-07 D6 写回有效白名单不扩大"
@@ -4132,7 +4243,7 @@ reset_case
 D_FAIL2BAN=active; touch "$FAKE_STATE/fail2ban-active"
 mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
 # shellcheck disable=SC2016 # fixture literal, date not expanded locally
-printf '# vpsdazi\n[sshd]\nenabled = true\nport = 22\nbanaction = iptables-multiport\nmaxretry = 10\nfindtime = 600\nbantime = 3600\nignoreip = 127.0.0.1/8 ::1\nignorecommand = test "<ip>" = "203.0.113.7" && test "$(date +%%%%s)" -lt 1000000000\nignorecache =\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf '# vpsdazi\n[sshd]\nenabled = true\nport = 22\nbanaction = iptables-allports\nmaxretry = 10\nfindtime = 600\nbantime = 3600\nignoreip = 127.0.0.1/8 ::1\nignorecommand = test "<ip>" = "203.0.113.7" && test "$(date +%%%%s)" -lt 1000000000\nignorecache =\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
 _f2b_ipt_verified_fake
 step_fail2ban >"$WORK/f2b-out" 2>&1 </dev/null; rc=$?; out=$(cat "$WORK/f2b-out")
 assert_eq "0" "$rc" "Fail2ban 过期临时保护清理后已符合"
@@ -4765,7 +4876,7 @@ assert_eq "blocked" "$(printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dpor
 assert_eq "allowed" "$(printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 2222 -j ACCEPT\n-A INPUT -j REJECT --reject-with icmp-host-prohibited\n' | _exec_iptables_first_match 2222)" "A700四1 REJECT前accept有效"
 assert_eq "blocked" "$(printf -- '-P INPUT ACCEPT\n-A INPUT -j REJECT --reject-with icmp-host-prohibited\n-A INPUT -p tcp --dport 2222 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "A700四1 REJECT后accept被遮蔽"
 assert_eq "restricted-only" "$(printf -- '-P INPUT DROP\n-A INPUT -s 203.0.113.0/24 -p tcp --dport 2222 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "A700四1 B2来源限定accept=restricted-only不算全放行"
-assert_eq "restricted-only" "$(printf -- '-P INPUT DROP\n-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n' | _exec_iptables_first_match 2222)" "A700四1 ctstate accept不算新连接放行"
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n' | _exec_iptables_first_match 2222)" "A700四1 ctstate无NEW不算restricted"
 assert_eq "open" "$(printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp --dport 22 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "A700四1 策略ACCEPT无终结规则为open"
 
 # 三#06 nft 事务唯一标记，只删本事务规则
@@ -5096,7 +5207,7 @@ reset_case; set_d_defaults
 mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
 printf '[DEFAULT]\nignoreip = 10.0.0.9\n[sshd]\nignoreip = 127.0.0.1/8 ::1\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.conf"
 assert_eq "127.0.0.1/8 ::1" "$(_exec_f2b_ignoreip_merged)" "7.0.1 D6 sshd覆盖DEFAULT不并集"
-printf '# vpsdazi\n[sshd]\nenabled = true\nport = 22\nbanaction = iptables-multiport\nmaxretry = 10\nfindtime = 600\nbantime = 3600\nignoreip = 127.0.0.1/8 ::1\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf '# vpsdazi\n[sshd]\nenabled = true\nport = 22\nbanaction = iptables-allports\nmaxretry = 10\nfindtime = 600\nbantime = 3600\nignoreip = 127.0.0.1/8 ::1\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
 printf '127.0.0.0/8\n::1\n203.0.113.99\n' > "$FAKE_STATE/f2b-ignoreip-effective"
 if _exec_f2b_ignoreip_verified 127.0.0.1/8 ::1; then not_ok "7.0.1 D6 生效多白名单集合不等"; else ok "7.0.1 D6 生效多白名单集合不等"; fi
 rm -f "$FAKE_STATE/f2b-ignoreip-effective"
@@ -5433,6 +5544,790 @@ assert_contains "$_EXEC_STEP_DETAIL" "合法的百分比写法" "对抗16 百分
 assert_contains "$_EXEC_STEP_DETAIL" "无法换算" "对抗16 百分比无法换算明说"
 case "$_EXEC_STEP_DETAIL" in *大写*) not_ok "对抗16 不称只认大写" ;; *) ok "对抗16 不称只认大写" ;; esac
 assert_absent "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "对抗16 百分比不写drop-in"
+
+
+# ---------- 7.0.2 回归 ----------
+# P1-4 iptables ESTABLISHED 不计 restricted，NEW 口径
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n' | _exec_iptables_first_match 2222)" "7.0.2 P1-4 ESTABLISHED不计restricted"
+assert_eq "restricted-only" "$(printf -- '-P INPUT DROP\n-A INPUT -s 203.0.113.5 -p tcp --dport 2222 -m conntrack --ctstate NEW -j ACCEPT\n' | _exec_iptables_first_match 2222)" "7.0.2 P1-4 来源+dport+NEW restricted"
+assert_eq "allowed" "$(printf -- '-P INPUT DROP\n-A INPUT -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT\n' | _exec_iptables_first_match 2222)" "7.0.2 P1-4 NEW,ESTABLISHED无来源无dport allowed"
+assert_eq "allowed" "$(printf -- '-P INPUT DROP\n-A INPUT -p tcp --dport 2222 -m conntrack --ctstate NEW -j ACCEPT\n' | _exec_iptables_first_match 2222)" "7.0.2 P1-4 conntrack本身不构成限制"
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -m state --state ESTABLISHED -j ACCEPT\n' | _exec_iptables_first_match 2222)" "7.0.2 P1-4 state ESTABLISHED不计restricted"
+# P1-7 apt 按目标文件分账
+reset_case; set_d_defaults
+assert_eq "ok" "$(_exec_apt_update_classify "$(printf 'Hit:1 http://deb.debian.org/debian trixie InRelease\nIgn:1 http://deb.debian.org/debian trixie/main Translation-en\nHit:2 http://security.debian.org/debian-security trixie-security InRelease\nIgn:2 http://security.debian.org/debian-security trixie-security/main DEP-11\nIgn:2 http://security.debian.org/debian-security trixie-security/main Contents-amd64\n')")" "7.0.2 P1-7 Ign Translation/DEP-11/Contents不计bad"
+assert_eq "unknown" "$(_exec_apt_update_classify "$(printf 'Get:1 http://deb.debian.org/debian trixie/main amd64 Packages\nGet:2 http://security.debian.org/debian-security trixie-security/main amd64 Packages\n')")" "7.0.2 P1-7 只有Packages不算ok"
+assert_eq "partial" "$(_exec_apt_update_classify "$(printf 'Hit:1 http://deb.debian.org/debian trixie InRelease\nIgn:2 http://security.debian.org/debian-security trixie-security/main amd64 Packages\n')")" "7.0.2 P1-7 Ign Packages计bad"
+assert_eq "partial" "$(_exec_apt_update_classify "$(printf 'Hit:1 http://deb.debian.org/debian trixie InRelease\nErr:2 http://security.debian.org/debian-security trixie-security/main Translation-en\n')")" "7.0.2 P1-7 Err任意目标计bad"
+assert_eq "partial" "$(_exec_apt_update_classify "$(printf 'Get:1 http://deb.debian.org/debian trixie Release\nIgn:2 http://security.debian.org/debian-security trixie-security InRelease\nGet:2 http://security.debian.org/debian-security trixie-security/main amd64 Packages\n')")" "7.0.2 P1-7 Ign InRelease计bad Packages不救"
+# P1-5 sudoers 缩进/逗号空格/续行/组
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/sudoers.d"
+cat > "$FAKEBIN/getent" <<'GEOF702'
+#!/bin/sh
+case "$1 $2" in
+  "group sudo") echo "sudo:x:27:" ;;
+  "group wheel") exit 2 ;;
+  "group ops") echo "ops:x:1001:opuser" ;;
+  "group dev") echo "dev:x:1002:devuser" ;;
+  "passwd ") printf 'root:x:0:0::/root:/bin/bash\n' ;;
+  *) exit 2 ;;
+esac
+GEOF702
+chmod +x "$FAKEBIN/getent"; hash -r
+printf '  alice ALL=(ALL) ALL\n\tbob ALL=(ALL) ALL\ncarol, dave ALL=(ALL) ALL\nerin ,frank ALL=(ALL) ALL\ngrace, \\\n  heidi ALL=(ALL) ALL\n  %%ops ALL=(ALL) ALL\n%%ops, %%dev ALL=(ALL) ALL\n' > "$VPSDAZI_SYSROOT/etc/sudoers"
+_exec_admin_users
+assert_eq "" "$_EXEC_ADMIN_ENUM_UNKNOWN" "7.0.2 P1-5 sudoers缩进逗号续行不unknown"
+for _u in alice bob carol dave erin frank grace heidi opuser devuser; do
+  case " $(printf '%s' "$_EXEC_ADMIN_USERS" | tr '\n' ' ') " in *" $_u "*) ok "7.0.2 P1-5 枚举含 $_u" ;; *) not_ok "7.0.2 P1-5 枚举含 $_u（$_EXEC_ADMIN_USERS）" ;; esac
+done
+printf 'User_Alias ADMINS = alice\nADMINS ALL=(ALL) ALL\n' > "$VPSDAZI_SYSROOT/etc/sudoers"
+_exec_admin_users
+assert_eq "yes" "$_EXEC_ADMIN_ENUM_UNKNOWN" "7.0.2 P1-5 User_Alias仍fail-closed"
+# P0-3 nft 三态
+assert_eq "restricted-only" "$(printf 'ip saddr 203.0.113.0/24 tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft来源限定restricted-only"
+assert_eq "allowed" "$(printf 'tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft无限制allowed"
+assert_eq "blocked" "$(printf 'tcp dport 2222 drop\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft drop在前blocked"
+assert_eq "blocked" "$(printf 'ct state established,related accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft ct established不算新连接"
+assert_eq "restricted-only" "$(printf 'ct state new ip saddr 203.0.113.5 tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft ct new+saddr restricted"
+assert_eq "allowed" "$(printf 'ct state new tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft ct new单独allowed"
+assert_eq "restricted-only" "$(printf 'ip saddr 203.0.113.0/24 tcp dport 2222 accept\ntcp dport 2222 drop\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft restricted在drop前"
+assert_eq "blocked" "$(printf 'tcp dport 2222 drop\nip saddr 203.0.113.0/24 tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft restricted在drop后blocked"
+assert_eq "unknown" "$(printf 'tcp dport @ssh_ports accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft命名集合unknown保守"
+assert_eq "unknown" "$(printf '' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft空输入unknown"
+if printf 'ip saddr 203.0.113.0/24 tcp dport 2222 accept\n' | _exec_nft_chain_verdict 2222; then not_ok "7.0.2 P0-3 布尔包装restricted不算全放行"; else ok "7.0.2 P0-3 布尔包装restricted不算全放行"; fi
+# P1-11 ignoreip 已匹配跳过
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+printf '# vpsdazi\n[sshd]\nignoreip = 127.0.0.1/8 ::1 203.0.113.5\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf '203.0.113.5 examplehost\n' > "$FAKE_STATE/getent-examplehost"
+if _exec_f2b_ignoreip_verified 127.0.0.1/8 127.0.0.0/8 ::1 203.0.113.5 examplehost; then ok "7.0.2 P1-11 ignoreip重复/hostname同IP已匹配跳过"; else not_ok "7.0.2 P1-11 ignoreip重复/hostname同IP已匹配跳过"; fi
+printf '127.0.0.0/8\n::1\n203.0.113.5\n198.51.100.9\n' > "$FAKE_STATE/f2b-ignoreip-effective"
+if _exec_f2b_ignoreip_verified 127.0.0.1/8 ::1 203.0.113.5; then not_ok "7.0.2 P1-11 eff多余仍拦截"; else ok "7.0.2 P1-11 eff多余仍拦截"; fi
+printf '127.0.0.0/8\n::1\n' > "$FAKE_STATE/f2b-ignoreip-effective"
+if _exec_f2b_ignoreip_verified 127.0.0.1/8 ::1 203.0.113.5; then not_ok "7.0.2 P1-11 expected缺失仍拦截"; else ok "7.0.2 P1-11 expected缺失仍拦截"; fi
+# P1-8 Fail2ban 其他 jail 冒充
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = nftables-multiport\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+cat > "$FAKEBIN/nft" <<'NFTEOF702'
+#!/bin/sh
+echo "nft $*" >> "$FAKE_LOG"
+[ -f "$FAKE_STATE/nft-fail" ] && exit 1
+cat "$FAKE_STATE/nft-ruleset" 2>/dev/null
+NFTEOF702
+chmod +x "$FAKEBIN/nft"; hash -r
+printf 'table inet f2b-table {\n set addr-set-nginx-http-auth {\n  type ipv4_addr\n }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  tcp dport { 80, 443 } ip saddr @addr-set-nginx-http-auth reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "unknown" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "7.0.2 P1-8 nft只有nginx集合不冒充sshd(on-demand未建=unknown)"
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = nftables-multiport[actionstart_on_demand=false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "7.0.2 P1-8 on_demand=false时sshd集合缺失=contradicted"
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = nftables-multiport\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf 'table inet f2b-table {\n set addr-set-sshd {\n  type ipv4_addr\n }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  tcp dport { 22 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "7.0.2 P1-8 nft sshd集合端口错误不verified"
+printf 'table inet f2b-table {\n set addr-set-sshd {\n  type ipv4_addr\n }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "verified" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "7.0.2 P1-8 nft sshd集合引用+dport覆盖verified"
+printf 'table inet f2b-table {\n set addr-set-sshd {\n  type ipv4_addr\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "7.0.2 P1-8 nft集合未被引用不verified"
+touch "$FAKE_STATE/nft-fail"
+assert_eq "unknown" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "7.0.2 P1-8 nft读不到unknown"
+rm -f "$FAKE_STATE/nft-fail" "$FAKEBIN/nft"; hash -r
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = iptables-multiport\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+cat > "$FAKEBIN/iptables" <<'IPTEOF702'
+#!/bin/sh
+echo "iptables $*" >> "$FAKE_LOG"
+[ -f "$FAKE_STATE/ipt-fail702" ] && exit 1
+cat "$FAKE_STATE/ipt-input" 2>/dev/null
+IPTEOF702
+chmod +x "$FAKEBIN/iptables"; hash -r
+printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp -m multiport --dports 80,443 -j f2b-nginx-http-auth\n' > "$FAKE_STATE/ipt-input"
+assert_eq "unknown" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "7.0.2 P1-8 iptables只有nginx链不冒充(on-demand未建=unknown)"
+printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "7.0.2 P1-8 iptables f2b-sshd端口错误不verified"
+printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp -m multiport --dports 22,2222 -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+assert_eq "verified" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "7.0.2 P1-8 iptables f2b-sshd+dports覆盖verified"
+touch "$FAKE_STATE/ipt-fail702"
+assert_eq "unknown" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "7.0.2 P1-8 iptables读不到unknown"
+rm -f "$FAKEBIN/iptables"; hash -r
+# P1-10 快照只删 port/tcp exact，裸/应用名保留
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"
+printf '2222 ALLOW IN Anywhere\n2222/tcp ALLOW IN Anywhere\n2222 (v6) ALLOW IN Anywhere (v6)\n2222/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"
+if _exec_ufw_delete_allow_rules 2222; then ok "7.0.2 P1-10 exact删除成功裸保留不算失败"; else not_ok "7.0.2 P1-10 exact删除成功裸保留不算失败"; fi
+assert_file_contains "$FAKE_STATE/ufw-rules" "2222 ALLOW IN Anywhere" "7.0.2 P1-10 裸端口保留"
+assert_file_contains "$FAKE_STATE/ufw-rules" "2222 (v6) ALLOW IN Anywhere (v6)" "7.0.2 P1-10 裸v6保留"
+if grep -q '^2222/tcp' "$FAKE_STATE/ufw-rules"; then not_ok "7.0.2 P1-10 exact双栈删净"; else ok "7.0.2 P1-10 exact双栈删净"; fi
+case "${_EXEC_UFW_DELETE_RETAINED:-}" in *2222*) ok "7.0.2 P1-10 保留裸规则明说记录" ;; *) not_ok "7.0.2 P1-10 保留裸规则明说记录（${_EXEC_UFW_DELETE_RETAINED:-空}）" ;; esac
+printf 'OpenSSH ALLOW IN Anywhere\n22/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+if _exec_ufw_delete_allow_rules 22 tcp v4only; then ok "7.0.2 P1-10 应用名保留exact删除成功"; else not_ok "7.0.2 P1-10 应用名保留exact删除成功"; fi
+assert_file_contains "$FAKE_STATE/ufw-rules" "OpenSSH ALLOW IN Anywhere" "7.0.2 P1-10 OpenSSH应用名保留"
+printf '2222 ALLOW IN Anywhere\n2222/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+eval "$(_exec_ufw_delete_allow_cmd 2222)"
+assert_file_contains "$FAKE_STATE/ufw-rules" "2222 ALLOW IN Anywhere" "7.0.2 P1-10 定时删除排除裸匹配"
+if grep -q '^2222/tcp' "$FAKE_STATE/ufw-rules"; then not_ok "7.0.2 P1-10 定时删除删exact"; else ok "7.0.2 P1-10 定时删除删exact"; fi
+# P0-1 安全网决策片段：restricted/none/anywhere/blocked × v4/v6
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc/default"; printf 'IPV6=yes\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf '2222/tcp ALLOW IN 203.0.113.5\n2222/tcp (v6) ALLOW IN 2001:db8::5\n' > "$FAKE_STATE/ufw-rules"
+_af=ok; eval "$(_exec_ufw_safety_allow_cmd 2222 _af fail)"
+assert_eq "ok" "$_af" "7.0.2 P0-1 restricted双族核验接受restricted"
+if grep -q 'Anywhere' "$FAKE_STATE/ufw-rules"; then not_ok "7.0.2 P0-1 restricted不allow扩大"; else ok "7.0.2 P0-1 restricted不allow扩大"; fi
+printf '2222/tcp ALLOW IN Anywhere\n2222/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"; : > "$FAKE_LOG"
+_af=ok; eval "$(_exec_ufw_safety_allow_cmd 2222 _af fail)"
+assert_eq "ok" "$_af" "7.0.2 P0-1 anywhere双族核验通过"
+case "$(cat "$FAKE_LOG")" in *"ufw allow"*) not_ok "7.0.2 P0-1 anywhere不重复allow" ;; *) ok "7.0.2 P0-1 anywhere不重复allow" ;; esac
+: > "$FAKE_STATE/ufw-rules"
+_af=ok; eval "$(_exec_ufw_safety_allow_cmd 2222 _af fail)"
+assert_eq "ok" "$_af" "7.0.2 P0-1 none双族allow后核验通过"
+assert_file_contains "$FAKE_STATE/ufw-rules" "2222/tcp ALLOW IN Anywhere" "7.0.2 P0-1 none补v4"
+assert_file_contains "$FAKE_STATE/ufw-rules" "2222/tcp (v6) ALLOW IN Anywhere (v6)" "7.0.2 P0-1 none补v6"
+printf '2222/tcp DENY IN Anywhere\n2222/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"; : > "$FAKE_LOG"
+_af=ok; eval "$(_exec_ufw_safety_allow_cmd 2222 _af fail)"
+assert_eq "fail" "$_af" "7.0.2 P0-1 v4 blocked不allow且unverified"
+case "$(cat "$FAKE_LOG")" in *"ufw allow"*) not_ok "7.0.2 P0-1 blocked不执行allow" ;; *) ok "7.0.2 P0-1 blocked不执行allow" ;; esac
+printf '2222/tcp ALLOW IN Anywhere\n2222/tcp (v6) DENY IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"; : > "$FAKE_LOG"
+_af=ok; eval "$(_exec_ufw_safety_allow_cmd 2222 _af fail)"
+assert_eq "fail" "$_af" "7.0.2 P0-1 v6 blocked不allow且unverified"
+printf '2222/tcp ALLOW IN 203.0.113.5\n' > "$FAKE_STATE/ufw-rules"; : > "$FAKE_LOG"
+_af=ok; eval "$(_exec_ufw_safety_allow_cmd 2222 _af fail)"
+assert_eq "fail" "$_af" "7.0.2 P0-1 restricted+none另一族不allow unverified"
+case "$(cat "$FAKE_LOG")" in *"ufw allow"*) not_ok "7.0.2 P0-1 restricted+none不扩大" ;; *) ok "7.0.2 P0-1 restricted+none不扩大" ;; esac
+printf '2222/tcp (v6) ALLOW IN 2001:db8::5\n' > "$FAKE_STATE/ufw-rules"
+_af=ok; eval "$(_exec_ufw_safety_allow_cmd 2222 _af fail)"
+assert_eq "fail" "$_af" "7.0.2 P0-1 v6 restricted+v4 none不allow"
+# P0-1 快照普通恢复双族预判（active restricted+none 不补）
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes; D_SSH_PORTS=2222
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$WORK/snap702"
+printf 'IPV6=yes\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf 'ufw_enabled=yes\nssh_ports=2222\nufw_boot_enabled=enabled\n' > "$WORK/snap702/meta.txt"
+printf '2222/tcp ALLOW IN 203.0.113.5\n' > "$FAKE_STATE/ufw-rules"; : > "$FAKE_LOG"
+_exec_snapshot_ufw_apply "$WORK/snap702" >"$WORK/snap702.out" 2>&1; rc=$?
+assert_eq "1" "$rc" "7.0.2 P0-1 快照恢复restricted+none失败不扩大"
+case "$(cat "$FAKE_LOG")" in *"ufw allow"*) not_ok "7.0.2 P0-1 快照恢复restricted+none未allow" ;; *) ok "7.0.2 P0-1 快照恢复restricted+none未allow" ;; esac
+printf '2222/tcp ALLOW IN 203.0.113.5\n2222/tcp (v6) ALLOW IN 2001:db8::5\n' > "$FAKE_STATE/ufw-rules"
+_exec_snapshot_ufw_apply "$WORK/snap702" >"$WORK/snap702.out" 2>&1; rc=$?
+assert_eq "0" "$rc" "7.0.2 P0-1 快照恢复restricted双族保留通过"
+# P1-6 IPV6=no 自动打开（active）
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes; D_SSH_PORTS=22
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf '22/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+printf '### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+: > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+assert_contains "$(_exec_ufw_ipv6_preview_text)" "自动改开" "7.0.2 P1-6 预览明说自动改开IPV6"
+if _exec_ufw_ipv6_enable_active 22; then ok "7.0.2 P1-6 IPV6自动打开成功"; else not_ok "7.0.2 P1-6 IPV6自动打开成功（${_EXEC_UFW_IPV6_ENABLE_DETAIL:-}）"; fi
+assert_file_contains "$VPSDAZI_SYSROOT/etc/default/ufw" "IPV6=yes" "7.0.2 P1-6 IPV6=yes持久化"
+assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "7.0.2 P1-6 打开后UFW仍active"
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp (v6) ALLOW IN Anywhere (v6)" "7.0.2 P1-6 旧SSH端口v6放行补齐"
+assert_file_contains "$FAKE_LOG" "ufw disable" "7.0.2 P1-6 disable/enable生效"
+# P1-6 沉睡 v6 异常拦截
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf '22/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+printf '### tuple ### deny tcp 22 ::/0 any ::/0 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+_exec_ufw_ipv6_enable_active 22; rc=$?
+assert_eq "2" "$rc" "7.0.2 P1-6 沉睡v6拒绝异常拦截停手"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/default/ufw" "IPV6=no" "7.0.2 P1-6 异常拦截不改IPV6"
+case "$(cat "$FAKE_LOG")" in *"ufw disable"*) not_ok "7.0.2 P1-6 异常拦截不disable" ;; *) ok "7.0.2 P1-6 异常拦截不disable" ;; esac
+# P1-12 Fail2ban 封 IP 全端口文案
+if grep -rq "封禁该 IP 访问本机全部端口" core/exec.sh README.md; then ok "7.0.2 P1-12 文案说实封IP全部端口"; else not_ok "7.0.2 P1-12 文案说实封IP全部端口"; fi
+
+
+# 7.0.2 补充：apt 三例 + 快照反向双族 + P0-2 pre 退回/严重失败门 + nft 调用方合法例外
+reset_case; set_d_defaults
+assert_eq "ok" "$(_exec_apt_update_classify "$(printf 'Hit:1 http://deb.debian.org/debian trixie InRelease\nHit:2 http://security.debian.org/debian-security trixie-security InRelease\nIgn:1 http://deb.debian.org/debian trixie/main Translation-en\nErr:3 http://example.com/repo stable InRelease\n')")" "7.0.2 P1-7 主源Hit+Ign翻译+第三方Err=ok"
+assert_eq "fail" "$(_exec_apt_update_classify "$(printf 'Err:1 http://deb.debian.org/debian trixie InRelease\nErr:2 http://security.debian.org/debian-security trixie-security InRelease\n')")" "7.0.2 P1-7 Err InRelease=fail"
+assert_eq "unknown" "$(_exec_apt_update_classify "$(printf 'Ign:1 http://deb.debian.org/debian trixie/main Translation-en\nIgn:2 http://security.debian.org/debian-security trixie-security/main DEP-11\n')")" "7.0.2 P1-7 只有Ign无Hit/Get绝不ok"
+# 快照普通恢复反向：v4 none + v6 restricted 不 allow
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes; D_SSH_PORTS=2222
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$WORK/snap702b"
+printf 'IPV6=yes\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf 'ufw_enabled=yes\nssh_ports=2222\nufw_boot_enabled=enabled\n' > "$WORK/snap702b/meta.txt"
+printf '2222/tcp (v6) ALLOW IN 2001:db8::5\n' > "$FAKE_STATE/ufw-rules"; : > "$FAKE_LOG"
+_exec_snapshot_ufw_apply "$WORK/snap702b" >"$WORK/snap702b.out" 2>&1; rc=$?
+assert_eq "1" "$rc" "7.0.2 P0-1 快照恢复v4none+v6restricted失败"
+case "$(cat "$FAKE_LOG")" in *"ufw allow"*) not_ok "7.0.2 P0-1 快照恢复v4none+v6restricted未allow扩大" ;; *) ok "7.0.2 P0-1 快照恢复v4none+v6restricted未allow扩大" ;; esac
+# P0-2：pre active、target enable 失败 -> 退回 pre 防火墙并 enable 复验，不 disable 关整个防火墙
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=no; D_SSH_PORTS=2222
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw" "$WORK/snap702t" "$WORK/snap702pre/files/etc/ufw" "$WORK/snap702pre/files/etc/default"
+printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf 'ufw_enabled=yes\nssh_ports=2222\nufw_boot_enabled=enabled\n' > "$WORK/snap702t/meta.txt"
+printf 'ufw_enabled=yes\nssh_ports=2222\nufw_boot_enabled=enabled\n' > "$WORK/snap702pre/meta.txt"
+printf '/etc/ufw/user.rules\tfile\t%s\t644\t-\t-\n' "$(printf 'pre-rules\n' | sha256sum | awk '{print $1}')" > "$WORK/snap702pre/manifest.tsv"
+printf 'pre-rules\n' > "$WORK/snap702pre/files/etc/ufw/user.rules"
+printf '2222/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+printf 'target-rules\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+touch "$FAKE_STATE/fail-ufw-enable-once"
+_EXEC_SNAP_UFW_SEVERE_FAIL=""
+_exec_snapshot_ufw_apply "$WORK/snap702t" "$WORK/snap702pre" >"$WORK/snap702t.out" 2>&1; rc=$?
+assert_eq "1" "$rc" "7.0.2 P0-2 target enable失败返回1"
+assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "7.0.2 P0-2 pre active失败不关整个防火墙"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/ufw/user.rules" "pre-rules" "7.0.2 P0-2 pre防火墙文件退回"
+case "$(cat "$FAKE_LOG")" in *"ufw disable"*) not_ok "7.0.2 P0-2 pre active不执行ufw disable" ;; *) ok "7.0.2 P0-2 pre active不执行ufw disable" ;; esac
+# nft 合法例外：ct new,established 无限制 = allowed；来源限定 drop 不遮蔽后续 accept
+assert_eq "allowed" "$(printf 'ct state new,established tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft ct new,established allowed"
+assert_eq "allowed" "$(printf 'ip saddr 198.51.100.0/24 tcp dport 2222 drop\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft来源限定drop不遮蔽"
+assert_eq "blocked" "$(printf 'ct state established,related accept\ntcp dport 2222 drop\n' | _exec_nft_chain_state 2222)" "7.0.2 P0-3 nft established不遮蔽drop"
+
+# ---------- 7.0.2 独立对抗审阅回归（第二轮） ----------
+# P0-1 nft jump/goto + ct state 花括号 + 真实 list 格式 + 命名集合点名
+assert_eq "unknown" "$(printf 'tcp dport 2222 jump ssh-chain\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft jump相关dport unknown停手"
+assert_eq "unknown" "$(printf 'goto ssh-chain\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft goto无dport unknown停手"
+assert_eq "unknown" "$(printf 'ip saddr 203.0.113.0/24 tcp dport 2222 jump ssh-chain\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft来源限定jump仍unknown"
+assert_eq "allowed" "$(printf 'tcp dport 80 jump web-chain\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft jump无关dport不误拦"
+assert_eq "allowed" "$(printf 'udp dport 2222 jump dns-chain\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft udp jump不误拦tcp"
+assert_eq "allowed" "$(printf 'ct state { new, established } tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft ct花括号含new allowed"
+assert_eq "allowed" "$(printf 'ct state {new,established} tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft ct花括号紧凑含new allowed"
+assert_eq "blocked" "$(printf 'ct state { new, established } tcp dport 2222 drop\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft ct花括号drop遮蔽blocked"
+assert_eq "blocked" "$(printf 'ct state { established, related } accept\ntcp dport 2222 drop\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft ct花括号无new不决定新连接"
+assert_eq "unknown" "$(printf 'table inet filter {\n chain input {\n  type filter hook input priority filter; policy drop;\n  ct state { established, related } accept\n  tcp dport 2222 jump ssh-chain\n }\n}\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft真实list格式jump unknown"
+assert_eq "allowed" "$(printf 'table inet filter {\n chain input {\n  type filter hook input priority filter; policy drop;\n  ct state { established, related } accept\n  tcp dport { 22, 2222 } accept\n }\n}\n' | _exec_nft_chain_state 2222)" "审阅R P0-1 nft真实list格式dport集合allowed"
+assert_contains "$(printf 'tcp dport @ssh_ports accept\n' | _exec_nft_chain_state_detail 2222)" "@ssh_ports" "审阅R P2 nft命名集合unknown点名集合"
+# P0-2 安全网 allow-restricted 首匹配重叠 + 调用方结论一致
+_v702_verify_restricted() { # port fam -> ok/fail
+  local _v=ok
+  eval "$(_exec_ufw_verify_cmd "$1" "$2" allow-restricted _v)"
+  printf '%s' "$_v"
+}
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"
+printf '2222/tcp DENY IN 203.0.113.5\n2222/tcp ALLOW IN 203.0.113.5\n' > "$FAKE_STATE/ufw-rules"
+assert_eq "fail" "$(_v702_verify_restricted 2222 v4)" "审阅R P0-2 同来源DENY在ALLOW前核验失败"
+assert_eq "blocked" "$(_exec_ufw_allow_class 2222 tcp)" "审阅R P0-2 分类器同来源遮蔽blocked一致"
+printf '2222/tcp DENY IN 198.51.100.0/24\n2222/tcp ALLOW IN 203.0.113.5\n' > "$FAKE_STATE/ufw-rules"
+assert_eq "ok" "$(_v702_verify_restricted 2222 v4)" "审阅R P0-2 拒坏网段放行我的IP不误拦"
+assert_eq "restricted-only" "$(_exec_ufw_allow_class 2222 tcp)" "审阅R P0-2 合法反例分类restricted一致"
+printf '2222/tcp DENY IN badhost.example\n2222/tcp ALLOW IN 203.0.113.5\n' > "$FAKE_STATE/ufw-rules"
+assert_eq "fail" "$(_v702_verify_restricted 2222 v4)" "审阅R P0-2 无法判重叠保守失败"
+printf '2222/tcp DENY IN 203.0.113.5\n2222/tcp ALLOW IN 203.0.113.0/24\n' > "$FAKE_STATE/ufw-rules"
+assert_eq "fail" "$(_v702_verify_restricted 2222 v4)" "审阅R P0-2 部分重叠安全核验失败"
+assert_eq "restricted-only" "$(_exec_ufw_allow_class 2222 tcp)" "审阅R P0-2 部分重叠分类仍有存活放行"
+printf '2222/tcp DENY IN 203.0.113.5\n2222/tcp ALLOW IN 203.0.113.5\n2222/tcp ALLOW IN 198.51.100.9\n' > "$FAKE_STATE/ufw-rules"
+assert_eq "ok" "$(_v702_verify_restricted 2222 v4)" "审阅R P0-2 一条干净放行不被死规则误拦"
+printf '2222/tcp ALLOW IN 203.0.113.5\n2222/tcp DENY IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+assert_eq "restricted-only" "$(_exec_ufw_allow_class 2222 tcp)" "审阅R P0-2 受限放行在全来源DENY前不判blocked"
+assert_eq "ok" "$(_v702_verify_restricted 2222 v4)" "审阅R P0-2 受限放行在前核验通过"
+printf '2222/tcp DENY IN 203.0.113.0/24\n' > "$FAKE_STATE/ufw-rules"
+assert_eq "blocked" "$(_exec_ufw_allow_class 2222 tcp)" "审阅R P0-2 只有受限DENY无放行exec判blocked"
+printf '2222/tcp (v6) DENY IN 2001:db8::5\n2222/tcp (v6) ALLOW IN 2001:db8::5\n' > "$FAKE_STATE/ufw-rules"
+assert_eq "fail" "$(_v702_verify_restricted 2222 v6)" "审阅R P0-2 v6同来源DENY遮蔽失败"
+printf '2222/tcp (v6) DENY IN 2001:db8:1::/48\n2222/tcp (v6) ALLOW IN 2001:db8:2::5\n' > "$FAKE_STATE/ufw-rules"
+assert_eq "ok" "$(_v702_verify_restricted 2222 v6)" "审阅R P0-2 v6不重叠不误拦"
+mkdir -p "$VPSDAZI_SYSROOT/etc/ufw"
+printf '### tuple ### deny tcp 2222 0.0.0.0/0 any 203.0.113.5 - in\n### tuple ### allow tcp 2222 0.0.0.0/0 any 203.0.113.5 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+assert_eq "blocked" "$(_exec_ufw_saved_acl_state "$VPSDAZI_SYSROOT/etc/ufw/user.rules" 2222 tcp)" "审阅R P0-2 保存规则同来源遮蔽blocked一致"
+printf '### tuple ### deny tcp 2222 0.0.0.0/0 any 198.51.100.0/24 - in\n### tuple ### allow tcp 2222 0.0.0.0/0 any 203.0.113.5 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+assert_eq "restricted" "$(_exec_ufw_saved_acl_state "$VPSDAZI_SYSROOT/etc/ufw/user.rules" 2222 tcp)" "审阅R P0-2 保存规则合法反例restricted"
+printf '### tuple ### deny tcp 2222 0.0.0.0/0 any 203.0.113.0/24 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+assert_eq "blocked" "$(_exec_ufw_saved_acl_state "$VPSDAZI_SYSROOT/etc/ufw/user.rules" 2222 tcp)" "审阅R P0-2 保存规则只有受限DENY判blocked"
+# P1-1 安全网决策移到 restore 执行时：inactive 生成、active 沉睡限制不扩大
+reset_case; set_d_defaults; echo 0 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc/default"
+printf 'IPV6=yes\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+: > "$FAKE_STATE/ufw-rules"
+_frag=$(_exec_ufw_safety_allow_cmd 2222 _v unverified)
+echo 1 > "$FAKE_STATE/ufw-active"
+printf '2222/tcp ALLOW IN 203.0.113.5\n' > "$FAKE_STATE/ufw-rules"
+: > "$FAKE_LOG"; _v=verified; eval "$_frag"
+assert_eq "unverified" "$_v" "审阅R P1-1 inactive生成active受限+none核验失败"
+case "$(cat "$FAKE_LOG")" in *"ufw allow"*) not_ok "审阅R P1-1 沉睡限制不扩大未allow" ;; *) ok "审阅R P1-1 沉睡限制不扩大未allow" ;; esac
+printf '2222/tcp ALLOW IN 203.0.113.5\n2222/tcp (v6) ALLOW IN 2001:db8::5\n' > "$FAKE_STATE/ufw-rules"
+: > "$FAKE_LOG"; _v=verified; eval "$_frag"
+assert_eq "verified" "$_v" "审阅R P1-1 双族受限干净核验通过"
+case "$(cat "$FAKE_LOG")" in *"ufw allow"*) not_ok "审阅R P1-1 双族受限未allow扩大" ;; *) ok "审阅R P1-1 双族受限未allow扩大" ;; esac
+: > "$FAKE_STATE/ufw-rules"
+_v=verified; eval "$_frag"
+assert_eq "verified" "$_v" "审阅R P1-1 双族none运行时补放行通过"
+assert_file_contains "$FAKE_STATE/ufw-rules" "2222/tcp (v6) ALLOW IN Anywhere (v6)" "审阅R P1-1 运行时allow双栈落规则"
+echo 0 > "$FAKE_STATE/ufw-active"; : > "$FAKE_LOG"; _v=verified; eval "$_frag"
+assert_eq "unverified" "$_v" "审阅R P1-1 restore时inactive只核验不allow"
+case "$(cat "$FAKE_LOG")" in *"ufw allow"*) not_ok "审阅R P1-1 inactive片段未allow" ;; *) ok "审阅R P1-1 inactive片段未allow" ;; esac
+# P1-1 快照 pre inactive 安全网片段 no-op（不含 allow 决策）
+reset_case; set_d_defaults; echo 0 > "$FAKE_STATE/ufw-active"
+mkdir -p "$WORK/pre-no/files/etc/ufw" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'ufw_enabled=no\nssh_ports=2222\nufw_boot_enabled=disabled\n' > "$WORK/pre-no/meta.txt"
+printf '/etc/ufw/user.rules\tfile\t%s\t644\t-\t-\n' "$(printf 'pre-rules\n' | sha256sum | awk '{print $1}')" > "$WORK/pre-no/manifest.tsv"
+printf 'pre-rules\n' > "$WORK/pre-no/files/etc/ufw/user.rules"
+_exec_snapshot_safety_arm "$WORK/pre-no" 2222 >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "审阅R P1-1 快照pre=no安全网可挂"
+_state_cmd=$(sed -n 's/^restore_cmd=//p' "$(_exec_ssh_state_file snapshot)" 2>/dev/null)
+case "$_state_cmd" in *"ufw allow"*) not_ok "审阅R P1-1 快照pre=no片段不含ufw allow" ;; *) ok "审阅R P1-1 快照pre=no片段不含ufw allow" ;; esac
+assert_contains "$_state_cmd" "ufw disable" "审阅R P1-1 快照pre=no片段维持disable"
+# P1-2/P1-3 IPV6 沉睡清单、差集预览、自启、窗口、回滚残留、masked、默认allow
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes; D_SSH_PORTS=22
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+echo disabled > "$FAKE_STATE/ufw-enabled"
+printf '22/tcp ALLOW IN Anywhere\n443/tcp ALLOW IN Anywhere\n8080/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+printf '### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 - in\n### tuple ### allow tcp 443 0.0.0.0/0 any 0.0.0.0/0 - in\n### tuple ### allow tcp 8080 0.0.0.0/0 any 0.0.0.0/0 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+printf '### tuple ### allow tcp 443 ::/0 any 2001:db8::/32 - in\n### tuple ### deny tcp 9000 ::/0 any ::/0 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+printf -- '-A ufw6-before-input -i lo -j ACCEPT\n-A ufw6-before-input -p tcp --dport 8443 -j ACCEPT\n' > "$VPSDAZI_SYSROOT/etc/ufw/before6.rules"
+printf -- '-A ufw6-after-input -p tcp --dport 9443 -j ACCEPT\n' > "$VPSDAZI_SYSROOT/etc/ufw/after6.rules"
+_pv=$(_exec_ufw_ipv6_preview_text 22)
+assert_contains "$_pv" "443/tcp" "审阅R P1-2 预览逐项列user6 allow"
+assert_contains "$_pv" "9000" "审阅R P1-2 预览逐项列user6 deny"
+assert_contains "$_pv" "8443" "审阅R P1-2 预览逐项列before6 ACCEPT"
+assert_contains "$_pv" "9443" "审阅R P1-2 预览逐项列after6 ACCEPT"
+assert_contains "$_pv" "发行版存量 ACCEPT 1 条" "审阅R P1-2 预览存量ACCEPT计数"
+assert_contains "$_pv" "8080/tcp" "审阅R P1-2 预览差集列8080"
+assert_contains "$_pv" "被拦" "审阅R P1-2 预览明说打开后v6被拦"
+assert_contains "$_pv" "不擅自补齐业务端口" "审阅R P1-2 预览明说不补业务端口"
+assert_contains "$_pv" "短暂无 UFW 防护" "审阅R P1-3 预览明说disable/enable窗口无防护"
+assert_contains "$_pv" "开机自启" "审阅R P1-3 预览明说自启变更"
+assert_contains "$_pv" "disabled" "审阅R P1-3 预览写明原自启disabled"
+if _exec_ufw_ipv6_enable_active 22 >"$WORK/ipv6.out" 2>&1; then ok "审阅R P1-3 IPV6打开成功"; else not_ok "审阅R P1-3 IPV6打开成功（${_EXEC_UFW_IPV6_ENABLE_DETAIL:-}）"; fi
+assert_eq "enabled" "$(cat "$FAKE_STATE/ufw-enabled")" "审阅R P1-3 成功后自启enabled"
+assert_contains "$(cat "$WORK/ipv6.out")$_EXEC_UFW_IPV6_ENABLE_DETAIL" "disabled" "审阅R P1-3 结果写明自启由disabled变更"
+assert_file_contains "$FAKE_STATE/ufw-rules" "443/tcp ALLOW IN Anywhere" "审阅R P1-2 业务端口v4保留不删"
+case "$(cat "$FAKE_STATE/ufw-rules")" in *"8080/tcp (v6)"*) not_ok "审阅R P1-2 不擅自补8080 v6" ;; *) ok "审阅R P1-2 不擅自补8080 v6" ;; esac
+# masked 停手
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"; echo masked > "$FAKE_STATE/ufw-enabled"
+printf '22/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+printf '### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"; : > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+_exec_ufw_ipv6_enable_active 22 >/dev/null 2>&1; rc=$?
+assert_eq "2" "$rc" "审阅R P1-3 masked自启停手"
+assert_contains "$_EXEC_UFW_IPV6_ENABLE_DETAIL" "masked" "审阅R P1-3 masked detail点名"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/default/ufw" "IPV6=no" "审阅R P1-3 masked不改IPV6"
+case "$(cat "$FAKE_LOG")" in *"ufw disable"*) not_ok "审阅R P1-3 masked不disable" ;; *) ok "审阅R P1-3 masked不disable" ;; esac
+# 默认 allow 停手
+printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"; echo 1 > "$FAKE_STATE/ufw-active"
+echo enabled > "$FAKE_STATE/ufw-enabled"; echo allow > "$FAKE_STATE/ufw-default-in"; : > "$FAKE_LOG"
+_exec_ufw_ipv6_enable_active 22 >/dev/null 2>&1; rc=$?
+assert_eq "2" "$rc" "审阅R P1-3 默认allow停手"
+assert_contains "$_EXEC_UFW_IPV6_ENABLE_DETAIL" "allow" "审阅R P1-3 默认allow detail写明哪项"
+case "$(cat "$FAKE_LOG")" in *"ufw disable"*) not_ok "审阅R P1-3 默认allow不disable" ;; *) ok "审阅R P1-3 默认allow不disable" ;; esac
+# 失败回滚删本次新增 exact + 恢复自启 + detail 点名
+printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"; echo 1 > "$FAKE_STATE/ufw-active"
+rm -f "$FAKE_STATE/ufw-default-in"; echo disabled > "$FAKE_STATE/ufw-enabled"
+touch "$FAKE_STATE/fail-systemctl-enable-ufw"
+_exec_ufw_ipv6_enable_active 22 >/dev/null 2>&1; rc=$?
+assert_eq "1" "$rc" "审阅R P1-3 自启enable失败回滚返回1"
+assert_contains "$_EXEC_UFW_IPV6_ENABLE_DETAIL" "开机自启" "审阅R P1-3 失败detail写明自启核对没过"
+if grep -q '^22/tcp (v6) ALLOW' "$FAKE_STATE/ufw-rules"; then not_ok "审阅R P1-3 回滚删本次新增v6 exact无残留"; else ok "审阅R P1-3 回滚删本次新增v6 exact无残留"; fi
+assert_file_contains "$FAKE_STATE/ufw-rules" "22/tcp ALLOW IN Anywhere" "审阅R P1-3 回滚保留原v4放行"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/default/ufw" "IPV6=no" "审阅R P1-3 回滚恢复IPV6=no"
+assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "审阅R P1-3 回滚恢复active"
+assert_eq "disabled" "$(cat "$FAKE_STATE/ufw-enabled")" "审阅R P1-3 回滚恢复原自启disabled"
+# P1-4/P1-5 Fail2ban allports 范围文案与实际一致
+assert_eq "封禁该 IP 访问本机全部端口" "$(_exec_f2b_ban_scope_text nftables-allports)" "审阅R P1-5 nft allports文案全部端口"
+assert_eq "封禁该 IP 访问本机全部端口" "$(_exec_f2b_ban_scope_text iptables-allports)" "审阅R P1-5 iptables allports文案全部端口"
+assert_eq "封禁该 IP 访问本机全部端口" "$(_exec_f2b_ban_scope_text 'nftables[type=allports]')" "审阅R P1-5 nft type=allports文案全部端口"
+assert_eq "封禁该 IP 访问 SSH 端口" "$(_exec_f2b_ban_scope_text nftables-multiport)" "审阅R P1-5 multiport文案只SSH端口"
+assert_contains "$(_exec_f2b_ban_scope_text custom-action)" "无法确认" "审阅R P1-5 自定义action文案条件口径"
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+cat > "$FAKEBIN/nft" <<'NFTEOFR'
+#!/bin/sh
+echo "nft $*" >> "$FAKE_LOG"
+[ -f "$FAKE_STATE/nft-fail" ] && exit 1
+cat "$FAKE_STATE/nft-ruleset" 2>/dev/null
+NFTEOFR
+chmod +x "$FAKEBIN/nft"; hash -r
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = nftables-allports[actionstart_on_demand=false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf 'table inet f2b-table {\n set addr-set-sshd {\n  type ipv4_addr\n }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  meta l4proto { tcp } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "verified" "$(_exec_f2b_banaction_state nftables-allports 2222)" "审阅R P1-5 nft allports集合形态verified"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  meta l4proto { tcp } ip saddr @addr-set-sshd accept\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-allports 2222)" "审阅R P1-4 nft accept不verified"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  udp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-allports 2222)" "审阅R P1-4 nft udp不verified"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-allports 2222)" "审阅R P1-5 nft allports实际只有dport不verified"
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = nftables-multiport[actionstart_on_demand=false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  tcp dport { 22 } ip saddr @addr-set-sshd reject\n  tcp dport { 22 } ip saddr @addr-set-sshd accept\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "verified" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "审阅R P1-4 nft多引用任一覆盖verified不误拦"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  tcp dport { 2222 } ip saddr @addr-set-sshd accept\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "审阅R P1-4 nft multiport accept不verified"
+rm -f "$FAKEBIN/nft"; hash -r
+cat > "$FAKEBIN/iptables" <<'IPTEOFR'
+#!/bin/sh
+echo "iptables $*" >> "$FAKE_LOG"
+[ -f "$FAKE_STATE/ipt-fail" ] && exit 1
+case "$*" in
+  "-S INPUT") cat "$FAKE_STATE/ipt-input" 2>/dev/null ;;
+  "-S f2b-sshd") [ -f "$FAKE_STATE/ipt-chain" ] || exit 1; cat "$FAKE_STATE/ipt-chain" ;;
+  *) exit 0 ;;
+esac
+IPTEOFR
+chmod +x "$FAKEBIN/iptables"; hash -r
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = iptables-allports[actionstart_on_demand=false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+printf -- '-N f2b-sshd\n-A f2b-sshd -j RETURN\n' > "$FAKE_STATE/ipt-chain"
+assert_eq "verified" "$(_exec_f2b_banaction_state iptables-allports 2222)" "审阅R P1-5 iptables allports链形态verified"
+printf -- '-P INPUT ACCEPT\n-A INPUT -p udp -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state iptables-allports 2222)" "审阅R P1-4 iptables udp不verified"
+printf -- '-P INPUT ACCEPT\n-A INPUT -p tcp -m multiport --dports 2222 -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state iptables-allports 2222)" "审阅R P1-5 iptables allports实际带dports不verified"
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = iptables-multiport[actionstart_on_demand=false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf -- '-P INPUT ACCEPT\n-A INPUT -p udp -m multiport --dports 2222 -j f2b-sshd\n-A INPUT -p tcp -m multiport --dports 22,2222 -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+assert_eq "verified" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "审阅R P1-4 iptables多引用任一tcp覆盖verified"
+printf -- '-N f2b-sshd\n-A f2b-sshd -j ACCEPT\n-A f2b-sshd -j RETURN\n' > "$FAKE_STATE/ipt-chain"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "审阅R P1-4 iptables链全放行accept不verified"
+rm -f "$FAKEBIN/iptables"; hash -r
+# P2 on_demand 按生效配置查、排除注释
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d" "$VPSDAZI_SYSROOT/etc/fail2ban/action.d"
+cat > "$FAKEBIN/nft" <<'NFTEOFR2'
+#!/bin/sh
+cat "$FAKE_STATE/nft-ruleset" 2>/dev/null
+NFTEOFR2
+chmod +x "$FAKEBIN/nft"; hash -r
+printf 'table inet filter { chain input { type filter hook input priority 0; policy drop; } }\n' > "$FAKE_STATE/nft-ruleset"
+printf '# vpsdazi\n[sshd]\nport = 2222\n# banaction = nftables-allports[actionstart_on_demand=false]\nbanaction=nftables-allports\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+assert_eq "unknown" "$(_exec_f2b_banaction_state nftables-allports 2222)" "审阅R P2 注释里on_demand=false不算生效"
+printf '[sshd]\nbanaction = nftables-allports[actionstart_on_demand=false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/zz-override.local"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-allports 2222)" "审阅R P2 后写覆盖on_demand=false生效"
+rm -f "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/zz-override.local"
+printf '[Definition]\nactionstart_on_demand = false\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/action.d/nftables-allports.local"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-allports 2222)" "审阅R P2 action.d本地覆盖on_demand=false生效"
+rm -f "$VPSDAZI_SYSROOT/etc/fail2ban/action.d/nftables-allports.local"
+printf '[DEFAULT]\nbanaction = nftables-allports[actionstart_on_demand=false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.local"
+printf '[sshd]\nbanaction = nftables-allports[actionstart_on_demand=true]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/zz-override.local"
+assert_eq "unknown" "$(_exec_f2b_banaction_state nftables-allports 2222)" "审阅R P2 sshd覆盖DEFAULT on_demand=true"
+rm -f "$FAKEBIN/nft"; hash -r
+# P1-5 老自管 jail multiport 迁移 allports
+reset_case; set_d_defaults; D_FAIL2BAN=active; D_FW=nftables; D_SSH_PORTS=2222
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"; touch "$FAKE_STATE/fail2ban-active"
+printf '# vpsdazi：SSH 防护\n[sshd]\nenabled = true\nport = 2222\nbackend = systemd\nbanaction = nftables-multiport[actionstart_on_demand=false]\nmaxretry = 10\nfindtime = 600\nbantime = 3600\nignoreip = 127.0.0.1/8 ::1\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+cat > "$FAKEBIN/nft" <<'NFTEOFR3'
+#!/bin/sh
+cat "$FAKE_STATE/nft-ruleset" 2>/dev/null
+NFTEOFR3
+chmod +x "$FAKEBIN/nft"; hash -r
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  meta l4proto { tcp } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+out=$(printf 'y\n' | step_fail2ban 2>&1); rc=$?
+assert_eq "0" "$rc" "审阅R P1-5 老jail迁移allports成功"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "banaction = nftables-allports[actionstart_on_demand=false]" "审阅R P1-5 老jail已迁移allports"
+assert_contains "$out" "封禁该 IP 访问本机全部端口" "审阅R P1-5 迁移后文案全部端口与实际一致"
+rm -f "$FAKEBIN/nft"; hash -r
+# P1-6 快照只删 exact：inactive/读不到/retained/调用方 partial
+reset_case; set_d_defaults; echo 0 > "$FAKE_STATE/ufw-active"
+printf '2222/tcp ALLOW IN Anywhere\n2222/tcp (v6) ALLOW IN Anywhere (v6)\n2222 ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+_exec_ufw_delete_allow_rules 2222 >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "审阅R P1-6 inactive exact规格删成功"
+if grep -q '^2222/tcp' "$FAKE_STATE/ufw-rules"; then not_ok "审阅R P1-6 inactive exact双栈删净"; else ok "审阅R P1-6 inactive exact双栈删净"; fi
+assert_file_contains "$FAKE_STATE/ufw-rules" "2222 ALLOW IN Anywhere" "审阅R P1-6 inactive裸端口保留"
+case "${_EXEC_UFW_DELETE_RETAINED:-}" in *2222*) ok "审阅R P1-6 inactive retained明说" ;; *) not_ok "审阅R P1-6 inactive retained明说" ;; esac
+printf '2222/tcp ALLOW IN Anywhere\n2222/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules"
+_exec_ufw_delete_allow_rules 2222 tcp v4only >/dev/null 2>&1; rc=$?
+assert_eq "3" "$rc" "审阅R P1-6 inactive单栈删单独rc明说未删"
+assert_file_contains "$FAKE_STATE/ufw-rules" "2222/tcp ALLOW IN Anywhere" "审阅R P1-6 inactive单栈exact未删保留"
+touch "$FAKE_STATE/fail-ufw-status"
+_exec_ufw_delete_allow_rules 2222 >/dev/null 2>&1; rc=$?
+assert_eq "2" "$rc" "审阅R P1-6 读不到单独rc明说未删"
+assert_file_contains "$FAKE_STATE/ufw-rules" "2222/tcp ALLOW IN Anywhere" "审阅R P1-6 读不到exact未删保留"
+rm -f "$FAKE_STATE/fail-ufw-status"; echo 1 > "$FAKE_STATE/ufw-active"
+printf '2222/tcp ALLOW IN Anywhere\nAnywhere ALLOW IN Anywhere\nNginx Full ALLOW IN Anywhere\n2222/tcp ALLOW IN 203.0.113.5\n' > "$FAKE_STATE/ufw-rules"
+_exec_ufw_delete_allow_rules 2222 >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "审阅R P1-6 active exact删成功retained不算删失败"
+assert_contains "${_EXEC_UFW_DELETE_RETAINED:-}" "Anywhere" "审阅R P1-6 retained补全端口形式"
+assert_contains "${_EXEC_UFW_DELETE_RETAINED:-}" "Nginx" "审阅R P1-6 retained补应用名"
+assert_contains "${_EXEC_UFW_DELETE_RETAINED:-}" "203.0.113.5" "审阅R P1-6 retained补来源限定exact"
+_out=$(_exec_snapshot_delete_old_port 2222 2>&1); rc=$?
+assert_eq "1" "$rc" "审阅R P1-6 retained非空调用方partial"
+case "$_out" in *"已删除恢复前独有端口"*) not_ok "审阅R P1-6 retained非空不宣称已删除" ;; *) ok "审阅R P1-6 retained非空不宣称已删除" ;; esac
+printf '3333/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+_out=$(_exec_snapshot_delete_old_port 3333 2>&1); rc=$?
+assert_eq "0" "$rc" "审阅R P1-6 exact删净无retained调用方完成"
+assert_contains "$_out" "已删除" "审阅R P1-6 删净才宣称已删除"
+# P1-7/P2 快照 pre=no 恢复文件再 disable、want=no 自启 partial、severe 门
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"
+mkdir -p "$WORK/snap-t" "$WORK/snap-pre/files/etc/ufw" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'ufw_enabled=no\nufw_boot_enabled=disabled\nssh_ports=2222\n' > "$WORK/snap-t/meta.txt"
+printf 'ufw_enabled=no\nufw_boot_enabled=disabled\nssh_ports=2222\n' > "$WORK/snap-pre/meta.txt"
+printf '/etc/ufw/user.rules\tfile\t%s\t644\t-\t-\n' "$(printf 'pre-rules\n' | sha256sum | awk '{print $1}')" > "$WORK/snap-pre/manifest.tsv"
+printf 'pre-rules\n' > "$WORK/snap-pre/files/etc/ufw/user.rules"
+printf 'target-rules\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+echo enabled > "$FAKE_STATE/ufw-enabled"; touch "$FAKE_STATE/fail-systemctl-disable-ufw"
+_EXEC_SNAP_UFW_BOOT_PARTIAL=""; _EXEC_SNAP_UFW_SEVERE_FAIL=""
+_exec_snapshot_ufw_apply "$WORK/snap-t" "$WORK/snap-pre" >/dev/null 2>&1; rc=$?
+assert_eq "3" "$rc" "审阅R P2 want=no自启恢复失败标partial rc3"
+assert_eq "yes" "$_EXEC_SNAP_UFW_BOOT_PARTIAL" "审阅R P2 want=no自启失败置partial标志"
+assert_eq "" "$_EXEC_SNAP_UFW_SEVERE_FAIL" "审阅R P2 want=no自启partial非severe"
+assert_eq "0" "$(cat "$FAKE_STATE/ufw-active")" "审阅R P2 want=no已disable验证"
+rm -f "$FAKE_STATE/fail-systemctl-disable-ufw"
+echo 1 > "$FAKE_STATE/ufw-active"; printf 'target-rules\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+_EXEC_SNAP_UFW_SEVERE_FAIL=""
+_exec_snapshot_ufw_fail "$WORK/snap-pre" no "2222" no "目标恢复失败" >/dev/null 2>&1; rc=$?
+assert_eq "1" "$rc" "审阅R P1-7 pre=no失败返回1"
+assert_file_contains "$VPSDAZI_SYSROOT/etc/ufw/user.rules" "pre-rules" "审阅R P1-7 pre=no失败恢复pre规则文件"
+assert_eq "0" "$(cat "$FAKE_STATE/ufw-active")" "审阅R P1-7 pre=no恢复文件后再disable"
+assert_eq "" "$_EXEC_SNAP_UFW_SEVERE_FAIL" "审阅R P1-7 pre=no恢复验证通过非severe"
+echo 1 > "$FAKE_STATE/ufw-active"; _EXEC_SNAP_UFW_SEVERE_FAIL=""
+_exec_snapshot_ufw_fail "$WORK/snap-pre" unknown "2222" no "目标恢复失败" >/dev/null 2>&1; rc=$?
+assert_eq "yes" "$_EXEC_SNAP_UFW_SEVERE_FAIL" "审阅R 快照pre=unknown severe门"
+assert_eq "1" "$(cat "$FAKE_STATE/ufw-active")" "审阅R 快照pre=unknown不擅自disable"
+# P2 sudoers 注释行不续行拼接
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/sudoers.d"
+printf '# comment ending with backslash \\\nalice ALL=(ALL) ALL\nbob ALL=(ALL) ALL # inline comment \\\ncarol ALL=(ALL) ALL\n' > "$VPSDAZI_SYSROOT/etc/sudoers"
+cat > "$FAKEBIN/getent" <<'GEOFR'
+#!/bin/sh
+case "$1 $2" in
+  "passwd ") printf 'root:x:0:0::/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\ncarol:x:1002:1002::/home/carol:/bin/bash\n' ;;
+  *) exit 2 ;;
+esac
+GEOFR
+chmod +x "$FAKEBIN/getent"
+_exec_admin_users
+for _u in alice bob carol; do
+  case " $(printf '%s' "$_EXEC_ADMIN_USERS" | tr '\n' ' ') " in *" $_u "*) ok "审阅R P2 sudoers注释不吞下一行含 $_u" ;; *) not_ok "审阅R P2 sudoers注释不吞下一行含 $_u（$_EXEC_ADMIN_USERS）" ;; esac
+done
+
+# ---------- 复审剩余 P1/P2 回归 ----------
+# P1-1 nft 受限形态误判 blocked 后 insert 扩大：th/ct否定/return/queue
+assert_eq "restricted-only" "$(printf 'ip saddr 203.0.113.5 th dport 2222 accept\ntcp dport 2222 drop\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft th dport受限accept不判blocked"
+assert_eq "allowed" "$(printf 'th dport 2222 accept\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft th dport无限制allowed"
+assert_eq "restricted-only" "$(printf 'ip saddr 203.0.113.5 ct state != established tcp dport 2222 accept\ntcp dport 2222 drop\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft ct!=established受限accept不判blocked"
+assert_eq "allowed" "$(printf 'ct state != established tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft ct!=established含new allowed"
+assert_eq "allowed" "$(printf 'ct state != { established, related } tcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft ct!=集合含new allowed"
+assert_eq "blocked" "$(printf 'ct state != new tcp dport 2222 accept\ntcp dport 2222 drop\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft ct!=new不决定新连接"
+assert_eq "blocked" "$(printf 'table inet f {\n chain input {\n  type filter hook input priority 0; policy drop;\n  tcp dport 2222 return\n  tcp dport 2222 accept\n }\n}\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft base return按policy drop裁决"
+assert_eq "restricted-only" "$(printf 'table inet f {\n chain input {\n  type filter hook input priority 0; policy accept;\n  ip saddr 203.0.113.5 tcp dport 2222 return\n  tcp dport 2222 drop\n }\n}\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft受限return policy accept存活"
+assert_eq "unknown" "$(printf 'tcp dport 2222 return\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft return无policy unknown停手"
+assert_eq "unknown" "$(printf 'tcp dport 2222 queue num 0\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft queue相关unknown停手"
+assert_eq "restricted-only" "$(printf 'ip saddr 203.0.113.5 tcp dport != 22 accept\ntcp dport 2222 drop\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft dport否定受限accept不判blocked"
+assert_eq "restricted-only" "$(printf 'fib daddr type local tcp dport 2222 accept\ntcp dport 2222 drop\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft fib限定accept不算全放行"
+assert_eq "allowed" "$(printf 'tcp dport 80 return\ntcp dport 2222 accept\n' | _exec_nft_chain_state 2222)" "复审P1-1 nft无关return不误拦"
+# P1-1 iptables 否定 ctstate/dport 与 RETURN
+assert_eq "allowed" "$(printf -- '-P INPUT DROP\n-A INPUT -p tcp --dport 2222 -m conntrack ! --ctstate ESTABLISHED -j ACCEPT\n' | _exec_iptables_first_match 2222)" "复审P1-1 iptables !ctstate ESTABLISHED含new allowed"
+assert_eq "restricted-only" "$(printf -- '-P INPUT DROP\n-A INPUT -s 203.0.113.5 -p tcp --dport 2222 -m conntrack ! --ctstate ESTABLISHED -j ACCEPT\n' | _exec_iptables_first_match 2222)" "复审P1-1 iptables !ctstate受限accept不判blocked"
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -p tcp --dport 2222 -m conntrack ! --ctstate NEW -j ACCEPT\n' | _exec_iptables_first_match 2222)" "复审P1-1 iptables !ctstate NEW不决定新连接"
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -p tcp --dport 2222 -j RETURN\n-A INPUT -p tcp --dport 2222 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "复审P1-1 iptables RETURN按policy drop裁决"
+assert_eq "restricted-only" "$(printf -- '-P INPUT ACCEPT\n-A INPUT -s 203.0.113.5 -p tcp --dport 2222 -j RETURN\n-A INPUT -p tcp --dport 2222 -j REJECT\n' | _exec_iptables_first_match 2222)" "复审P1-1 iptables受限RETURN policy accept存活"
+assert_eq "restricted-only" "$(printf -- '-P INPUT DROP\n-A INPUT -s 203.0.113.5 -p tcp ! --dport 22 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "复审P1-1 iptables dport否定受限accept不判blocked"
+assert_eq "allowed" "$(printf -- '-P INPUT DROP\n-A INPUT -p tcp --dport 80 -j RETURN\n-A INPUT -p tcp --dport 2222 -j ACCEPT\n' | _exec_iptables_first_match 2222)" "复审P1-1 iptables无关RETURN不误拦"
+# P2 nft awk 无 gawk warning
+_nft_err=$(printf 'ct state { new, established } tcp dport 2222 accept\n' | _exec_nft_chain_state_detail 2222 2>&1 >/dev/null)
+assert_eq "" "$_nft_err" "复审P2 nft awk无warning输出"
+# P1-3 安全网片段只嵌一份 overlap、双端口长度低于 MAX_ARG_STRLEN
+_frag1=$(_exec_ufw_safety_allow_cmd 2222 _v unverified)
+_ov_n=$(printf '%s' "$_frag1" | grep -o 'function ov_any' | wc -l | tr -d ' ')
+assert_eq "1" "$_ov_n" "复审P1-3 safety片段overlap只嵌一份"
+assert_eq "0" "$(printf '%s' "$(_exec_ufw_verify_cmd 2222 v4 allow _v)" | grep -o 'function ov_any' | wc -l | tr -d ' ')" "复审P1-3 verify allow不嵌无用overlap"
+_vlen=$(_exec_ufw_verify_cmd 2222 v4 allow-restricted _v); _dual_len=$(( ${#_frag1} * 4 + ${#_vlen} * 2 + 8192 ))
+if [ "$_dual_len" -lt 131072 ]; then ok "复审P1-3 双端口双阶段片段长度低于上限（估算 $_dual_len）"; else not_ok "复审P1-3 双端口双阶段片段长度低于上限（估算 $_dual_len）"; fi
+# P1-2 Fail2ban nft hook/priority/顺序
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+cat > "$FAKEBIN/nft" <<'NFTEOFS'
+#!/bin/sh
+cat "$FAKE_STATE/nft-ruleset" 2>/dev/null
+NFTEOFS
+chmod +x "$FAKEBIN/nft"; hash -r
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = nftables-multiport[actionstart_on_demand=false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook output priority -1; policy accept;\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "复审P1-2 nft output hook不verified"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "复审P1-2 nft未挂hook不verified"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook input priority 99999; policy accept;\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "复审P1-2 nft priority异常不verified"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook input priority filter - 1; policy accept;\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "verified" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "复审P1-2 nft priority filter-1合法verified"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook input priority 10; policy accept;\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "verified" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "复审P1-2 nft priority 10合法不误拦"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  tcp dport { 2222 } ip saddr @addr-set-sshd accept\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "复审P1-2 nft accept在reject前不verified"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  tcp dport 2222 accept\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "复审P1-2 nft同链普通accept在前不verified"
+printf 'table inet f2b-table {\n set addr-set-sshd { type ipv4_addr }\n chain f2b-chain {\n  type filter hook input priority -1; policy accept;\n  ct state { established, related } accept\n  tcp dport { 2222 } ip saddr @addr-set-sshd reject\n }\n}\n' > "$FAKE_STATE/nft-ruleset"
+assert_eq "verified" "$(_exec_f2b_banaction_state nftables-multiport 2222)" "复审P1-2 nft established accept在前不误拦"
+rm -f "$FAKEBIN/nft"; hash -r
+# P1-2 Fail2ban iptables INPUT 顺序与链内全放行形态
+cat > "$FAKEBIN/iptables" <<'IPTEOFS'
+#!/bin/sh
+case "$*" in
+  "-S INPUT") cat "$FAKE_STATE/ipt-input" 2>/dev/null ;;
+  "-S f2b-sshd") [ -f "$FAKE_STATE/ipt-chain" ] || exit 1; cat "$FAKE_STATE/ipt-chain" ;;
+  *) exit 0 ;;
+esac
+IPTEOFS
+chmod +x "$FAKEBIN/iptables"; hash -r
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = iptables-multiport[actionstart_on_demand=false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+printf -- '-N f2b-sshd\n-A f2b-sshd -j RETURN\n' > "$FAKE_STATE/ipt-chain"
+printf -- '-P INPUT DROP\n-A INPUT -p tcp --dport 2222 -j ACCEPT\n-A INPUT -p tcp -m multiport --dports 2222 -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "复审P1-2 iptables INPUT accept在跳转前不verified"
+printf -- '-P INPUT DROP\n-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n-A INPUT -p tcp -m multiport --dports 2222 -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+assert_eq "verified" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "复审P1-2 iptables established accept在前不误拦"
+printf -- '-P INPUT DROP\n-A INPUT -s 203.0.113.5 -p tcp --dport 2222 -j ACCEPT\n-A INPUT -p tcp -m multiport --dports 2222 -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+assert_eq "verified" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "复审P1-2 iptables来源白名单accept在前不误拦"
+printf -- '-P INPUT DROP\n-A INPUT -s 203.0.113.0/24 -p tcp -m multiport --dports 2222 -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "复审P1-2 iptables跳转来源限定不verified"
+printf -- '-P INPUT DROP\n-A INPUT -p tcp -m multiport --dports 2222 -j f2b-sshd\n' > "$FAKE_STATE/ipt-input"
+for _acc in '-s 0.0.0.0/0' '-m conntrack --ctstate NEW' '-i eth0' '-p tcp' '--dport 2222' '-m conntrack ! --ctstate ESTABLISHED'; do
+  # shellcheck disable=SC2086
+  printf -- '-N f2b-sshd\n-A f2b-sshd %s -j ACCEPT\n-A f2b-sshd -j RETURN\n' "$_acc" > "$FAKE_STATE/ipt-chain"
+  assert_eq "contradicted" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "复审P1-2 iptables链内全放行形态不verified（$_acc）"
+done
+for _acc in '-s 127.0.0.0/8' '-i lo' '-m conntrack --ctstate ESTABLISHED' '-s 203.0.113.5'; do
+  printf -- '-N f2b-sshd\n-A f2b-sshd %s -j ACCEPT\n-A f2b-sshd -j RETURN\n' "$_acc" > "$FAKE_STATE/ipt-chain"
+  assert_eq "verified" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "复审P1-2 iptables链内受限accept不误拦（$_acc）"
+done
+printf -- '-N f2b-sshd\n-A f2b-sshd -j RETURN\n-A f2b-sshd -j ACCEPT\n' > "$FAKE_STATE/ipt-chain"
+assert_eq "verified" "$(_exec_f2b_banaction_state iptables-multiport 2222)" "复审P1-2 iptables链内RETURN后accept不可达不误拦"
+rm -f "$FAKEBIN/iptables"; hash -r
+# P2 on_demand 参数带空格
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+cat > "$FAKEBIN/nft" <<'NFTEOFS2'
+#!/bin/sh
+cat "$FAKE_STATE/nft-ruleset" 2>/dev/null
+NFTEOFS2
+chmod +x "$FAKEBIN/nft"; hash -r
+printf 'table inet filter { chain input { type filter hook input priority 0; policy drop; } }\n' > "$FAKE_STATE/nft-ruleset"
+printf '[sshd]\nport = 2222\nbanaction = nftables-allports[actionstart_on_demand = false]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-allports 2222)" "复审P2 on_demand等号空格认false"
+printf '[sshd]\nport = 2222\nbanaction = nftables-allports[ actionstart_on_demand=false ]\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+assert_eq "contradicted" "$(_exec_f2b_banaction_state nftables-allports 2222)" "复审P2 on_demand括号空格认false"
+rm -f "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+assert_eq "false" "$(_exec_f2b_on_demand_state 'nftables-allports[actionstart_on_demand = false]')" "复审P2 on_demand参数本身带空格认"
+rm -f "$FAKEBIN/nft"; hash -r
+# P2 IPV6 预览接口限定写明
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes; D_SSH_PORTS=22
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf '### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 - in\n### tuple ### allow tcp 443 0.0.0.0/0 any 0.0.0.0/0 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+printf '### tuple ### allow tcp 443 ::/0 any ::/0 - in_eth0\n' > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+_pv=$(_exec_ufw_ipv6_preview_text 22)
+assert_contains "$_pv" "接口 eth0" "复审P2 IPV6预览写明接口限定"
+assert_contains "$_pv" "443/tcp" "复审P2 IPV6预览接口限定仍列端口"
+# P2 只有受限 DENY + 默认 allow 分类一致不误拦
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=no
+mkdir -p "$VPSDAZI_SYSROOT/etc/default"
+printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf '2222/tcp DENY IN 203.0.113.0/24\n' > "$FAKE_STATE/ufw-rules"
+echo allow > "$FAKE_STATE/ufw-default-in"
+assert_eq "restricted-only" "$(_exec_ufw_allow_class 2222 tcp)" "复审P2 受限DENY默认allow分类restricted-only"
+_exec_ufw_ssh_allow_state 2222; rc=$?
+assert_eq "3" "$rc" "复审P2 受限DENY默认allow入口不判封死"
+if _exec_ufw_ensure_ssh_allow 2222 >/dev/null 2>&1; then ok "复审P2 受限DENY默认allow ensure不误拦"; else not_ok "复审P2 受限DENY默认allow ensure不误拦"; fi
+assert_eq "2222/tcp DENY IN 203.0.113.0/24" "$(cat "$FAKE_STATE/ufw-rules")" "复审P2 受限DENY默认allow不补全来源规则"
+echo deny > "$FAKE_STATE/ufw-default-in"
+assert_eq "blocked" "$(_exec_ufw_allow_class 2222 tcp)" "复审P2 受限DENY默认deny仍blocked"
+# P2 非自管 multiport 计划文案对齐实际范围
+reset_case; set_d_defaults; D_FAIL2BAN=active; D_SSH_PORTS=2222
+mkdir -p "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d"
+printf '[sshd]\nport = 2222\nbanaction = nftables-multiport\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+_purpose=$(_exec_step_purpose 9)
+assert_contains "$_purpose" "只封 SSH 端口" "复审P2 非自管multiport计划文案只封SSH"
+case "$_purpose" in *"全部端口"*) not_ok "复审P2 非自管multiport计划文案不说全部端口" ;; *) ok "复审P2 非自管multiport计划文案不说全部端口" ;; esac
+assert_contains "$(_exec_step_current 9)" "只封 SSH 端口" "复审P2 非自管multiport当前行写明范围"
+printf '# vpsdazi\n[sshd]\nport = 2222\nbanaction = nftables-multiport\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+assert_contains "$(_exec_step_purpose 9)" "全部端口" "复审P2 自管multiport迁移计划文案全部端口"
+# P2 快照安全网首片段假 unverified：enable 后通过应 verified
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_SSH_PORTS=22
+mkdir -p "$WORK/snap-pre2/files/etc/ufw" "$VPSDAZI_SYSROOT/etc/ufw" "$VPSDAZI_SYSROOT/etc/default"
+printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf 'ufw_enabled=yes\nssh_ports=22\nufw_boot_enabled=enabled\n' > "$WORK/snap-pre2/meta.txt"
+printf '/etc/ufw/user.rules\tfile\t%s\t644\t-\t-\n' "$(printf 'pre-rules\n' | sha256sum | awk '{print $1}')" > "$WORK/snap-pre2/manifest.tsv"
+printf 'pre-rules\n' > "$WORK/snap-pre2/files/etc/ufw/user.rules"
+printf 'cur-rules\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+printf '22/tcp DENY IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+printf '22/tcp ALLOW IN Anywhere\n22/tcp (v6) ALLOW IN Anywhere (v6)\n' > "$FAKE_STATE/ufw-rules-after-enable"
+cat > "$FAKEBIN/ufw" <<'UFWEOFS'
+#!/bin/sh
+echo "ufw $*" >> "$FAKE_LOG"
+active=$(cat "$FAKE_STATE/ufw-active" 2>/dev/null || echo 0)
+case "$1" in
+  status)
+    if [ "$active" = "1" ]; then echo "Status: active"; else echo "Status: inactive"; fi
+    if [ "$2" = "numbered" ]; then awk '{ printf "[%2d] %s\n", NR, $0 }' "$FAKE_STATE/ufw-rules" 2>/dev/null
+    elif [ "$2" = "verbose" ]; then echo "Default: deny (incoming), allow (outgoing), disabled (routed)"; cat "$FAKE_STATE/ufw-rules" 2>/dev/null
+    else cat "$FAKE_STATE/ufw-rules" 2>/dev/null; fi ;;
+  allow) echo "$2 ALLOW IN Anywhere" >> "$FAKE_STATE/ufw-rules"; echo "$2 (v6) ALLOW IN Anywhere (v6)" >> "$FAKE_STATE/ufw-rules" ;;
+  --force)
+    if [ "$2" = "enable" ]; then cp "$FAKE_STATE/ufw-rules-after-enable" "$FAKE_STATE/ufw-rules"; echo 1 > "$FAKE_STATE/ufw-active"; fi ;;
+  disable) echo 0 > "$FAKE_STATE/ufw-active" ;;
+esac
+exit 0
+UFWEOFS
+chmod +x "$FAKEBIN/ufw"; hash -r
+_exec_snapshot_safety_arm "$WORK/snap-pre2" 22 >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "复审P2 快照安全网可挂（首片段场景）"
+_state_cmd=$(sed -n 's/^restore_cmd=//p' "$(_exec_ssh_state_file snapshot)" 2>/dev/null)
+( eval "$_state_cmd" ) >/dev/null 2>&1
+assert_file_contains "$(state_dir)/history.log" "快照恢复安全网自动回滚核验：verified" "复审P2 快照enable后通过恢复verified"
+assert_absent "$(_exec_ssh_state_file snapshot)" "复审P2 快照verified后清状态文件"
+
+# ---------- 真机新抓（7.0.2 候选复验）：iptables lo / nft icmpv6 / 观察项 ----------
+# 1 iptables 标准布局：DROP+ESTABLISHED+lo+旧端口，新端口须 blocked（可 insert）
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p tcp --dport 30804 -j ACCEPT\n' | _exec_iptables_first_match 30834)" "真机 iptables标准布局新端口blocked不误判restricted"
+assert_eq "allowed" "$(printf -- '-P INPUT DROP\n-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p tcp --dport 30804 -j ACCEPT\n' | _exec_iptables_first_match 30804)" "真机 iptables标准布局旧端口allowed"
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -i lo -p tcp --dport 30834 -j ACCEPT\n' | _exec_iptables_first_match 30834)" "真机 iptables lo带dport不证明外部放行"
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -i lo -j DROP\n-A INPUT -p tcp --dport 30834 -j DROP\n' | _exec_iptables_first_match 30834)" "真机 iptables lo DROP不决定外部"
+assert_eq "restricted-only" "$(printf -- '-P INPUT DROP\n-A INPUT -i eth0 -j ACCEPT\n' | _exec_iptables_first_match 30834)" "真机 iptables eth0无dport覆盖目标判restricted"
+assert_eq "restricted-only" "$(printf -- '-P INPUT DROP\n-A INPUT -s 87.81.224.0/20 -j ACCEPT\n' | _exec_iptables_first_match 30834)" "真机 iptables来源无dport覆盖目标判restricted"
+assert_eq "blocked" "$(printf -- '-P INPUT DROP\n-A INPUT -s 127.0.0.0/8 -j ACCEPT\n' | _exec_iptables_first_match 30834)" "真机 iptables回环来源无dport不证明外部"
+assert_eq "allowed" "$(printf -- '-P INPUT DROP\n-A INPUT ! -i lo -j ACCEPT\n' | _exec_iptables_first_match 30834)" "真机 iptables非lo接口无dport外部allowed"
+assert_eq "restricted-only" "$(printf -- '-P INPUT DROP\n-A INPUT -i eth0 -p tcp --dport 30834 -j ACCEPT\n' | _exec_iptables_first_match 30834)" "真机 iptables eth0带dport restricted"
+# 2 nft 标准链：established+lo+icmpv6+来源限定 = restricted-only；无限定 = blocked
+assert_eq "restricted-only" "$(printf 'table inet filter {\n chain input {\n  type filter hook input priority filter; policy drop;\n  ct state { established, related } accept\n  iif lo accept\n  meta l4proto ipv6-icmp accept\n  ip saddr 87.81.224.0/20 tcp dport 30824 accept\n }\n}\n' | _exec_nft_chain_state 30824)" "真机 nft icmpv6+来源限定restricted-only不误判allowed"
+assert_eq "blocked" "$(printf 'meta l4proto ipv6-icmp accept\ntcp dport 30824 drop\n' | _exec_nft_chain_state 30824)" "真机 nft ipv6-icmp不决定tcp"
+assert_eq "blocked" "$(printf 'meta l4proto icmp accept\nmeta l4proto udp accept\nip protocol icmp accept\nip6 nexthdr ipv6-icmp accept\ntcp dport 30824 drop\n' | _exec_nft_chain_state 30824)" "真机 nft l4proto udp/icmp与ip protocol icmp不决定tcp"
+assert_eq "blocked" "$(printf 'iif lo accept\nmeta l4proto { udp, ipv6-icmp } accept\ntcp dport 30824 drop\n' | _exec_nft_chain_state 30824)" "真机 nft lo+l4proto集合无tcp不决定tcp"
+assert_eq "allowed" "$(printf 'meta l4proto tcp accept\n' | _exec_nft_chain_state 30824)" "真机 nft l4proto tcp无dport allowed"
+assert_eq "allowed" "$(printf 'meta l4proto { tcp, udp } accept\n' | _exec_nft_chain_state 30824)" "真机 nft l4proto集合含tcp allowed"
+assert_eq "blocked" "$(printf 'meta l4proto != tcp accept\ntcp dport 30824 drop\n' | _exec_nft_chain_state 30824)" "真机 nft l4proto非tcp不决定tcp"
+assert_eq "allowed" "$(printf 'meta l4proto != udp accept\n' | _exec_nft_chain_state 30824)" "真机 nft l4proto非udp含tcp allowed"
+assert_eq "blocked" "$(printf 'icmpv6 type echo-request accept\nudp dport 30824 accept\ntcp dport 30824 drop\n' | _exec_nft_chain_state 30824)" "真机 nft icmpv6/udp dport不决定tcp"
+# 3a UFW INPUT 跳转缺失：status allow 仍判危险/ensure 失败
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=no
+printf '30804/tcp ALLOW IN Anywhere\n' > "$FAKE_STATE/ufw-rules"
+cat > "$FAKEBIN/iptables" <<'IPTEOF702J'
+#!/bin/sh
+echo "iptables $*" >> "$FAKE_LOG"
+if [ "$1" = "-S" ] && [ "$2" = "INPUT" ]; then echo "-P INPUT DROP"; exit 0; fi
+exit 0
+IPTEOF702J
+chmod +x "$FAKEBIN/iptables"; hash -r
+_exec_ufw_ssh_allow_state 30804; rc=$?
+assert_eq "1" "$rc" "真机 UFW跳转缺失status allow仍判入口危险"
+if _exec_ufw_ensure_ssh_allow 30804 >/dev/null 2>&1; then not_ok "真机 UFW跳转缺失ensure不假成功"; else ok "真机 UFW跳转缺失ensure不假成功"; fi
+cat > "$FAKEBIN/iptables" <<'IPTEOF702J2'
+#!/bin/sh
+echo "iptables $*" >> "$FAKE_LOG"
+if [ "$1" = "-S" ] && [ "$2" = "INPUT" ]; then echo "-P INPUT DROP"; echo "-A INPUT -j ufw-before-input"; exit 0; fi
+exit 0
+IPTEOF702J2
+chmod +x "$FAKEBIN/iptables"; hash -r
+_exec_ufw_ssh_allow_state 30804; rc=$?
+assert_eq "0" "$rc" "真机 UFW跳转存在allow判齐全"
+# 3b 回滚后 jail 双端口残留清理（手动回滚 + 安全网定时恢复）
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d" "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d" "$VPSDAZI_STATE_DIR"
+printf 'Port 30804\nPort 30814\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
+printf 'Port 30804\n' > "$WORK/jailrb-backup.conf"
+printf '# vpsdazi\n[sshd]\nenabled = true\nport = 30804,30814\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+rm -f "$FAKE_STATE/fail2ban-active"; echo enabled > "$FAKE_STATE/fail2ban-enabled"
+_exec_ssh_port_rollback "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "$WORK/jailrb-backup.conf" 30814 no 30804 >/dev/null 2>&1
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 30804" "真机 手动回滚后jail清理双端口"
+case "$(cat "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local")" in *"30814"*) not_ok "真机 手动回滚后jail无新端口残留" ;; *) ok "真机 手动回滚后jail无新端口残留" ;; esac
+reset_case; set_d_defaults
+mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d" "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d" "$VPSDAZI_STATE_DIR"
+printf 'Port 30804\nPort 30814\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
+printf 'Port 30804\n' > "$WORK/jailrb-backup2.conf"
+printf '# vpsdazi\n[sshd]\nenabled = true\nport = 30804,30814\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
+rm -f "$FAKE_STATE/fail2ban-active"; echo enabled > "$FAKE_STATE/fail2ban-enabled"
+_EXEC_SAFETY_EXPECT_PORTS=30804
+_exec_ssh_safety_net_arm "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "$WORK/jailrb-backup2.conf" "ssh-port" >/dev/null 2>&1
+_jail_cmd=$(sed -n 's/^restore_cmd=//p' "$(_exec_ssh_state_file ssh-port)")
+/bin/sh -c "$_jail_cmd" >/dev/null 2>&1
+case "$(cat "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local")" in *"30814"*) not_ok "真机 安全网回滚后jail无双端口残留" ;; *) ok "真机 安全网回滚后jail无双端口残留" ;; esac
+assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 30804" "真机 安全网回滚后jail同步旧端口"
+# 3c before6 -p icmpv6 存量汇总不逐条列自定义
+reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"; D_IPV6_GLOBAL=yes; D_SSH_PORTS=22
+mkdir -p "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw"
+printf 'IPV6=no\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
+printf '### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 - in\n' > "$VPSDAZI_SYSROOT/etc/ufw/user.rules"
+: > "$VPSDAZI_SYSROOT/etc/ufw/user6.rules"
+{ printf -- '-A ufw6-before-input -i lo -j ACCEPT\n'
+  _i=1; while [ "$_i" -le 40 ]; do printf -- '-A ufw6-before-input -p icmpv6 --icmpv6-type %s -j ACCEPT\n' "$_i"; _i=$((_i + 1)); done
+  printf -- '-A ufw6-before-input -p tcp --dport 8443 -j ACCEPT\n'
+} > "$VPSDAZI_SYSROOT/etc/ufw/before6.rules"
+: > "$VPSDAZI_SYSROOT/etc/ufw/after6.rules"
+_pv=$(_exec_ufw_ipv6_preview_text 22)
+assert_contains "$_pv" "发行版存量 ACCEPT 41 条" "真机 before6 icmpv6存量汇总计数"
+assert_contains "$_pv" "8443" "真机 before6自定义tcp仍逐项列"
+case "$_pv" in *"icmpv6-type"*) not_ok "真机 before6 icmpv6不逐条刷屏" ;; *) ok "真机 before6 icmpv6不逐条刷屏" ;; esac
 
 
 # ---------- 汇总 ----------

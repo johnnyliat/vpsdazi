@@ -576,7 +576,30 @@ EOF
 cat > "$FAKEBIN/iptables" <<'EOF'
 #!/usr/bin/env bash
 printf 'iptables %s\n' "$*" >> "${FAKE_LOG:?}"
+if [ "$*" = "-S INPUT" ]; then
+  if [ "$(cat "${FAKE_STATE:?}/ufw_state" 2>/dev/null)" = "active" ]; then
+    echo "-P INPUT DROP"
+    [ -f "${FAKE_STATE:?}/ipt_no_jump" ] || echo "-A INPUT -j ufw-before-input"
+  else
+    echo "-P INPUT ACCEPT"
+  fi
+  exit 0
+fi
 exit "$(cat "${FAKE_STATE:?}/iptables_rc" 2>/dev/null || echo 1)"
+EOF
+cat > "$FAKEBIN/ip6tables" <<'EOF'
+#!/usr/bin/env bash
+printf 'ip6tables %s\n' "$*" >> "${FAKE_LOG:?}"
+if [ "$*" = "-S INPUT" ]; then
+  if [ "$(cat "${FAKE_STATE:?}/ufw_state" 2>/dev/null)" = "active" ]; then
+    echo "-P INPUT DROP"
+    [ -f "${FAKE_STATE:?}/ip6_no_jump" ] || echo "-A INPUT -j ufw6-before-input"
+  else
+    echo "-P INPUT ACCEPT"
+  fi
+  exit 0
+fi
+exit 1
 EOF
 
 # 假 reboot：只记日志，绝不真重启（systemctl 缺席时命令模块会走它）
@@ -1006,6 +1029,14 @@ assert_contains "启用后提醒另开终端" "$OUT" '另开一个终端'
 assert_contains "启用后提醒验证新SSH登录" "$OUT" 'SSH 登录'
 assert_contains "启用后提醒不关当前窗口" "$OUT" '不要关当前窗口'
 if [ ! -f "$VPSDAZI_STATE_DIR/ufw-disable.state" ]; then ok "验证后安全网状态已清"; else bad "验证后安全网状态已清"; fi
+
+# 启用后 INPUT 跳转缺失：status allow 不算生效，partial+保留安全网
+reset_state
+put "$FAKE_STATE/ipt_no_jump" '1\n'
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
+assert_contains "跳转缺失启用标部分成功" "$OUT" '部分成功'
+assert_contains "跳转缺失点名跳转链" "$OUT" 'INPUT 跳转链核验未通过'
+if [ -f "$VPSDAZI_STATE_DIR/ufw-disable.state" ]; then ok "跳转缺失保留安全网状态"; else bad "跳转缺失保留安全网状态"; fi
 
 # 启用拒绝：SSH 证据不足（只有 sshd -T 一类 => partial）
 reset_state
@@ -2244,6 +2275,12 @@ assert_contains "审阅11 成功文案提醒受限放行残留" "$OUT" '受限�
 assert_contains "审阅11 成功文案提醒仍对限定来源开放" "$OUT" '仍对限定来源开放'
 assert_file_contains "审阅11 受限放行规则仍在" "$FAKE_STATE/ufw_rules" '192.0.2.10 8080/tcp ALLOW'
 if grep -q '^8080/tcp ALLOW Anywhere$' "$FAKE_STATE/ufw_rules"; then bad "审阅11 全来源exact已删"; else ok "审阅11 全来源exact已删"; fi
+
+# 审阅R P0-2 分类器首匹配重叠（与 exec 安全核验同口径）
+assert_contains "审阅R 分类同来源DENY遮蔽ALLOW" "$(printf '2222/tcp DENY IN 203.0.113.5\n2222/tcp ALLOW IN 203.0.113.5\n' | vpscmd_ufw_parse_classify 2222 tcp active | cut -d' ' -f1-2)" "restricted-only deny"
+assert_contains "审阅R 分类拒坏网段放行我的IP" "$(printf '2222/tcp DENY IN 198.51.100.0/24\n2222/tcp ALLOW IN 203.0.113.5\n' | vpscmd_ufw_parse_classify 2222 tcp active | cut -d' ' -f1-2)" "restricted-only allow"
+assert_contains "审阅R 分类受限放行在全来源DENY前" "$(printf '2222/tcp ALLOW IN 203.0.113.5\n2222/tcp DENY IN Anywhere\n' | vpscmd_ufw_parse_classify 2222 tcp active | cut -d' ' -f1-2)" "restricted-only allow"
+assert_contains "审阅R 分类部分重叠仍存活" "$(printf '2222/tcp DENY IN 203.0.113.5\n2222/tcp ALLOW IN 203.0.113.0/24\n' | vpscmd_ufw_parse_classify 2222 tcp active | cut -d' ' -f1-2)" "restricted-only allow"
 
 echo ""
 echo "test-commands 通过 $PASS，失败 $FAIL"

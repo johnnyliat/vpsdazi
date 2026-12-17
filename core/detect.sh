@@ -83,6 +83,31 @@ detect_ufw_ipv6_cfg() { # file -> yes/no/unknown；最后赋值胜出，认引�
   case "$_v" in \"*\") _v=${_v#\"}; _v=${_v%\"} ;; \'*\') _v=${_v#\'}; _v=${_v%\'} ;; esac
   case "$(printf '%s' "$_v" | tr '[:upper:]' '[:lower:]')" in yes) echo yes ;; no) echo no ;; *) echo unknown ;; esac
 }
+# UFW INPUT 跳转核验（exec/commands 共用一处口径）：ufw status 显示
+# 的是已保存规则，INPUT 无 ufw-before-input 跳转时规则根本不被遍历
+# （手动删跳转后 ufw enable 不补跳转、policy DROP 全断，真机实测），
+# status allow 不能冒充生效。$1=v4|v6|both -> ok|missing|unknown；
+# 只认无条件跳转行，带接口/来源限定的跳转不算全量接回；命令缺失/
+# 失败/空输出 unknown，绝不当 ok。
+detect_ufw_input_jump_state() { # [v4|v6|both]
+  local _need="${1:-v4}" _fam _cmd _chain _out _rc _st _result=ok
+  case "$_need" in v4|v6|both) ;; *) echo unknown; return 0 ;; esac
+  for _fam in v4 v6; do
+    case "$_need" in both|"$_fam") ;; *) continue ;; esac
+    if [ "$_fam" = "v4" ]; then _cmd=iptables; _chain=ufw-before-input
+    else _cmd=ip6tables; _chain=ufw6-before-input; fi
+    if ! command -v "$_cmd" >/dev/null 2>&1; then _st=unknown
+    else
+      _out=$(LC_ALL=C "$_cmd" -S INPUT 2>/dev/null); _rc=$?
+      if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then _st=unknown
+      elif printf '%s\n' "$_out" | grep -Eq "^-A INPUT -j ${_chain}( -m comment --comment .*| --comment .*)?$"; then _st=ok
+      else _st=missing; fi
+    fi
+    if [ "$_st" = "missing" ]; then _result=missing
+    elif [ "$_st" = "unknown" ] && [ "$_result" = "ok" ]; then _result=unknown; fi
+  done
+  echo "$_result"
+}
 detect_has_global_ipv6() { # ULA/link-local/回环不算全球单播
   ip -6 addr show scope global 2>/dev/null | awk '$1=="inet6"{split($2,a,"/"); print a[1]}' \
     | grep -v -e '^::1$' -e '^fe[89ab]' -e '^f[cd]' | grep -q .
@@ -1769,7 +1794,7 @@ detect_ssh_effective() {
 detect_term_explain() { # <ufw|fail2ban|bbr|swap|security-group|ssh|port|key|sudo|nat|ipv6|journal>
   case "${1:-}" in
     ufw) echo "UFW 是机器里的防火墙：决定哪些端口能从外面连进来，云安全组是它外面再加的一层。" ;;
-    fail2ban) echo "Fail2ban 是防爆破的：有人反复试错密码，它就把那个 IP 临时封掉一段时间。" ;;
+    fail2ban) echo "Fail2ban 是防爆破的：有人反复试错密码，它就封禁该 IP 访问本机全部端口一段时间。" ;;
     bbr) echo "BBR 是网络加速算法：让长距离连接跑得更稳更快，开着一般不用管。" ;;
     swap) echo "Swap 是硬盘上划出的一块应急内存：内存不够时先顶一下，避免程序被直接杀掉。" ;;
     security-group) echo "安全组是云厂商在机器外面加的防火墙：在云控制台里放行端口，机器里面改不了这一层。" ;;

@@ -4264,6 +4264,31 @@ tool_acme_cert_key_pair_ok() { # $1=fullchain/cert $2=key
   _kpub=$(openssl pkey -in "$2" -pubout 2>/dev/null) || return 1
   [ -n "$_cpub" ] && [ "$_cpub" = "$_kpub" ]
 }
+# acme 内部证书路径（与 verify_existing 同候选口径）：找不到输出空
+tool_acme_internal_cert() { # $1=acme home $2=主域名
+  local _home="$1" _domain="$2" _d
+  for _d in "$_home/${_domain}_ecc" "$_home/$_domain" \
+            "$_home/wildcard.${_domain#\*.}_ecc" "$_home/${_domain#\*.}_ecc"; do
+    if [ -s "$_d/fullchain.cer" ]; then printf '%s\n' "$_d/fullchain.cer"; return 0; fi
+    if [ -s "$_d/$_domain.cer" ]; then printf '%s\n' "$_d/$_domain.cer"; return 0; fi
+  done
+  return 1
+}
+tool_acme_cert_fingerprint() { # $1=cert file -> sha256 指纹，读不到返回1
+  [ -s "$1" ] || return 1
+  command -v openssl >/dev/null 2>&1 || return 1
+  openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//'
+}
+# 部署指纹核对：部署目录 fullchain 必须与 acme 内部证书同一张。
+# 内部找不到/指纹读不到/不一致一律失败（unknown 不当部署成功）。
+tool_acme_deploy_fingerprint_ok() { # $1=home $2=domain $3=certdir
+  local _internal _fp_deploy _fp_internal
+  _internal=$(tool_acme_internal_cert "$1" "$2") || return 1
+  [ -n "$_internal" ] || return 1
+  _fp_deploy=$(tool_acme_cert_fingerprint "$3/fullchain.pem") || return 1
+  _fp_internal=$(tool_acme_cert_fingerprint "$_internal") || return 1
+  [ -n "$_fp_deploy" ] && [ "$_fp_deploy" = "$_fp_internal" ]
+}
 # acme --issue 返回 2（已有证书未到期跳过签发）时验已有证书：
 # SAN 集合与本次域名精确相等、未过期、与私钥配对，全过才放行
 # 重新部署；任一不过返回 1，调用方停手、不自动 --force 重签。
@@ -4555,7 +4580,8 @@ tool_acme() {
             fi
             # 部署后验新对配对（与 F3 共用 helper）；验不过恢复旧对
             local _pair_ok=0
-            if [ "$_deploy_ok" -eq 1 ] && tool_acme_cert_key_pair_ok "$certdir/fullchain.pem" "$certdir/key.pem"; then
+            if [ "$_deploy_ok" -eq 1 ] && tool_acme_cert_key_pair_ok "$certdir/fullchain.pem" "$certdir/key.pem" \
+               && tool_acme_deploy_fingerprint_ok "$home" "$domain" "$certdir"; then
               _pair_ok=1
             fi
             # 部署命令失败且旧对逐字节未变：根本没部署成（不是
@@ -4588,9 +4614,9 @@ tool_acme() {
                 tool_acme_apply_cert_perms "$certdir" "$cert_group" || _restored=0
               fi
               if [ "$_restored" -eq 1 ] && { [ "$_had_old_chain" -eq 1 ] || [ "$_had_old_key" -eq 1 ]; }; then
-                echo "证书部署到 $certdir 失败（退出码 $install_rc，新证书对配对验证未通过），已恢复部署前的旧证书对，不要当成已部署新证书；原件在 $home 里，看上面 acme.sh 报错后重试。" >&2
+                echo "证书部署到 $certdir 失败（退出码 $install_rc，新证书对配对/指纹验证未通过），已恢复部署前的旧证书对，不要当成已部署新证书；原件在 $home 里，看上面 acme.sh 报错后重试。" >&2
               elif [ "$_restored" -eq 1 ]; then
-                echo "证书部署到 $certdir 失败（退出码 $install_rc，新证书对配对验证未通过），已清理本次写入的残缺文件，不要当成已部署；原件在 $home 里，看上面 acme.sh 报错后重试。" >&2
+                echo "证书部署到 $certdir 失败（退出码 $install_rc，新证书对配对/指纹验证未通过），已清理本次写入的残缺文件，不要当成已部署；原件在 $home 里，看上面 acme.sh 报错后重试。" >&2
               else
                 echo "证书部署到 $certdir 失败（退出码 $install_rc）且旧证书对恢复未验证，$certdir 可能半新半旧，不要当成已部署；旧对备份在 $_old_pair_dir，请手动核对恢复。" >&2
                 _old_pair_dir=""

@@ -482,7 +482,7 @@ C1_OUT=$(FAKE_SYSTEMD_STATE="$WORK/systemd-state" PATH="$C1_BIN:$PATH" bash -c '
   _exec_safety_cancel_state "$state_file" >/dev/null 2>&1
   echo "cancel_ok_rc=$? state=$([ -f "$state_file" ] && echo kept || echo gone)"
   # UFW 按编号删失败：规则残留如实报失败
-  printf "27182 ALLOW IN Anywhere\n27182 (v6) ALLOW IN Anywhere (v6)\n" > "$FAKE_SYSTEMD_STATE/ufw-rules"
+  printf "27182/tcp ALLOW IN Anywhere\n27182/tcp (v6) ALLOW IN Anywhere (v6)\n" > "$FAKE_SYSTEMD_STATE/ufw-rules"
   touch "$FAKE_SYSTEMD_STATE/fail-ufw-delete"
   _exec_ufw_delete_allow_rules 27182 >/dev/null 2>&1
   echo "ufw_delete_fail_rc=$? rules=$(grep -c 27182 "$FAKE_SYSTEMD_STATE/ufw-rules")"

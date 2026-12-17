@@ -596,7 +596,7 @@ plan_actions() {
   elif [ "${D_SSH_PASSWORD:-unknown}" = "yes" ]; then
     echo "apply|fail2ban|Fail2ban|密码登录开着，建议启用 SSH 防护并同步真实端口 ${ssh_ports}（执行前危险确认）；当前会话的动态 IP 不写永久白名单，只白名单本机回环"
   elif [ "${D_SSH_PASSWORD:-unknown}" = "no" ]; then
-    echo "apply|fail2ban|Fail2ban|密码登录已关闭，仍默认建议安装并启用多一层防护，盯最终 SSH 端口 ${ssh_ports}；10 分钟内 10 次失败封 1 小时，白名单只含回环与已有 ignoreip，当前 IP 不写永久白名单"
+    echo "apply|fail2ban|Fail2ban|密码登录已关闭，仍默认建议安装并启用多一层防护，盯最终 SSH 端口 ${ssh_ports}；10 分钟内 10 次失败，封禁该 IP 访问本机全部端口 1 小时，白名单只含回环与已有 ignoreip，当前 IP 不写永久白名单"
   else
     echo "unknown|fail2ban|Fail2ban|无法确认认证方式，先查清密码登录开没开，再决定是否装 Fail2ban"
   fi

@@ -360,10 +360,10 @@ if grep -q "MIT" README.md; then ok "README MIT"; else bad "README MIT"; fi
 for absent in "只读预览" "公共预览" "待验收" "预留" "未验收" "候选" "UNPUBLISHED" "P0" "P1" "file://"; do
   if grep -qF "$absent" README.md docs/beginner-guide.md docs/recovery-guide.md SECURITY.md; then bad "公开文档无旧表述 $absent"; else ok "公开文档无旧表述 $absent"; fi
 done
-for name in "actions/workflows/ci.yml/badge.svg?branch=main" "actions/workflows/integration.yml/badge.svg?branch=main" "docs/beginner-guide.md" "docs/recovery-guide.md" "SECURITY.md" "CHANGELOG.md" "[1] VPS 新机一条龙优化" "[2] VPS 常用脚本大合集" "[3] VPS 日常运维命令集" "系统时间与时区" "内存与网络优化" "软件更新与组件" "日志与磁盘保护" "自动安全更新" "SSH 密钥登录" "SSH 登录端口" "防火墙安全配置" "SSH 防爆破保护" "服务管理" "SSH、安全与时间" "root" "sudo -i" "3x-ui" "Speedtest CLI" "acme.sh" "s-ui" "原生菜单" "Fork" "交接单"; do
+for name in "actions/workflows/ci.yml/badge.svg?branch=main" "actions/workflows/integration.yml/badge.svg?branch=main" "docs/beginner-guide.md" "docs/recovery-guide.md" "SECURITY.md" "CHANGELOG.md" "assets/terminal-preview.svg" "系统时间与时区" "内存与网络优化" "软件更新与组件" "日志与磁盘保护" "自动安全更新" "SSH 密钥登录" "SSH 登录端口" "防火墙安全配置" "SSH 防爆破保护" "服务管理" "SSH、安全与时间" "root" "sudo -i" "3x-ui" "Speedtest CLI" "acme.sh" "s-ui" "原生菜单" "Fork" "交接单"; do
   if grep -qF "$name" README.md; then ok "README含 $name"; else bad "README含 $name"; fi
 done
-for name in "上海时区" "tcpfit" "关闭密码后只验一次新连接" "随机高位端口" "SSH 实际端口+80/443" "已有规则保留" "10 分钟内失败 10 次，封禁 1 小时" "每天最多联网查一次" "不会自动更新" "不锁版本、不额外加参数" "云安全组" "配置备份不是整机快照"; do
+for name in "上海时区" "tcpfit" "关闭密码后只验一次新连接" "随机高位端口" "SSH 实际端口+80/443" "已有规则保留" "封禁该 IP 访问本机全部端口 1 小时" "每天最多联网查一次" "不会自动更新" "不锁版本、不额外加参数" "云安全组" "配置备份不是整机快照"; do
   if grep -qF "$name" README.md; then ok "README默认语义含 $name"; else bad "README默认语义含 $name"; fi
 done
 for absent in "[3] VPS故障排查" "[4] 操作记录与恢复" "[h] 详细说明" "在分类里也会重复出现" "锁定审核版本" "隐私模式不生成" "只放行 SSH 实际端口" "默认暂不设置" "SSH 端口**默认不改**" "先讲清三层" "已有业务默认保持" "暂不启用"; do
@@ -402,7 +402,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "7.0.1" ]; then ok "版本 7.0.1"; else bad "版本 7.0.1（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "7.0.2" ]; then ok "版本 7.0.2"; else bad "版本 7.0.2（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 if [ -n "$bin_ver" ] && grep -qF "$bin_ver" README.md; then bad "README 不绑定固定版本号 $bin_ver"; else ok "README 不绑定固定版本号"; fi

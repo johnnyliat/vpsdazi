@@ -802,8 +802,11 @@ _exec_apt_update_classify() { # log_text
         want_uri[total]=norm(f[1]); want_suite[total]=f[2]; want_code[total]=f[3]
       }
     }
-    /^(Hit|Get):[0-9]+ / { ok[norm($2) "\t" suite_of($3)]=1 }
-    /^(Err|Ign):[0-9]+ / { bad[norm($2) "\t" suite_of($3)]=1 }
+    function target_is(   i) { for (i=4;i<=NF;i++) if ($i=="InRelease" || $i=="Release") return 1; return 0 }
+    function target_bad_ign(   i) { for (i=4;i<=NF;i++) if ($i=="InRelease" || $i=="Release" || $i=="Packages") return 1; return 0 }
+    /^(Hit|Get):[0-9]+ / { if (target_is()) ok[norm($2) "\t" suite_of($3)]=1 }
+    /^Err:[0-9]+ / { bad[norm($2) "\t" suite_of($3)]=1 }
+    /^Ign:[0-9]+ / { if (target_bad_ign()) bad[norm($2) "\t" suite_of($3)]=1 }
     END {
       good=0; failed=0
       for (i=1;i<=total;i++) {
@@ -2622,8 +2625,115 @@ _EXEC_SAFETY_NET_UNVERIFIED=""
 _EXEC_SSH_TIMER_UNIT=""
 _EXEC_SSH_PEERS_BEFORE=""
 
-# UFW 精确放行核对：必须是入站 ALLOW 且来源 Anywhere（v4 或 v6），
-# ALLOW OUT / 指定来源 / LIMIT / 子串端口都不算新 SSH 入口已放行
+# 来源/目标重叠判定（与 commands.sh VPSCMD_UFW_OVERLAP_AWK 同逻辑，改一处须同步另一处）：
+# ov_overlap 1=重叠 0=不重叠 -1=无法判定；ov_covers 1=完全覆盖。
+_EXEC_UFW_OVERLAP_AWK='function ov_any(s) { return (s=="" || s=="any" || s=="Anywhere" || s=="Anywhere (v6)" || s=="0.0.0.0/0" || s=="::/0") }
+function ov_is4(s) { return (s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) }
+function ov_is6(s) { return (index(s,":")>0 && s ~ /^[0-9A-Fa-f:.]+(\/[0-9]+)?$/) }
+function ov4_range(s,   n,a,p,o,i,addr,blk,lo) {
+  n=split(s,a,"/"); p=(n==2 ? a[2]+0 : 32)
+  if (p<0 || p>32) return ""
+  if (split(a[1],o,".")!=4) return ""
+  addr=0
+  for (i=1;i<=4;i++) { if (o[i] !~ /^[0-9]+$/ || o[i]+0>255) return ""; addr=addr*256+o[i] }
+  blk=2^(32-p); lo=int(addr/blk)*blk
+  return lo " " (lo+blk-1) " " p
+}
+function ov6_parse(s,   n,a,p,addr,halves,nh,lg,rg,nl,nr,i,g,gn,hex,part,v4o) {
+  n=split(s,a,"/"); p=(n==2 ? a[2]+0 : 128)
+  if (p<0 || p>128) return ""
+  addr=tolower(a[1])
+  if (addr ~ /\./) {
+    n=split(addr,halves,":")
+    if (split(halves[n],v4o,".")!=4) return ""
+    for (i=1;i<=4;i++) if (v4o[i] !~ /^[0-9]+$/ || v4o[i]+0>255) return ""
+    halves[n]=sprintf("%x:%x", v4o[1]*256+v4o[2], v4o[3]*256+v4o[4])
+    addr=halves[1]; for (i=2;i<=n;i++) addr=addr ":" halves[i]
+  }
+  nh=split(addr,halves,"::")
+  if (nh>2) return ""
+  nl=0; nr=0; gn=0
+  if (nh==2) {
+    if (halves[1]!="") nl=split(halves[1],lg,":")
+    if (halves[2]!="") nr=split(halves[2],rg,":")
+    if (nl+nr>8) return ""
+    for (i=1;i<=nl;i++) g[++gn]=lg[i]
+    for (i=nl+nr+1;i<=8;i++) g[++gn]="0"
+    for (i=1;i<=nr;i++) g[++gn]=rg[i]
+  } else {
+    gn=split(addr,g,":")
+  }
+  if (gn!=8) return ""
+  hex=""
+  for (i=1;i<=8;i++) {
+    if (g[i] !~ /^[0-9a-f]{1,4}$/) return ""
+    part=g[i]; while (length(part)<4) part="0" part
+    hex=hex part
+  }
+  return hex " " p
+}
+function ov6_bitcmp(h1,h2,bits,   full,rem,i,d1,d2,div) {
+  full=int(bits/4); rem=bits%4
+  if (substr(h1,1,full)!=substr(h2,1,full)) return 0
+  if (rem==0) return 1
+  d1=index("0123456789abcdef",substr(h1,full+1,1))-1
+  d2=index("0123456789abcdef",substr(h2,full+1,1))-1
+  div=2^(4-rem)
+  return (int(d1/div)==int(d2/div))
+}
+function ov_overlap(a,b,   ra,rb,x,y) {
+  if (a==b) return 1
+  if (ov_is4(a) && ov_is4(b)) {
+    ra=ov4_range(a); rb=ov4_range(b); if (ra=="" || rb=="") return -1
+    split(ra,x," "); split(rb,y," ")
+    return (x[1]<=y[2] && y[1]<=x[2]) ? 1 : 0
+  }
+  if (ov_is6(a) && ov_is6(b)) {
+    ra=ov6_parse(a); rb=ov6_parse(b); if (ra=="" || rb=="") return -1
+    split(ra,x," "); split(rb,y," ")
+    return ov6_bitcmp(x[1],y[1],(x[2]<y[2]?x[2]:y[2]))
+  }
+  if ((ov_is4(a) && ov_is6(b)) || (ov_is6(a) && ov_is4(b))) return 0
+  return -1
+}
+function ov_covers(a,b,   ra,rb,x,y) {
+  if (a==b) return 1
+  if (ov_is4(a) && ov_is4(b)) {
+    ra=ov4_range(a); rb=ov4_range(b); if (ra=="" || rb=="") return -1
+    split(ra,x," "); split(rb,y," ")
+    return (x[1]<=y[1] && y[2]<=x[2]) ? 1 : 0
+  }
+  if (ov_is6(a) && ov_is6(b)) {
+    ra=ov6_parse(a); rb=ov6_parse(b); if (ra=="" || rb=="") return -1
+    split(ra,x," "); split(rb,y," ")
+    if (x[2]>y[2]) return 0
+    return ov6_bitcmp(x[1],y[1],x[2])
+  }
+  if ((ov_is4(a) && ov_is6(b)) || (ov_is6(a) && ov_is4(b))) return 0
+  return -1
+}
+function ov_dims_overlap(s1,d1,i1,s2,d2,i2,   r,unk) {
+  if (i1!="" && i2!="" && i1!=i2) return 0
+  unk=0
+  if (!ov_any(s1) && !ov_any(s2)) { r=ov_overlap(s1,s2); if (r==0) return 0; if (r<0) unk=1 }
+  if (!ov_any(d1) && !ov_any(d2)) { r=ov_overlap(d1,d2); if (r==0) return 0; if (r<0) unk=1 }
+  return unk ? -1 : 1
+}
+function ov_dims_covers(s1,d1,i1,s2,d2,i2,   r,unk) {
+  if (i1!="" && i1!=i2) return 0
+  unk=0
+  if (!ov_any(s1)) { if (ov_any(s2)) return 0; r=ov_covers(s1,s2); if (r==0) return 0; if (r<0) unk=1 }
+  if (!ov_any(d1)) { if (ov_any(d2)) return 0; r=ov_covers(d1,d2); if (r==0) return 0; if (r<0) unk=1 }
+  return unk ? -1 : 1
+}'
+# 多行 awk 程序压成单行（安全网 restore_cmd 逐行存储，片段必须单行）：
+# 每行补分号再折叠，函数/块结构不变；else 前的分号在 awk 里恒为
+# 语法错，折叠时去掉（被压程序的字符串/正则里不得含 ;else）。
+_exec_awk_oneline() { # awk_program
+  printf '%s' "$1" | awk '{ gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") printf "%s;", $0 }' | sed 's/{;/{/g; s/;;*/;/g; s/;else/ else/g'
+}
+# UFW 精确放行核对：必须是入站 ALLOW/LIMIT 且来源 Anywhere（v4 或 v6），
+# ALLOW OUT / 指定来源 / 子串端口都不算新 SSH 入口已放行
 # 返回 0=首条相关规则 ALLOW/LIMIT，1=确证无相关规则，
 # 2=UFW 状态读不到（命令失败/无 Status 行，绝不当无规则），
 # 3=被更靠前 DENY/REJECT 遮蔽。调用方须区分 1 与 2/3。
@@ -2687,6 +2797,7 @@ _exec_ufw_target_limited_scan() { # port proto v6only；stdin=status 输出
       ai=0
       for (i=1;i<=NF;i++) if ($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT") { ai=i; break }
       if (ai==0) next
+      if ($ai!="ALLOW" && $ai!="LIMIT") next
       if ($(ai+1)=="OUT" || $(ai+1)=="FWD") next
       src=""; ss=ai+1; if ($(ai+1)=="IN") ss=ai+2
       for (i=ss;i<=NF;i++) src=src (src==""?"":" ") $i
@@ -2719,7 +2830,24 @@ _exec_ufw_allow_class() { # port [proto] [v6only]
   fi
   read -r _cls _rest <<< "$(printf '%s\n' "$_st" | vpscmd_ufw_parse_classify "$_port" "$_proto" active "$_v6")"
   case "$_cls" in
-    anywhere|blocked|restricted-only) echo "$_cls"; return 0 ;;
+    anywhere|blocked) echo "$_cls"; return 0 ;;
+    restricted-only)
+      # 只有受限 DENY/REJECT（无存活放行）：默认入站 deny/reject 时
+      # 入口等于封死判 blocked；默认 allow 时除被拒来源外仍可达，
+      # 与 commands 分类器口径一致判 restricted-only，不误拦；
+      # 默认策略读不到 unknown 停手。commands 界面仍用 kind 区分文案。
+      case "$_rest" in
+        deny*|reject*)
+          local _def_in
+          _def_in=$(LC_ALL=C ufw status verbose 2>/dev/null | sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' | head -n1)
+          case "$_def_in" in
+            allow) echo restricted-only ;;
+            deny|reject) echo blocked ;;
+            *) echo unknown ;;
+          esac ;;
+        *) echo restricted-only ;;
+      esac
+      return 0 ;;
     none) ;;
     *) echo unknown; return 0 ;;
   esac
@@ -2736,10 +2864,14 @@ _exec_ufw_allow_class() { # port [proto] [v6only]
 # _EXEC_UFW_SSH_DANGER），2=无法确认（绝不当正常），3=只有来源
 # 限定放行（端口在 _EXEC_UFW_SSH_RESTRICTED，保留限制不补全来源，
 # 须新连接验证，不当 anywhere 齐全也不当封死）。
-_EXEC_UFW_SSH_DANGER=""; _EXEC_UFW_SSH_RESTRICTED=""
+_EXEC_UFW_SSH_DANGER=""; _EXEC_UFW_SSH_RESTRICTED=""; _EXEC_UFW_JUMP_STATE=""
+_exec_ufw_jump_state() { # need_v6 yes/no -> ok|missing|unknown（detect 共用口径）
+  if [ "${1:-no}" = "yes" ]; then detect_ufw_input_jump_state both
+  else detect_ufw_input_jump_state v4; fi
+}
 _exec_ufw_ssh_allow_state() { # ports
   local ports="$1" p rc danger="" unknown=no need_v6=no st restricted="" cls
-  _EXEC_UFW_SSH_DANGER=""; _EXEC_UFW_SSH_RESTRICTED=""
+  _EXEC_UFW_SSH_DANGER=""; _EXEC_UFW_SSH_RESTRICTED=""; _EXEC_UFW_JUMP_STATE=""
   case "$ports" in ''|unknown|*[!0-9,]*) return 2 ;; esac
   command -v ufw >/dev/null 2>&1 || return 0
   st=$(LC_ALL=C ufw status 2>/dev/null | head -n1)
@@ -2748,8 +2880,13 @@ _exec_ufw_ssh_allow_state() { # ports
     'Status: active') ;;
     *) return 2 ;;
   esac
-  if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
-     || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then need_v6=yes; fi
+  need_v6=$(_exec_ufw_need_v6)
+  # INPUT 跳转缺失时 status 的 ALLOW 行不被遍历，不算有效放行
+  _EXEC_UFW_JUMP_STATE=$(_exec_ufw_jump_state "$need_v6")
+  case "$_EXEC_UFW_JUMP_STATE" in
+    missing) danger="$ports" ;;
+    unknown) unknown=yes ;;
+  esac
   local old_ifs="${IFS-$' \t\n'}"; IFS=','
   # shellcheck disable=SC2206
   local -a plist=($ports)
@@ -2791,8 +2928,12 @@ _exec_ufw_ensure_ssh_allow() { # ports
   command -v ufw >/dev/null 2>&1 || return 0
   st=$(LC_ALL=C ufw status 2>/dev/null | head -n1)
   case "$st" in 'Status: inactive') return 0 ;; 'Status: active') ;; *) return 2 ;; esac
-  if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
-     || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then need_v6=yes; fi
+  need_v6=$(_exec_ufw_need_v6)
+  _EXEC_UFW_JUMP_STATE=$(_exec_ufw_jump_state "$need_v6")
+  if [ "$_EXEC_UFW_JUMP_STATE" != "ok" ]; then
+    echo "警告：UFW 已启用但 INPUT 跳转链核验未通过（$_EXEC_UFW_JUMP_STATE），status 的 ALLOW 行可能不被遍历；补放行也证明不了入口通，停手保留原放行。手动核对 iptables -S INPUT（须有 -j ufw-before-input）与 ip6tables -S INPUT（须有 -j ufw6-before-input），不要关当前窗口。"
+    return 1
+  fi
   local old_ifs="${IFS-$' \t\n'}"; IFS=','
   # shellcheck disable=SC2206
   local -a plist=($ports)
@@ -2855,6 +2996,11 @@ _exec_entry_fix_offer() { # ports
     echo "SSH 端口 ${_EXEC_UFW_SSH_RESTRICTED} 只有来源限定放行：保留原有限制，不补全来源放行扩大访问；请从被允许的来源另开终端验证能登录。"
     return 3
   fi
+  if [ "${_EXEC_UFW_JUMP_STATE:-}" = "missing" ]; then
+    _exec_print_danger "严重警告：UFW 显示已启用且 status 有放行行，但 INPUT 没有 ufw-before-input 跳转，规则不被遍历，新连接会被 INPUT 策略拦，有失联风险。不要关当前窗口。" 2
+    echo "补放行修不了跳转缺失。手动核对 iptables -S INPUT 与 ip6tables -S INPUT（须分别有 -j ufw-before-input / -j ufw6-before-input 跳转）；恢复跳转前不要关当前窗口，必要时用云控制台救援。"
+    return 1
+  fi
   _exec_print_danger "严重警告：UFW 已启用，但 SSH 端口 ${_EXEC_UFW_SSH_DANGER} 无有效放行，新连接会被拦，有失联风险。不要关当前窗口。" 2
   [ -n "$_EXEC_ENTRY_DOCKER_NOTE" ] && echo "  $_EXEC_ENTRY_DOCKER_NOTE"
   if ! _exec_is_tty; then
@@ -2884,8 +3030,8 @@ _exec_entry_fix_offer() { # ports
 # 删 UFW 放行规则：按 status numbered 的编号逐条删原始规则，
 # 不用 ufw delete allow <裸端口>——原规则可能是 allow 22（tcp+udp）、
 # OpenSSH 应用名或带注释，裸端口规格对不上会删错/删不掉。
-# 只删入站 ALLOW/LIMIT 且来源 Anywhere 的目标端口规则（IPv4和IPv6两边都查）；
-# 来源限定的规则不是全来源放行，不动。删后IPv4和IPv6两边复查，都不在才算删净。
+# 只删入站 ALLOW/LIMIT、来源 Anywhere 的 exact 端口/proto 规则；
+# 裸端口/应用名/covering 归属不明保留明说，来源限定不动。
 _exec_ufw_allow_rule_number() { # port [proto] [v4only|v6only] -> 第一条匹配规则编号
   LC_ALL=C ufw status numbered 2>/dev/null | awk -v port="$1" -v proto="${2:-tcp}" -v stack="${3:-}" '
     /^\[[[:space:]]*[0-9]+\]/ {
@@ -2901,37 +3047,237 @@ _exec_ufw_allow_rule_number() { # port [proto] [v4only|v6only] -> 第一条匹�
       isv6 = (f[2]=="(v6)" || rest ~ / Anywhere \(v6\)[[:space:]]*$/)
       if (stack=="v6only" && !isv6) next
       if (stack=="v4only" && isv6) next
-      if (tgt==port || tgt==port"/"proto || ((tgt=="OpenSSH" || tgt=="ssh") && port==22 && proto=="tcp")) { print num; exit }
+      if (tgt==port"/"proto) { print num; exit }
     }'
 }
 # stack 空=IPv4和IPv6两边都删；v4only/v6only 只删该栈（改端口回滚只删本次新增栈，
 # 原有栈绝不误删）。删后复查：目标栈确证无 ALLOW（rc=1）才算删净，
 # 读不到（rc=2）/被遮蔽（rc=3）都不算删净。
-_exec_ufw_delete_allow_rules() { # port [proto] [v4only|v6only]
-  local port="$1" proto="${2:-tcp}" stack="${3:-}" try=0 num rc
+# 保留扫描：exact 之外仍可能放行该端口的规则形式（裸端口/应用名/
+# covering 范围多端口/全端口 Anywhere/来源或目标或接口限定 exact）。
+# 只删 exact，保留的逐项明说，调用方据此标 partial 不宣称已删净。
+_EXEC_UFW_DELETE_RETAINED=""
+_EXEC_UFW_DELETE_DETAIL=""
+_exec_ufw_delete_retained_scan() { # port proto stack -> 输出保留形式（active numbered）
+  LC_ALL=C ufw status numbered 2>/dev/null | awk -v port="$1" -v proto="$2" -v stack="$3" '
+    function covering(tgt,   base,pp,n,parts,rp,i,seg) {
+      if ((tgt=="OpenSSH" || tgt=="ssh") && port==22 && proto=="tcp") return 1
+      if (tgt=="Anywhere" || tgt=="(all)") return 1
+      base=tgt; pp=""
+      if (base ~ /\/(tcp|udp)$/) { pp=substr(base,length(base)-2,3); base=substr(base,1,length(base)-4) }
+      else if (base ~ /\//) return 0
+      if (pp!="" && pp!=proto) return 0
+      if (base ~ /^[0-9]+$/) return (base+0==port+0)
+      if (base ~ /^[0-9]+:[0-9]+$/) { split(base,parts,":"); return (parts[1]+0<=port+0 && port+0<=parts[2]+0) }
+      if (base ~ /,/) { n=split(base,parts,","); for(i=1;i<=n;i++){seg=parts[i]; if(seg ~ /^[0-9]+$/ && seg+0==port+0) return 1; if(seg ~ /^[0-9]+:[0-9]+$/){split(seg,rp,":"); if(rp[1]+0<=port+0 && port+0<=rp[2]+0) return 1}} }
+      return 0
+    }
+    function is_ip(t,   n,parts) {
+      if (t ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) return 1
+      if (t !~ /^[0-9A-Fa-f:.]+(\/[0-9]+)?$/) return 0
+      n=split(t,parts,":"); return n>=3
+    }
+    /^\[[[:space:]]*[0-9]+\]/ {
+      line=$0; sub(/[[:space:]]#.*$/, "", line)
+      rest=line; sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", rest); $0=rest
+      ai=0; act=""
+      for (i=1;i<=NF;i++) if ($i=="ALLOW" || $i=="LIMIT") { act=$i; ai=i; break }
+      if (ai==0) next
+      if ($(ai+1)=="OUT" || $(ai+1)=="FWD") next
+      src=""; ss=ai+1; if ($(ai+1)=="IN") ss=ai+2
+      for (i=ss;i<=NF;i++) src=src (src==""?"":" ") $i
+      isv6=0; cov=0; app=""; dest=""; iface=""; tgt=""
+      for (i=1;i<ai;i++) {
+        if ($i=="on") { iface=$(i+1); i++; continue }
+        if ($i=="(v6)") { isv6=1; continue }
+        if (is_ip($i)) { dest=$i; if ($i ~ /:/) isv6=1; continue }
+        if (covering($i)) { cov=1; tgt=tgt (tgt==""?"":" ") $i; continue }
+        if ($i ~ /^[0-9,:]+(\/(tcp|udp))?$/) continue
+        app=app (app==""?"":" ") $i
+      }
+      if (src ~ /\(v6\)/ || src ~ /:/) isv6=1
+      if (stack=="v6only" && !isv6) next
+      if (stack=="v4only" && isv6) next
+      anywhere_src=(src=="Anywhere" || src=="Anywhere (v6)")
+      # exact 全来源规则是删除对象本身，不算保留
+      if (tgt==port"/"proto && anywhere_src && iface=="" && dest=="" && app=="") next
+      if (cov || app!="" || (dest!="" && tgt=="")) {
+        form=tgt; if (app!="") form=form (form==""?"":" ") app
+        if (form=="") form="(all)"
+        if (!anywhere_src) form=form " 来源 " src
+        if (dest!="") form=form " 目标 " dest
+        if (iface!="") form=form " 接口 " iface
+        print form
+      }
+    }'
+}
+# inactive 保留扫描：ufw show added 已保存规则（inactive 也列）
+_exec_ufw_delete_retained_scan_added() { # port proto -> 输出保留形式
+  LC_ALL=C ufw show added 2>/dev/null | awk -v port="$1" -v proto="$2" '
+    function covering(tgt,   base,pp,n,parts,rp,i,seg) {
+      if ((tgt=="OpenSSH" || tgt=="ssh") && port==22 && proto=="tcp") return 1
+      base=tgt; pp=""
+      if (base ~ /\/(tcp|udp)$/) { pp=substr(base,length(base)-2,3); base=substr(base,1,length(base)-4) }
+      else if (base ~ /\//) return 0
+      if (pp!="" && pp!=proto) return 0
+      if (base ~ /^[0-9]+$/) return (base+0==port+0)
+      if (base ~ /^[0-9]+:[0-9]+$/) { split(base,parts,":"); return (parts[1]+0<=port+0 && port+0<=parts[2]+0) }
+      if (base ~ /,/) { n=split(base,parts,","); for(i=1;i<=n;i++){seg=parts[i]; if(seg ~ /^[0-9]+$/ && seg+0==port+0) return 1; if(seg ~ /^[0-9]+:[0-9]+$/){split(seg,rp,":"); if(rp[1]+0<=port+0 && port+0<=rp[2]+0) return 1}} }
+      return 0
+    }
+    $1=="ufw" && ($2=="allow" || $2=="limit") {
+      src="any"; dest="any"; tgt=""; pspec=""; app=""
+      for (i=3;i<=NF;i++) {
+        if ($i=="comment") break
+        else if ($i=="from") { src=$(i+1); i++ }
+        else if ($i=="to") { dest=$(i+1); i++ }
+        else if ($i=="port") { tgt=$(i+1); i++ }
+        else if ($i=="proto") { pspec=$(i+1); i++ }
+        else if ($i=="app") { app=$(i+1); for (j=i+2;j<=NF;j++) app=app " " $j; break }
+        else if ($i=="on") { iface=$(i+1); i++ }
+        else if ($i=="in" || $i=="log" || $i=="log-all") continue
+        else if (tgt=="" && app=="") tgt=$i
+      }
+      gsub(/^\x27|\x27$/, "", tgt); gsub(/^\x27|\x27$/, "", app)
+      if (pspec!="" && pspec!=proto) next
+      anywhere_src=(src=="any")
+      if (tgt==port"/"proto && anywhere_src && dest=="any" && app=="") next
+      if (tgt==port && pspec==proto && anywhere_src && dest=="any") next
+      cov=(tgt!="" && covering(tgt))
+      allports=(tgt=="" && app=="")
+      if (cov || app!="" || allports) {
+        form=(app!="" ? app : (allports ? "(all)" : tgt))
+        if (!anywhere_src) form=form " 来源 " src
+        if (dest!="any") form=form " 目标 " dest
+        print form
+      }
+    }'
+}
+# inactive exact 已保存形式：输出 allow|limit（每行一个，去重）
+_exec_ufw_exact_added_forms() { # port proto
+  LC_ALL=C ufw show added 2>/dev/null | awk -v port="$1" -v proto="$2" '
+    $1=="ufw" && ($2=="allow" || $2=="limit") {
+      act=$2; src="any"; dest="any"; tgt=""; pspec=""
+      for (i=3;i<=NF;i++) {
+        if ($i=="comment") break
+        else if ($i=="from") { src=$(i+1); i++ }
+        else if ($i=="to") { dest=$(i+1); i++ }
+        else if ($i=="port") { tgt=$(i+1); i++ }
+        else if ($i=="proto") { pspec=$(i+1); i++ }
+        else if ($i=="in" || $i=="log" || $i=="log-all") continue
+        else if (tgt=="") tgt=$i
+      }
+      if (src!="any" || dest!="any") next
+      if (tgt==port"/"proto || (tgt==port && pspec==proto)) print act
+    }' | sort -u
+}
+_exec_ufw_delete_allow_rules() { # port [proto] [v4only|v6only]；只删 exact port/proto
+  # rc 0=exact 已删净（retained 可能非空） 1=删除/复验失败
+  #    2=状态读不到未删 3=inactive 单栈无法规格删未删
+  local port="$1" proto="${2:-tcp}" stack="${3:-}" try=0 num st rc retained _form
+  _EXEC_UFW_DELETE_RETAINED=""
+  _EXEC_UFW_DELETE_DETAIL=""
+  st=$(LC_ALL=C ufw status numbered 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$st" | grep -q '^Status: '; then
+    _EXEC_UFW_DELETE_DETAIL="UFW 状态读不到，端口 $port/$proto exact 放行未删"
+    echo "提醒：$_EXEC_UFW_DELETE_DETAIL；手动 ufw status numbered 核对删除。" >&2
+    return 2
+  fi
+  if printf '%s\n' "$st" | grep -q '^Status: inactive'; then
+    if [ -n "$stack" ]; then
+      _EXEC_UFW_DELETE_DETAIL="UFW 未启用时规格删除无法只删 $stack 单栈，端口 $port/$proto exact 放行未删"
+      echo "提醒：$_EXEC_UFW_DELETE_DETAIL。" >&2
+      return 3
+    fi
+    if ! LC_ALL=C ufw show added >/dev/null 2>&1; then
+      _EXEC_UFW_DELETE_DETAIL="UFW 已保存规则读不到（show added 失败），端口 $port/$proto exact 放行未删"
+      echo "提醒：$_EXEC_UFW_DELETE_DETAIL。" >&2
+      return 2
+    fi
+    for _form in $(_exec_ufw_exact_added_forms "$port" "$proto"); do
+      if ! ufw --force delete "$_form" "$port/$proto" >/dev/null 2>&1; then
+        _EXEC_UFW_DELETE_DETAIL="UFW 未启用时规格删除 $port/$proto（$_form）失败，exact 放行未删净"
+        echo "提醒：$_EXEC_UFW_DELETE_DETAIL。" >&2
+        return 1
+      fi
+    done
+    if [ -n "$(_exec_ufw_exact_added_forms "$port" "$proto")" ]; then
+      _EXEC_UFW_DELETE_DETAIL="UFW 未启用时 $port/$proto exact 已保存规则复验仍在，未删净"
+      echo "提醒：$_EXEC_UFW_DELETE_DETAIL。" >&2
+      return 1
+    fi
+    # 沉睡 v6 tuple 可能不在 show added 里（IPV6=no），逐文件复验 exact
+    local _f _acl
+    for _f in user.rules user6.rules; do
+      if _exec_ufw_saved_tuples "$(sysroot_path "/etc/ufw/$_f")" 2>/dev/null \
+           | awk -F'|' -v p="$port" -v pr="$proto" \
+             '($1=="allow"||$1=="limit") && $2==pr && $3==p && ($4=="0.0.0.0/0"||$4=="::/0") && ($6=="0.0.0.0/0"||$6=="::/0") && $7=="in" {found=1} END{exit(found?0:1)}'; then
+        _EXEC_UFW_DELETE_DETAIL="$_f 里 $port/$proto exact 已保存规则仍在（沉睡规则未删净）"
+        echo "提醒：$_EXEC_UFW_DELETE_DETAIL。" >&2
+        return 1
+      fi
+    done
+    retained=$(_exec_ufw_delete_retained_scan_added "$port" "$proto" | sort -u | paste -sd, -)
+    if [ -n "$retained" ]; then
+      _EXEC_UFW_DELETE_RETAINED="$port/$proto 保留非exact规则:$retained"
+      echo "提醒：端口 $port 的非 exact 放行规则（$retained，裸端口/应用名/范围多端口/全端口/限定形式）归属不明，保留未删；确认不要了手动 ufw show added 核对删除。"
+    fi
+    _EXEC_UFW_DELETE_DETAIL="端口 $port/$proto exact 已保存放行已删并复验"
+    return 0
+  fi
   while [ "$try" -lt 6 ]; do
     num=$(_exec_ufw_allow_rule_number "$port" "$proto" "$stack")
     [ -n "$num" ] || break
     try=$((try + 1))
-    ufw --force delete "$num" >/dev/null 2>&1 || break
+    if ! ufw --force delete "$num" >/dev/null 2>&1; then
+      _EXEC_UFW_DELETE_DETAIL="端口 $port/$proto exact 放行按编号删除失败，未删净"
+      return 1
+    fi
   done
-  if [ "$stack" != "v6only" ]; then
-    _exec_ufw_allow_in_anywhere "$port" "$proto"; rc=$?
-    [ "$rc" -eq 1 ] || return 1
+  st=$(LC_ALL=C ufw status numbered 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$st" | grep -q '^Status: '; then
+    _EXEC_UFW_DELETE_DETAIL="删除后 UFW 状态读不到，端口 $port/$proto exact 是否删净无法确认"
+    return 2
   fi
-  if [ "$stack" != "v4only" ]; then
-    _exec_ufw_allow_in_anywhere "$port" "$proto" v6only; rc=$?
-    [ "$rc" -eq 1 ] || return 1
+  if [ -n "$(_exec_ufw_allow_rule_number "$port" "$proto" "$stack")" ]; then
+    _EXEC_UFW_DELETE_DETAIL="端口 $port/$proto exact 放行复验仍在，未删净"
+    return 1
   fi
+  retained=$(_exec_ufw_delete_retained_scan "$port" "$proto" "$stack" | sort -u | paste -sd, -)
+  if [ -n "$retained" ]; then
+    _EXEC_UFW_DELETE_RETAINED="$port/$proto 保留非exact规则:$retained"
+    echo "提醒：端口 $port 的非 exact 放行规则（$retained，裸端口/应用名/范围多端口/全端口/限定形式）归属不明，保留未删；确认不要了手动 ufw status numbered 核对删除。"
+  fi
+  _EXEC_UFW_DELETE_DETAIL="端口 $port/$proto exact 放行已删并复验"
   return 0
+}
+# 快照完成门删恢复前独有端口放行：exact 删净且无 retained 才宣称
+# 已删除并返回 0；retained 非空/未删/读不到一律 partial 返回 1。
+_exec_snapshot_delete_old_port() { # port
+  local p="$1" rc
+  if ! command -v ufw >/dev/null 2>&1; then
+    echo "UFW 未安装，恢复前独有端口 $p 无 UFW 放行可删。"
+    return 0
+  fi
+  _exec_ufw_delete_allow_rules "$p"; rc=$?
+  if [ "$rc" -eq 0 ] && [ -z "${_EXEC_UFW_DELETE_RETAINED:-}" ]; then
+    echo "已删除恢复前独有端口 $p 的 UFW 放行（新连接验证后才删）。"
+    return 0
+  fi
+  if [ "$rc" -eq 0 ]; then
+    echo "提醒：恢复前独有端口 $p 的 exact 放行已删，但保留规则仍可能放行（$_EXEC_UFW_DELETE_RETAINED），不宣称已删净，标部分完成；手动核对删除。"
+  else
+    echo "提醒：恢复前独有端口 $p 放行没删干净（${_EXEC_UFW_DELETE_DETAIL:-rc=$rc}），保留不影响登录，标部分完成；手动核对删除。"
+  fi
+  return 1
 }
 # 安全网恢复命令里的同口径 UFW 撤销片段（独立 sh 执行）：
 # 按编号逐条删原始规则，与 _exec_ufw_delete_allow_rules 同判定。
-# OUT/FWD 都不是入站一律跳过；只删 exact（裸端口/端口/tcp/应用名），
-# 范围/多端口 covering 规则连带其他端口，保留不自动删。
+# OUT/FWD 都不是入站一律跳过；只删 exact 端口/tcp，裸端口/
+# 应用名/范围多端口 covering 归属不明，保留不自动删。
 _exec_ufw_delete_allow_cmd() { # port [v4only|v6only]；空=IPv4和IPv6两边
   local _stack="${2:-}"
-  printf '%s' "while _n=\$(ufw status numbered 2>/dev/null | awk -v port=$1 -v stack=$_stack 'BEGIN{proto=\"tcp\"} /^\\[[[:space:]]*[0-9]+\\]/ { line=\$0; sub(/[[:space:]]#.*\$/, \"\", line); num=line; sub(/^\\[[[:space:]]*/, \"\", num); sub(/\\].*\$/, \"\", num); rest=line; sub(/^\\[[[:space:]]*[0-9]+\\][[:space:]]*/, \"\", rest); n=split(rest, f, /[[:space:]]+/); tgt=f[1]; act=\"\"; for (i=1;i<=n;i++) if (f[i]==\"ALLOW\" || f[i]==\"LIMIT\") { act=f[i]; if (f[i+1]==\"OUT\" || f[i+1]==\"FWD\") act=\"\"; break } if (act==\"\") next; if (rest ~ /(^|[[:space:]])on[[:space:]]+[^[:space:]]+[[:space:]]+(ALLOW|LIMIT)([[:space:]]|$)/) next; if (rest !~ / Anywhere( \\(v6\\))?[[:space:]]*\$/) next; isv6=(f[2]==\"(v6)\" || rest ~ / Anywhere \\(v6\\)[[:space:]]*\$/); if (stack==\"v6only\" && !isv6) next; if (stack==\"v4only\" && isv6) next; if (tgt==port || tgt==port\"/tcp\" || ((tgt==\"OpenSSH\" || tgt==\"ssh\") && port==22)) { print num; exit } }'); [ -n \"\$_n\" ]; do ufw --force delete \"\$_n\" >/dev/null 2>&1 || break; done"
+  printf '%s' "while _n=\$(ufw status numbered 2>/dev/null | awk -v port=$1 -v stack=$_stack 'BEGIN{proto=\"tcp\"} /^\\[[[:space:]]*[0-9]+\\]/ { line=\$0; sub(/[[:space:]]#.*\$/, \"\", line); num=line; sub(/^\\[[[:space:]]*/, \"\", num); sub(/\\].*\$/, \"\", num); rest=line; sub(/^\\[[[:space:]]*[0-9]+\\][[:space:]]*/, \"\", rest); n=split(rest, f, /[[:space:]]+/); tgt=f[1]; act=\"\"; for (i=1;i<=n;i++) if (f[i]==\"ALLOW\" || f[i]==\"LIMIT\") { act=f[i]; if (f[i+1]==\"OUT\" || f[i+1]==\"FWD\") act=\"\"; break } if (act==\"\") next; if (rest ~ /(^|[[:space:]])on[[:space:]]+[^[:space:]]+[[:space:]]+(ALLOW|LIMIT)([[:space:]]|$)/) next; if (rest !~ / Anywhere( \\(v6\\))?[[:space:]]*\$/) next; isv6=(f[2]==\"(v6)\" || rest ~ / Anywhere \\(v6\\)[[:space:]]*\$/); if (stack==\"v6only\" && !isv6) next; if (stack==\"v4only\" && isv6) next; if (tgt==port\"/tcp\") { print num; exit } }'); [ -n \"\$_n\" ]; do ufw --force delete \"\$_n\" >/dev/null 2>&1 || break; done"
 }
 
 
@@ -2943,20 +3289,68 @@ _exec_ufw_delete_allow_cmd() { # port [v4only|v6only]；空=IPv4和IPv6两边
 # （被遮蔽的 ALLOW 也算残留，不算撤销干净）。OUT/FWD 跳过；
 # covering（范围/多端口/Anywhere 目标）与 commands 分类器同口径
 # 算相关规则：allow 时算放行、absent 时算残留、DENY 时算遮蔽。
-_exec_ufw_verify_cmd() { # port v4|v6 allow|absent varname
-  local _port="$1" _fam="$2" _expect="$3" _var="$4"
+_exec_ufw_verify_cmd() { # port v4|v6 allow|absent|allow-restricted varname [shared]
+  # shared=调用方片段已定义 $_uv_ov（overlap awk），本片段只引用不
+  # 再嵌一份；allow/absent 不用 overlap，一律不嵌（片段膨胀防线）。
+  local _port="$1" _fam="$2" _expect="$3" _var="$4" _shared="${5:-}" _ov _awk _rest
   case "$_port" in ''|*[!0-9]*) return 1 ;; esac
   case "$_fam" in v4|v6) ;; *) return 1 ;; esac
-  case "$_expect" in allow|absent) ;; *) return 1 ;; esac
+  case "$_expect" in allow|absent|allow-restricted) ;; *) return 1 ;; esac
   case "$_var" in _fw|_af|_l|_v) ;; *) return 1 ;; esac
+  # allow-restricted 首匹配：受限 DENY/REJECT 在受限 ALLOW 前且来源/目标/
+  # 接口任一维度重叠或无法判重叠，该 ALLOW 不算干净放行（安全网不知道
+  # 恢复者来源，部分重叠也失败）；拒坏网段+放行我的 IP 不重叠不误拦。
+  # shellcheck disable=SC2016 # awk 程序本体，$ 是 awk 字段不是 shell 变量
+  _rest='function covers(tgt,base,pp,n,parts,rp,i,seg){ if((tgt=="OpenSSH"||tgt=="ssh")&&port==22) return 1; if(tgt=="Anywhere"||tgt=="(all)") return 1; base=tgt; pp=""; if(base ~ /\/(tcp|udp)$/){pp=substr(base,length(base)-2,3); base=substr(base,1,length(base)-4)} else if(base ~ /\//) return 0; if(pp!=""&&pp!="tcp") return 0; if(base ~ /^[0-9]+$/) return (base+0==port+0); if(base ~ /^[0-9]+:[0-9]+$/){split(base,parts,":"); return (parts[1]+0<=port+0&&port+0<=parts[2]+0)} if(base ~ /,/) { n=split(base,parts,","); for(i=1;i<=n;i++){seg=parts[i]; if(seg ~ /^[0-9]+$/&&seg+0==port+0) return 1; if(seg ~ /^[0-9]+:[0-9]+$/){split(seg,rp,":"); if(rp[1]+0<=port+0&&port+0<=rp[2]+0) return 1}} } return 0 } function is_ip(t,n,parts){ if(t ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) return 1; if(t !~ /^[0-9A-Fa-f:.]+(\/[0-9]+)?$/) return 0; n=split(t,parts,":"); return n>=3 } BEGIN{result=(expect=="absent"?0:1)} { line=$0; sub(/[[:space:]]#.*$/, "", line); $0=line; sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", line); $0=line; act=""; ai=0; for(i=1;i<=NF;i++) if($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT"){act=$i; ai=i; break} if(act=="") next; if($(ai+1)=="OUT"||$(ai+1)=="FWD") next; src=""; ss=ai+1; if($(ai+1)=="IN") ss=ai+2; for(i=ss;i<=NF;i++) src=src (src==""?"":" ") $i; iface=""; dest=""; for(i=1;i<ai;i++){ if($i=="on"){iface=$(i+1); i++; continue} if(is_ip($i)) dest=$i } anywhere_src=(src=="Anywhere" || src=="Anywhere (v6)"); tgt=$1; tlim=0; if(!covers(tgt) && covers($2)){tgt=$2; tlim=1} if(!covers(tgt)) next; isv6=($2=="(v6)" || src ~ /\(v6\)/ || src ~ /:[^ ]*:/ || $1 ~ /:[^ ]*:/); if(fam=="v6" && !isv6) next; if(fam=="v4" && isv6) next; if(iface=="lo") next; restricted=(!anywhere_src || iface!="" || tlim || dest!=""); if(expect!="allow-restricted" && restricted) next; if(expect=="absent"){ if(act=="ALLOW" || act=="LIMIT") result=1; next } if(expect=="allow-restricted"){ if(act=="ALLOW" || act=="LIMIT"){ if(!restricted){result=0; exit} clean=1; for(di=1;di<=nd;di++) if(ov_dims_overlap(deny_src[di],deny_dst[di],deny_if[di],src,dest,iface)!=0) clean=0; if(clean) r_allow=1; next } if(!restricted){result=(r_allow?0:1); exit} nd++; deny_src[nd]=src; deny_dst[nd]=dest; deny_if[nd]=iface; next } result=(act=="ALLOW" || act=="LIMIT") ? 0 : 1; exit } END{if(expect=="allow-restricted" && result!=0) result=(r_allow?0:1); exit result}'
+  if [ "$_expect" != "allow-restricted" ]; then
+    _awk="$_rest"
+  elif [ "$_shared" = "shared" ]; then
+    # shellcheck disable=SC2016 # $_uv_ov 是片段运行时变量字面量，不在此展开
+    _awk=$(printf "'\"%s\"'%s" '$_uv_ov' "$_rest")
+  else
+    _ov=$(_exec_awk_oneline "$_EXEC_UFW_OVERLAP_AWK")
+    _awk="$_ov$_rest"
+  fi
   # 工具失败/空输出/非 active 一律核验失败：absent 不能靠读不到假通过
-  printf '%s' "_uv_o=\$(ufw status numbered 2>/dev/null); _uv_r=\$?; if [ \"\$_uv_r\" -ne 0 ] || [ -z \"\$_uv_o\" ] || ! printf '%s\n' \"\$_uv_o\" | grep -q '^Status: active'; then $_var=fail; else printf '%s\n' \"\$_uv_o\" | awk -v port=$_port -v fam=$_fam -v expect=$_expect 'function covers(tgt,base,pp,n,parts,rp,i,seg){ if((tgt==\"OpenSSH\"||tgt==\"ssh\")&&port==22) return 1; if(tgt==\"Anywhere\"||tgt==\"(all)\") return 1; base=tgt; pp=\"\"; if(base ~ /\\/(tcp|udp)$/){pp=substr(base,length(base)-2,3); base=substr(base,1,length(base)-4)} else if(base ~ /\\//) return 0; if(pp!=\"\"&&pp!=\"tcp\") return 0; if(base ~ /^[0-9]+$/) return (base+0==port+0); if(base ~ /^[0-9]+:[0-9]+$/){split(base,parts,\":\"); return (parts[1]+0<=port+0&&port+0<=parts[2]+0)} if(base ~ /,/) { n=split(base,parts,\",\"); for(i=1;i<=n;i++){seg=parts[i]; if(seg ~ /^[0-9]+$/&&seg+0==port+0) return 1; if(seg ~ /^[0-9]+:[0-9]+$/){split(seg,rp,\":\"); if(rp[1]+0<=port+0&&port+0<=rp[2]+0) return 1}} } return 0 } BEGIN{result=(expect==\"absent\"?0:1)} { line=\$0; sub(/[[:space:]]#.*\$/, \"\", line); \$0=line; sub(/^\\[[[:space:]]*[0-9]+\\][[:space:]]*/, \"\", line); \$0=line; act=\"\"; for(i=1;i<=NF;i++) if(\$i==\"ALLOW\"||\$i==\"LIMIT\"||\$i==\"DENY\"||\$i==\"REJECT\"){act=\$i; if(\$(i+1)==\"OUT\"||\$(i+1)==\"FWD\") act=\"\"; break} if(act==\"\") next; if(line ~ /(^|[[:space:]])on[[:space:]]+[^[:space:]]+[[:space:]]+(ALLOW|LIMIT|DENY|REJECT)([[:space:]]|\$)/) next; if(line !~ / Anywhere( \\(v6\\))?[[:space:]]*\$/) next; isv6=(\$2==\"(v6)\" || line ~ / Anywhere \\(v6\\)[[:space:]]*\$/) ; if(fam==\"v6\" && !isv6) next; if(fam==\"v4\" && isv6) next; tgt=\$1; if(!covers(tgt)) next; if(expect==\"absent\"){ if(act==\"ALLOW\" || act==\"LIMIT\") result=1; next } result=(act==\"ALLOW\" || act==\"LIMIT\") ? 0 : 1; exit } END{exit result}' || $_var=fail; fi"
+  printf '%s' "_uv_o=\$(ufw status numbered 2>/dev/null); _uv_r=\$?; if [ \"\$_uv_r\" -ne 0 ] || [ -z \"\$_uv_o\" ] || ! printf '%s\n' \"\$_uv_o\" | grep -q '^Status: active'; then $_var=fail; else printf '%s\n' \"\$_uv_o\" | awk -v port=$_port -v fam=$_fam -v expect=$_expect '$_awk' || $_var=fail; fi"
+}
+# 安全网恢复决策片段（决策移到 restore 执行时，单行）：
+# arm 时分类会冻结：inactive 时误判 none、restore 时沉睡受限规则
+# 已生效还 allow 扩大来源。片段运行时按当时规则双族分类：
+# restricted 干净不 allow 只核验；none 才 allow；blocked/unknown
+# 或 restricted+none 不 allow 且核验失败；inactive 只核验失败
+# 绝不 allow。need_v6 运行时判：IPV6=yes 或有全局 IPv6 或已有
+# 相关 v6 规则，任一成立就要核 v6 族。
+_exec_ufw_need_v6() {
+  if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
+     || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then echo yes; else echo no; fi
+}
+_exec_ufw_safety_allow_cmd() { # port varname failvalue
+  local _port="$1" _var="$2" _fail="${3:-fail}" _ov _awk _v4r _v6r _v4a _v6a _def _inet6
+  case "$_port" in ''|*[!0-9]*) printf '%s=%s' "$_var" "$_fail"; return 0 ;; esac
+  case "$_var" in _fw|_af|_l|_v) ;; *) printf '%s=%s' "$_var" "$_fail"; return 0 ;; esac
+  _def=$(sysroot_path /etc/default/ufw)
+  _inet6=$(sysroot_path /proc/net/if_inet6)
+  _ov=$(_exec_awk_oneline "$_EXEC_UFW_OVERLAP_AWK")
+  # 运行时双族分类 awk：输出 "cls4 cls6 needv6"，cls=anywhere|restricted|none|blocked
+  # restricted 须干净（无重叠/无法判定的先行受限 deny）；只有受限 deny 记 none
+  # （allow 后该来源仍被拒，不扩大受限放行）；受限 allow 被遮蔽记 blocked。
+  # shellcheck disable=SC2016 # awk 程序本体，$ 是 awk 字段不是 shell 变量
+  _awk=$(printf "'\"%s\"'%s" '$_uv_ov' 'function covers(tgt,base,pp,n,parts,rp,i,seg){ if((tgt=="OpenSSH"||tgt=="ssh")&&port==22) return 1; if(tgt=="Anywhere"||tgt=="(all)") return 1; base=tgt; pp=""; if(base ~ /\/(tcp|udp)$/){pp=substr(base,length(base)-2,3); base=substr(base,1,length(base)-4)} else if(base ~ /\//) return 0; if(pp!=""&&pp!="tcp") return 0; if(base ~ /^[0-9]+$/) return (base+0==port+0); if(base ~ /^[0-9]+:[0-9]+$/){split(base,parts,":"); return (parts[1]+0<=port+0&&port+0<=parts[2]+0)} if(base ~ /,/) { n=split(base,parts,","); for(i=1;i<=n;i++){seg=parts[i]; if(seg ~ /^[0-9]+$/&&seg+0==port+0) return 1; if(seg ~ /^[0-9]+:[0-9]+$/){split(seg,rp,":"); if(rp[1]+0<=port+0&&port+0<=rp[2]+0) return 1}} } return 0 } function is_ip(t,n,parts){ if(t ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) return 1; if(t !~ /^[0-9A-Fa-f:.]+(\/[0-9]+)?$/) return 0; n=split(t,parts,":"); return n>=3 } function fam_cls(f,   nd,di,clean) { if(decided[f]!="") return decided[f]; if(r_allow[f]) return "restricted"; return "none" } { line=$0; sub(/[[:space:]]#.*$/, "", line); $0=line; sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", line); $0=line; act=""; ai=0; for(i=1;i<=NF;i++) if($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT"){act=$i; ai=i; break} if(act=="") next; if($(ai+1)=="OUT"||$(ai+1)=="FWD") next; src=""; ss=ai+1; if($(ai+1)=="IN") ss=ai+2; for(i=ss;i<=NF;i++) src=src (src==""?"":" ") $i; iface=""; dest=""; for(i=1;i<ai;i++){ if($i=="on"){iface=$(i+1); i++; continue} if(is_ip($i)) dest=$i } anywhere_src=(src=="Anywhere" || src=="Anywhere (v6)"); tgt=$1; tlim=0; if(!covers(tgt) && covers($2)){tgt=$2; tlim=1} if(!covers(tgt)) next; isv6=($2=="(v6)" || src ~ /\(v6\)/ || src ~ /:[^ ]*:/ || $1 ~ /:[^ ]*:/); f=isv6?6:4; if(f==6) needv6=1; if(decided[f]!="") next; if(iface=="lo") next; restricted=(!anywhere_src || iface!="" || tlim || dest!=""); if(act=="ALLOW"||act=="LIMIT"){ if(!restricted){decided[f]="anywhere"; next} clean=1; for(di=1;di<=nd[f];di++) if(ov_dims_overlap(deny_src[f,di],deny_dst[f,di],deny_if[f,di],src,dest,iface)!=0) clean=0; if(clean) r_allow[f]=1; else if(!r_allow[f]) shadowed[f]=1; next } if(!restricted){ decided[f]=(r_allow[f]?"restricted":"blocked"); next } nd[f]++; deny_src[f,nd[f]]=src; deny_dst[f,nd[f]]=dest; deny_if[f,nd[f]]=iface } END{ c4=fam_cls(4); c6=fam_cls(6); if(c4=="none" && shadowed[4]) c4="blocked"; if(c6=="none" && shadowed[6]) c6="blocked"; print c4 " " c6 " " (needv6?1:0) }')
+  _v4r=$(_exec_ufw_verify_cmd "$_port" v4 allow-restricted "$_var" shared)
+  _v6r=$(_exec_ufw_verify_cmd "$_port" v6 allow-restricted "$_var" shared)
+  _v4a=$(_exec_ufw_verify_cmd "$_port" v4 allow "$_var")
+  _v6a=$(_exec_ufw_verify_cmd "$_port" v6 allow "$_var")
+  # overlap awk 只嵌一份进片段变量，分类与核验共用；双端口双阶段
+  # restore_cmd 不再因重复嵌入超过单参数上限 MAX_ARG_STRLEN。
+  printf '%s' "_uv_ov='$_ov'; _uv_o=\$(ufw status numbered 2>/dev/null); _uv_r=\$?; if [ \"\$_uv_r\" -ne 0 ] || [ -z \"\$_uv_o\" ] || ! printf '%s\n' \"\$_uv_o\" | grep -q '^Status: active'; then $_var=fail; else _uv_c=\$(printf '%s\n' \"\$_uv_o\" | awk -v port=$_port '$_awk'); if $(_exec_ufw_ipv6_yes_cmd "$_def") || awk '\$4==\"00\"{f=1} END{exit(f?0:1)}' '$_inet6' 2>/dev/null; then case \"\$_uv_c\" in *' 0') _uv_c=\"\${_uv_c% 0} 1\" ;; esac; fi; case \"\$_uv_c\" in 'anywhere anywhere 1'|'anywhere anywhere 0'|'anywhere restricted 1'|'restricted anywhere 1'|'restricted restricted 1'|'anywhere none 0'|'restricted none 0') $_v4r; case \"\$_uv_c\" in *' 1') $_v6r ;; esac ;; 'none anywhere 1'|'anywhere none 1'|'none none 1'|'none anywhere 0'|'none none 0') ufw allow $_port/tcp >/dev/null 2>&1 || $_var=fail; $_v4a; case \"\$_uv_c\" in *' 1') $_v6a ;; esac ;; *) $_var=fail ;; esac; fi; [ \"\$$_var\" = fail ] && $_var=$_fail; true"
 }
 # 安全网片段里的 IPV6 开关判定，与 detect_ufw_ipv6_cfg 同口径：
 # 最后赋值胜出，认引号/空格/行尾注释/大小写；只 grep 任一
 # IPV6=yes 行会被后写的 IPV6=no 或带引号的 yes 骗过/漏掉。
-_exec_ufw_ipv6_yes_cmd() {
-  printf '%s' "awk '{ line=\$0; sub(/[[:space:]]#.*\$/, \"\", line); if (line ~ /^[[:space:]]*IPV6[[:space:]]*=/) { sub(/^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*/, \"\", line); gsub(/^[[:space:]\"'\"'\"']+|[[:space:]\"'\"'\"']+\$/, \"\", line); v=tolower(line) } } END { exit(v==\"yes\" ? 0 : 1) }' /etc/default/ufw 2>/dev/null"
+_exec_ufw_ipv6_yes_cmd() { # [path]
+  local _p="${1:-/etc/default/ufw}"
+  printf '%s' "awk '{ line=\$0; sub(/[[:space:]]#.*\$/, \"\", line); if (line ~ /^[[:space:]]*IPV6[[:space:]]*=/) { sub(/^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*/, \"\", line); gsub(/^[[:space:]\"'\"'\"']+|[[:space:]\"'\"'\"']+\$/, \"\", line); v=tolower(line) } } END { exit(v==\"yes\" ? 0 : 1) }' '$_p' 2>/dev/null"
 }
 # 安全网恢复命令里的监听核验片段：非回环监听才算恢复可达，
 # 纯 127.0.0.1/[::1] 监听不算（外面连不进来）。
@@ -3558,7 +3952,7 @@ _exec_ssh_safety_net_arm() {
         for _ep in "${_eparr[@]}"; do
           _ep=$(printf '%s' "$_ep" | tr -d ' ')
           case "$_ep" in ''|*[!0-9]*) continue ;; esac
-          _allow_first="$_allow_first ufw allow $_ep/tcp >/dev/null 2>&1 || _af=fail; $(_exec_ufw_verify_cmd "$_ep" v4 allow _af); if $(_exec_ufw_ipv6_yes_cmd); then $(_exec_ufw_verify_cmd "$_ep" v6 allow _af); fi;"
+          _allow_first="$_allow_first $(_exec_ufw_safety_allow_cmd "$_ep" _af fail);"
         done
         if [ -n "$extra" ]; then
           _allow_first="$_allow_first fi; if [ \"\$_af\" = ok ]; then $extra; else echo vpsdazi-restore-allow-failed-retain-all >> '$hist' 2>/dev/null || true; fi"
@@ -3595,6 +3989,8 @@ _exec_ssh_safety_net_arm() {
   case "$expect_ports" in ''|unknown|*[!0-9,]*) ;;
     *)
       fw_verify="$fw_verify; if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then"
+      fw_verify="$fw_verify if command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null | grep -Eq '^-A INPUT -j ufw-before-input( |\$)'; then :; else _fw=fail; fi;"
+      fw_verify="$fw_verify _i6=\$(ip6tables -S INPUT 2>/dev/null); case \"\$_i6\" in *ufw6-*|*'-P INPUT DROP'*) printf '%s' \"\$_i6\" | grep -Eq '^-A INPUT -j ufw6-before-input( |\$)' || _fw=fail ;; esac;"
       _oifs2="${IFS-$' \t\n'}"; IFS=','
       # shellcheck disable=SC2206
       _eparr2=($expect_ports)
@@ -3602,19 +3998,32 @@ _exec_ssh_safety_net_arm() {
       for _ep in "${_eparr2[@]}"; do
         _ep=$(printf '%s' "$_ep" | tr -d ' ')
         case "$_ep" in ''|*[!0-9]*) continue ;; esac
-        fw_verify="$fw_verify $(_exec_ufw_verify_cmd "$_ep" v4 allow _fw); if $(_exec_ufw_ipv6_yes_cmd); then $(_exec_ufw_verify_cmd "$_ep" v6 allow _fw); fi;"
+        fw_verify="$fw_verify $(_exec_ufw_safety_allow_cmd "$_ep" _fw fail);"
       done
       fw_verify="$fw_verify fi; true"
       ;;
   esac
+  # jail 双端口残留清理（ssh-port）：双监听同步过旧+新，定时恢复
+  # 后 jail port 须同步回 expect 旧端口（真机残留 30804,30814）；
+  # 只改自管 jail、已是旧端口不无谓重启、原已停不拉起、失败 _j=fail
+  # 保留状态。片段自包含单行。
+  local jail_cmd="_j=ok"
+  if [ "$module" = "ssh-port" ]; then
+    case "$expect_ports" in ''|unknown|*[!0-9,]*) ;;
+      *)
+        local _jail_path; _jail_path=$(sysroot_path /etc/fail2ban/jail.d/vpsdazi-sshd.local)
+        jail_cmd="_j=ok; _jf='$_jail_path'; if [ -f \"\$_jf\" ] && grep -q '^# vpsdazi' \"\$_jf\" 2>/dev/null; then _jp=\$(sed -n 's/^port[[:space:]]*=[[:space:]]*//p' \"\$_jf\" | head -n1 | tr -d ' '); if [ -n \"\$_jp\" ] && [ \"\$_jp\" != '$expect_ports' ]; then _ja=\$(systemctl is-active fail2ban 2>/dev/null | head -n1); sed -i 's/^port[[:space:]]*=.*/port = $expect_ports/' \"\$_jf\" 2>/dev/null || _j=fail; grep -Eq '^port[[:space:]]*=[[:space:]]*${expect_ports}[[:space:]]*\$' \"\$_jf\" 2>/dev/null || _j=fail; if command -v fail2ban-client >/dev/null 2>&1; then fail2ban-client -t >/dev/null 2>&1 || _j=fail; fi; if [ \"\$_ja\" = active ]; then systemctl restart fail2ban >/dev/null 2>&1 && [ \"\$(systemctl is-active fail2ban 2>/dev/null | head -n1)\" = active ] || _j=fail; fi; fi; fi"
+        ;;
+    esac
+  fi
   # 分项核验各自记 ok/fail 并写进 history：只写总结果 unverified
   # 时事后无从定位是哪项误判（7.0.0 真机教训）。
   if [ "$backup" = "none" ]; then
-    restore_cmd="$restore_cmd; $listen_cmd; $fw_verify; $(_exec_sshd_syntax_cmd); _c=fail; [ ! -e '$conf' ] && _c=ok; if [ \"\$_c\" = ok ] && [ \"\$_t\" = ok ] && [ \"\$_a\" = ok ] && [ \"\$_l\" = ok ] && [ \"\$_fw\" = ok ]; then _v=verified; else _v=unverified; fi"
+    restore_cmd="$restore_cmd; $jail_cmd; $listen_cmd; $fw_verify; $(_exec_sshd_syntax_cmd); _c=fail; [ ! -e '$conf' ] && _c=ok; if [ \"\$_c\" = ok ] && [ \"\$_t\" = ok ] && [ \"\$_a\" = ok ] && [ \"\$_l\" = ok ] && [ \"\$_fw\" = ok ] && [ \"\$_j\" = ok ]; then _v=verified; else _v=unverified; fi"
   else
-    restore_cmd="$restore_cmd; $listen_cmd; $fw_verify; $(_exec_sshd_syntax_cmd); _c=fail; cmp -s '$backup' '$conf' && _c=ok; if [ \"\$_c\" = ok ] && [ \"\$_t\" = ok ] && [ \"\$_a\" = ok ] && [ \"\$_l\" = ok ] && [ \"\$_fw\" = ok ]; then _v=verified; else _v=unverified; fi"
+    restore_cmd="$restore_cmd; $jail_cmd; $listen_cmd; $fw_verify; $(_exec_sshd_syntax_cmd); _c=fail; cmp -s '$backup' '$conf' && _c=ok; if [ \"\$_c\" = ok ] && [ \"\$_t\" = ok ] && [ \"\$_a\" = ok ] && [ \"\$_l\" = ok ] && [ \"\$_fw\" = ok ] && [ \"\$_j\" = ok ]; then _v=verified; else _v=unverified; fi"
   fi
-  restore_cmd="touch '$fired' 2>/dev/null; $restore_cmd; printf '%s|$module|timed-restore-fired|自动恢复已执行，核验结果：%s（conf=%s sshd-t=%s apply=%s listen=%s fw=%s）\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" \"\$_c\" \"\$_t\" \"\$_a\" \"\$_l\" \"\$_fw\" >> '$hist' 2>/dev/null || true; if [ \"\$_v\" = verified ]; then rm -f '$statefile' 2>/dev/null; fi"
+  restore_cmd="touch '$fired' 2>/dev/null; $restore_cmd; printf '%s|$module|timed-restore-fired|自动恢复已执行，核验结果：%s（conf=%s sshd-t=%s apply=%s listen=%s fw=%s jail=%s）\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" \"\$_c\" \"\$_t\" \"\$_a\" \"\$_l\" \"\$_fw\" \"\$_j\" >> '$hist' 2>/dev/null || true; if [ \"\$_v\" = verified ]; then rm -f '$statefile' 2>/dev/null; fi"
   if ! systemd-run --collect --on-active=10min --unit="$unit" /bin/sh -c "$restore_cmd" >/dev/null 2>&1; then
     echo "拒绝修改 SSH：自动恢复调度失败，修改尚未开始。手动恢复命令（供参考）：$restore_cmd"
     _EXEC_SAFETY_NET_UNVERIFIED="yes"
@@ -4135,24 +4544,22 @@ $(printf '%s\n' "$_passwd_all" | awk -F: -v gids="$_groups" 'BEGIN{n=split(gids,
   for _f in $_sudo_files; do
     if [ ! -r "$_f" ]; then _EXEC_ADMIN_ENUM_UNKNOWN=yes; continue; fi
     _spec=$(awk '
-      {
-        _l=$0; sub(/^[[:space:]]+/, "", _l)
+      function process(raw,   _l,_t,line,eq,head,n,f,spec,m,u,i) {
+        _l=raw; sub(/^[[:space:]]+/, "", _l)
         if (_l ~ /^[#@]includedir[[:space:]]+/) {
           _t=_l; sub(/^[#@]includedir[[:space:]]+/, "", _t)
           sub(/[[:space:]].*$/, "", _t)
-          # 已逐文件扫过的 sudoers.d 豁免；别处目录没扫过，unknown
           if (_t != "/etc/sudoers.d" && _t != "/etc/sudoers.d/") print "UNKNOWN"
-          next
+          return
         }
-        if (_l ~ /^[#@]include[[:space:]]+/) { print "UNKNOWN"; next }
-      }
-      /^[[:space:]]*(#|$)/ { next }
-      /^[[:space:]]*(Defaults|Cmnd_Alias|Runas_Alias|Host_Alias)/ { next }
-      /^[[:space:]]*User_Alias/ { print "UNKNOWN"; next }
-      {
-        line=$0; sub(/#.*$/, "", line)
-        # 用户规格是第一个 = 之前、空白分隔的第一字段（逗号分隔多用户）
+        if (_l ~ /^[#@]include[[:space:]]+/) { print "UNKNOWN"; return }
+        if (_l ~ /^(#|$)/) return
+        if (_l ~ /^(Defaults|Cmnd_Alias|Runas_Alias|Host_Alias)/) return
+        if (_l ~ /^User_Alias/) { print "UNKNOWN"; return }
+        line=_l; sub(/#.*$/, "", line)
         eq=index(line, "="); head=(eq>0?substr(line,1,eq-1):line)
+        gsub(/[[:space:]]*,[[:space:]]*/, ",", head)
+        sub(/^[[:space:]]+/, "", head)
         n=split(head, f, /[[:space:]]+/)
         spec=f[1]
         m=split(spec, u, ",")
@@ -4162,7 +4569,18 @@ $(printf '%s\n' "$_passwd_all" | awk -F: -v gids="$_groups" 'BEGIN{n=split(gids,
           else if (u[i] ~ /^[A-Za-z_][A-Za-z0-9_.-]*$/) print "USER:" u[i]
           else if (u[i]!="") print "UNKNOWN"
         }
-      }' "$_f" 2>/dev/null) || { _EXEC_ADMIN_ENUM_UNKNOWN=yes; continue; }
+      }
+      {
+        line=$0
+        trimmed=line; sub(/^[[:space:]]+/, "", trimmed)
+        # 注释行不续行拼接（#includedir/#include 指令除外，走 process）
+        if (trimmed ~ /^#/ && trimmed !~ /^#[[:space:]]*include/) next
+        # 行尾注释里的反斜杠不是续行，先剥注释再判续行
+        if (trimmed !~ /^#/) sub(/[[:space:]]#.*$/, "", line)
+        if (line ~ /\\[[:space:]]*$/) { sub(/\\[[:space:]]*$/, "", line); buf=buf line; next }
+        process(buf line); buf=""
+      }
+      END { if (buf != "") process(buf) }' "$_f" 2>/dev/null) || { _EXEC_ADMIN_ENUM_UNKNOWN=yes; continue; }
     local _tok
     for _tok in $_spec; do
       case "$_tok" in
@@ -4456,13 +4874,128 @@ _exec_ssh_restore_verify() {
 # iptables INPUT 首匹配模拟（stdin 读 iptables -S INPUT 或 rules 文件）：
 # 按规则顺序找第一条能决定新 TCP 连接去向的无限制规则——Oracle 等
 # 布局策略 ACCEPT 但末尾一条无条件 REJECT，同样挡新端口，只看
-# 策略 DROP 会漏检。来源/接口/ctstate/limit 等受限 accept 不算
-# 全放行（记 restricted-only，绝不据此补全来源放行），受限 drop
-# 也不遮蔽。输出 allowed|restricted-only|blocked|open|unknown。
-# awk 程序必须单行：它会进安全网 restore_cmd，状态文件逐行存储、
-# 开机脚本 sed 只取一行，多行会被截断（A1）。
+# 策略 DROP 会漏检。来源/接口/limit 等受限 accept 不算全放行（记
+# restricted-only，绝不据此补全来源放行），受限 drop 也不遮蔽。
+# 回环限定（-i lo、-s/-d 回环地址）不决定外部新连接：无 dport 的
+# lo ACCEPT 是标准布局必带项，计 restricted 会让新端口永远不
+# insert（真机实测）；-i eth0/-s 来源无 dport 确实覆盖目标端口，
+# 仍 restricted；! -i lo 覆盖全部外部接口，不构成限制。
+# 否定形态按实际覆盖解析：! --ctstate ESTABLISHED 含 NEW、
+# ! --ctstate NEW 不含 NEW、! --dport 22 覆盖其他端口；RETURN 按
+# INPUT policy 裁决（policy 读不到 unknown）。认不出的相关选项
+# unknown 停手，绝不误判 blocked 后 insert 扩大来源。
+# 输出 allowed|restricted-only|blocked|open|unknown。
+# awk 程序进安全网 restore_cmd 必须单行（状态文件逐行存储、开机
+# 脚本 sed 只取一行），源码多行、加载时压成单行（A1）。
 # shellcheck disable=SC2016 # awk 程序字面量，恢复片段里同样单引号嵌入
-_EXEC_IPT_AWK='function dmatch(v,   n,a,i,r) { n=split(v,a,","); for(i=1;i<=n;i++) { if(a[i]==port) return 1; if(split(a[i],r,":")==2 && port>=r[1] && port<=r[2]) return 1 }; return 0 }; $1=="-P" && $2=="INPUT" { policy=$3; next }; /^:INPUT[[:space:]]/ { policy=$2; next }; $1=="-A" && $2=="INPUT" { proto=""; dport=""; target=""; restricted=0; unknown_opt=0; for(i=3;i<=NF;i++) { t=$i; eq=index(t,"="); val=""; if(eq>0 && substr(t,1,2)=="--") { val=substr(t,eq+1); t=substr(t,1,eq-1) }; if(t=="!") restricted=1; else if(t=="-p") { proto=(val!=""?val:$(i+1)); if(val=="") i++ } else if(t=="-s") { v=(val!=""?val:$(i+1)); if(v!="0.0.0.0/0" && v!="::/0") restricted=1; if(val=="") i++ } else if(t=="-d") { v=(val!=""?val:$(i+1)); if(v!="0.0.0.0/0" && v!="::/0") restricted=1; if(val=="") i++ } else if(t=="-i" || t=="-o" || t=="--sport" || t=="--sports" || t=="--ctstate" || t=="--state" || t=="--tcp-flags" || t=="--limit" || t=="--limit-burst" || t=="--hashlimit" || t=="--hashlimit-burst" || t=="--hashlimit-mode" || t=="--hashlimit-name" || t=="--seconds" || t=="--hitcount" || t=="--name" || t=="--mask" || t=="--tcp-option" || t=="--mss" || t=="--length" || t=="--ttl-eq" || t=="--ttl-gt" || t=="--ttl-lt") { restricted=1; if(val=="") i++ } else if(t=="--dport" || t=="--dports") { dport=(val!=""?val:$(i+1)); if(val=="") i++ } else if(t=="-m") { m=(val!=""?val:$(i+1)); if(m!="tcp" && m!="udp" && m!="multiport" && m!="comment") restricted=1; if(val=="") i++ } else if(t=="--comment") { if(val=="") { i++; if(substr($i,1,1)=="\"" && substr($i,length($i),1)!="\"") { while(i<NF && substr($(i+1),length($(i+1)),1)!="\"") i++; i++ } } } else if(t=="--syn" || t=="-f" || t=="--fragment" || t=="--rsource" || t=="--rdest" || t=="--set" || t=="--rcheck" || t=="--update" || t=="--remove" || t=="--reap" || t=="--rttl") restricted=1; else if(t=="-j" || t=="-g") { target=(val!=""?val:$(i+1)); if(t=="-g") unknown_opt=1; if(val=="") i++ } else if(t=="--reject-with" || t=="--log-prefix" || t=="--log-level") { if(val=="") { i++; if(substr($i,1,1)=="\"" && substr($i,length($i),1)!="\"") { while(i<NF && substr($(i+1),length($(i+1)),1)!="\"") i++; i++ } } } else if(t=="--log-tcp-options" || t=="--log-ip-options" || t=="--log-uid") { } else unknown_opt=1 }; if(proto!="" && proto!="tcp" && proto!="all" && proto!="6") next; if(dport!="" && !dmatch(dport)) next; if(target=="LOG" || target=="NFLOG" || target=="ULOG" || target=="MARK" || target=="CONNMARK" || target=="SET" || target=="TEE" || target=="TRACE" || target=="AUDIT" || target=="CHECKSUM" || target=="DSCP" || target=="ECN" || target=="HL" || target=="RATEEST" || target=="SECMARK" || target=="SYNPROXY" || target=="TCPMSS" || target=="TOS" || target=="TTL") next; if(unknown_opt) { print "unknown"; decided=1; exit }; if(target!="ACCEPT" && target!="DROP" && target!="REJECT" && target!="RETURN" && target!="") { print "unknown"; decided=1; exit }; if(target=="RETURN" || target=="") next; if(restricted) { if(target=="ACCEPT") restricted_accept=1; next }; if(target=="ACCEPT") { print "allowed"; decided=1; exit }; print (restricted_accept ? "restricted-only" : "blocked"); decided=1; exit }; END { if(decided) exit; if(policy=="DROP" || policy=="REJECT") print (restricted_accept ? "restricted-only" : "blocked"); else if(policy=="ACCEPT") print "open"; else print "unknown" }'
+_EXEC_IPT_AWK_SRC='function dmatch(v,   n,a,i,r) {
+  n=split(v,a,",")
+  for(i=1;i<=n;i++) {
+    if(a[i]==port) return 1
+    if(split(a[i],r,":")==2 && port>=r[1] && port<=r[2]) return 1
+  }
+  return 0
+}
+function has_new(v) { return (v ~ /(^|,)NEW(,|$)/) }
+$1=="-P" && $2=="INPUT" { policy=$3; next }
+/^:INPUT[[:space:]]/ { policy=$2; next }
+$1=="-A" && $2=="INPUT" {
+  proto=""; proto_neg=0; dport=""; dport_neg=0; target=""
+  restricted=0; unknown_opt=0; skip_rule=0; neg=0
+  for(i=3;i<=NF;i++) {
+    t=$i; eq=index(t,"="); val=""
+    if(eq>0 && substr(t,1,2)=="--") { val=substr(t,eq+1); t=substr(t,1,eq-1) }
+    if(t=="!") { neg=1; continue }
+    if(t=="-p" || t=="-s" || t=="-d" || t=="--ctstate" || t=="--state" || t=="-i" || t=="-o" || t=="--sport" || t=="--sports" || t=="--dport" || t=="--dports" || t=="-m") {
+      if(val=="") { i++; val=$i; if(val=="!") { neg=1; i++; val=$i } }
+    }
+    if(t=="-p") { proto=val; proto_neg=neg }
+    else if(t=="-s" || t=="-d") {
+      if(val=="0.0.0.0/0" || val=="::/0") { if(neg) skip_rule=1 }
+      else if(val=="127.0.0.0/8" || val=="127.0.0.1" || val=="127.0.0.1/32" || val=="::1" || val=="::1/128") { if(!neg) skip_rule=1 }
+      else { restricted=1 }
+    }
+    else if(t=="--ctstate" || t=="--state") {
+      if(neg) { if(has_new(val)) skip_rule=1 }
+      else if(!has_new(val)) { skip_rule=1 }
+    }
+    else if(t=="-i") {
+      if((val=="lo" || val=="lo+") && !neg) { skip_rule=1 }
+      else if(!((val=="lo" || val=="lo+") && neg)) { restricted=1 }
+    }
+    else if(t=="-o" || t=="--sport" || t=="--sports" || t=="--tcp-flags" || t=="--limit" || t=="--limit-burst" || t=="--hashlimit" || t=="--hashlimit-burst" || t=="--hashlimit-mode" || t=="--hashlimit-name" || t=="--seconds" || t=="--hitcount" || t=="--name" || t=="--mask" || t=="--tcp-option" || t=="--mss" || t=="--length" || t=="--ttl-eq" || t=="--ttl-gt" || t=="--ttl-lt") {
+      if(t=="-o" && (val=="lo" || val=="lo+") && !neg) { skip_rule=1 }
+      else { restricted=1 }
+      if(val=="" && t!="-o" && t!="--sport" && t!="--sports") { i++; if($i=="!") { i++ } }
+    }
+    else if(t=="--dport" || t=="--dports") { dport=val; dport_neg=neg }
+    else if(t=="-m") {
+      if(val!="tcp" && val!="udp" && val!="multiport" && val!="comment" && val!="conntrack" && val!="state") restricted=1
+    }
+    else if(t=="--comment") {
+      if(val=="") {
+        i++
+        if(substr($i,1,1)=="\"" && substr($i,length($i),1)!="\"") {
+          while(i<NF && substr($(i+1),length($(i+1)),1)!="\"") i++
+          i++
+        }
+      }
+    }
+    else if(t=="--syn" || t=="-f" || t=="--fragment" || t=="--rsource" || t=="--rdest" || t=="--set" || t=="--rcheck" || t=="--update" || t=="--remove" || t=="--reap" || t=="--rttl") { restricted=1 }
+    else if(t=="-j" || t=="-g") {
+      target=val
+      if(target=="") { i++; target=$i }
+      if(t=="-g") unknown_opt=1
+    }
+    else if(t=="--reject-with" || t=="--log-prefix" || t=="--log-level") {
+      if(val=="") {
+        i++
+        if(substr($i,1,1)=="\"" && substr($i,length($i),1)!="\"") {
+          while(i<NF && substr($(i+1),length($(i+1)),1)!="\"") i++
+          i++
+        }
+      }
+    }
+    else if(t=="--log-tcp-options" || t=="--log-ip-options" || t=="--log-uid") { }
+    else { unknown_opt=1 }
+    neg=0
+  }
+  if(skip_rule) next
+  if(proto!="") {
+    if(proto_neg) { if(proto=="tcp" || proto=="all" || proto=="6") next }
+    else if(proto!="tcp" && proto!="all" && proto!="6") { next }
+  }
+  if(dport!="") {
+    if(dport_neg) { if(dmatch(dport)) next }
+    else if(!dmatch(dport)) { next }
+  }
+  if(target=="LOG" || target=="NFLOG" || target=="ULOG" || target=="MARK" || target=="CONNMARK" || target=="SET" || target=="TEE" || target=="TRACE" || target=="AUDIT" || target=="CHECKSUM" || target=="DSCP" || target=="ECN" || target=="HL" || target=="RATEEST" || target=="SECMARK" || target=="SYNPROXY" || target=="TCPMSS" || target=="TOS" || target=="TTL") next
+  if(unknown_opt) { print "unknown"; decided=1; exit }
+  if(target!="ACCEPT" && target!="DROP" && target!="REJECT" && target!="RETURN" && target!="") { print "unknown"; decided=1; exit }
+  if(target=="") next
+  if(target=="RETURN") {
+    if(policy=="") { print "unknown"; decided=1; exit }
+    if(restricted) {
+      if(policy=="ACCEPT") restricted_accept=1
+      next
+    }
+    if(policy=="ACCEPT") { print "allowed"; decided=1; exit }
+    print (restricted_accept ? "restricted-only" : "blocked"); decided=1; exit
+  }
+  if(restricted) {
+    if(target=="ACCEPT") restricted_accept=1
+    next
+  }
+  if(target=="ACCEPT") { print "allowed"; decided=1; exit }
+  print (restricted_accept ? "restricted-only" : "blocked"); decided=1; exit
+}
+END {
+  if(decided) exit
+  if(policy=="DROP" || policy=="REJECT") { print (restricted_accept ? "restricted-only" : "blocked") }
+  else if(policy=="ACCEPT") { print "open" }
+  else { print "unknown" }
+}'
+_EXEC_IPT_AWK=$(_exec_awk_oneline "$_EXEC_IPT_AWK_SRC")
 _exec_iptables_first_match() { # port；stdin=-S INPUT 输出
   awk -v port="$1" "$_EXEC_IPT_AWK"
 }
@@ -4614,6 +5147,28 @@ _exec_ssh_port_rollback() { # conf backup new_port ufw_added old_ports
     _exec_ssh_restore_verify "$conf" "$backup" "ssh-port" "$old_ports" restart "$(_exec_ssh_socket_listen_mode)"
   else
     _exec_ssh_restore_verify "$conf" "$backup" "ssh-port" "$old_ports" restart both
+  fi
+  # jail 双端口残留清理：双监听时 jail 同步过旧+新，回滚验证后
+  # 同步回旧端口（真机回滚后 port 残留 30804,30814 不干净）；
+  # jail 本来就是旧端口不无谓重启，非自管 jail 不动（sync rc2）。
+  if [ "${_EXEC_ROLLBACK_VERIFIED:-}" = "yes" ]; then
+    local _jail_file _jail_cur _jail_rc
+    _jail_file=$(sysroot_path /etc/fail2ban/jail.d/vpsdazi-sshd.local)
+    if [ -f "$_jail_file" ] && grep -q '^# vpsdazi' "$_jail_file" 2>/dev/null; then
+      _jail_cur=$(sed -n 's/^port[[:space:]]*=[[:space:]]*//p' "$_jail_file" | head -n1 | tr -d ' ')
+      case ",$_jail_cur," in
+        *",$new_port,"*)
+          _exec_f2b_sync_jail_ports "$old_ports"; _jail_rc=$?
+          if [ "$_jail_rc" -eq 0 ]; then
+            _exec_hist "ssh-port" "f2b-jail-rollback" "jail port 已同步回 $old_ports 并验证"
+          elif [ "$_jail_rc" -ne 2 ]; then
+            fw_ok=no
+            echo "回滚未完全：Fail2ban jail port 残留双端口（$_jail_cur）没同步回 $old_ports，手动核对 $_jail_file 的 port 行。"
+            _exec_hist "ssh-port" "rollback-partial" "jail port 同步回 $old_ports 失败（原 $_jail_cur）"
+          fi
+          ;;
+      esac
+    fi
   fi
   if [ "$fw_ok" != "yes" ]; then
     _EXEC_STEP_FAIL_CLASS="partial"
@@ -4988,7 +5543,11 @@ _exec_ssh_port_early_cleanup() { # new_port kind ufw_preexisting(yes=IPv4和IPv6
     echo "本次为端口 $new_port 新增的 $kind 放行规则没删掉（复查仍在），已标 partial；SSH 配置未改，请手动删除该规则。" >&2
   else
     _EXEC_STEP_FAIL_CLASS="restored"
-    echo "已清理本次为端口 $new_port 新增的放行规则并复查不存在。"
+    if [ -n "${_EXEC_UFW_DELETE_RETAINED:-}" ]; then
+      echo "已清理本次为端口 $new_port 新增的 exact 放行规则并复查；原有非 exact 保留规则仍在（$_EXEC_UFW_DELETE_RETAINED），回到原状态。"
+    else
+      echo "已清理本次为端口 $new_port 新增的放行规则并复查不存在。"
+    fi
   fi
   if [ "$still" = "yes" ]; then
     echo "清理未完成，安全网保留兜底，状态文件不删；敲 vpsdazi doctor 查看。" >&2
@@ -5225,6 +5784,8 @@ step_ssh_port() {
   # 本机防火墙放行在下面自动做并验证；云层没放行时新端口外面连不上。
   if _exec_is_tty; then
     echo "先放行，再切换：本机防火墙（UFW/iptables/nft）会自动放行 $new_port 并验证。"
+    local _ipv6_note; _ipv6_note=$(_exec_ufw_ipv6_preview_text "$old_ports")
+    [ -n "$_ipv6_note" ] && echo "$_ipv6_note"
     _exec_cloud_guide_print "$new_port"
     case ",$old_ports," in
       *,22,*) [ "$new_port" != "22" ] && _exec_cloud_web_ssh_warn_print "$new_port" ;;
@@ -5239,6 +5800,15 @@ step_ssh_port() {
   echo "旧端口 $old_ports 先保留双监听，不要关当前窗口；新连接验证 $new_port 能登录后，自动关闭旧端口；10 分钟安全网会自动恢复。"
   if [ "$(_d D_FW unknown)" = "ufw-active" ] || { command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; }; then
     fw_active=yes
+  fi
+  if [ "$fw_active" = "yes" ]; then
+    local _ipv6_rc=0
+    _exec_ufw_ipv6_enable_active "$old_ports" || _ipv6_rc=$?
+    if [ "$_ipv6_rc" -ne 0 ]; then
+      _EXEC_STEP_STATE="blocked"
+      _exec_detail "IPV6 自动打开未完成（${_EXEC_UFW_IPV6_ENABLE_DETAIL:-原因见上}），已停止改端口，SSH 配置未改"
+      return 2
+    fi
   fi
   if [ "$socket_mode" = "yes" ]; then
     conf=$(sysroot_path "/etc/systemd/system/${_EXEC_SSH_SOCKET_UNIT}.d/zz-vpsdazi.conf")
@@ -5264,8 +5834,7 @@ step_ssh_port() {
   # 读不到（2）/被 DENY 遮蔽（3）不猜、不改端口，先拦截。
   if [ "$fw_active" = "yes" ]; then
     local _pre_rc
-    if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
-       || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then ufw_need_v6=yes; fi
+    ufw_need_v6=$(_exec_ufw_need_v6)
     case "$(_exec_ufw_allow_class "$new_port" tcp)" in
       anywhere) _EXEC_SSH_UFW_V4_PRE=yes ;;
       restricted-only) _EXEC_SSH_UFW_V4_PRE=restricted ;;
@@ -5349,11 +5918,15 @@ step_ssh_port() {
     _EXEC_SAFETY_FW_VERIFY_CMD="_fw=ok"
     if [ "${_EXEC_SSH_UFW_V4_PRE:-}" = "yes" ]; then
       _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_ufw_verify_cmd "$new_port" v4 allow _fw)"
+    elif [ "${_EXEC_SSH_UFW_V4_PRE:-}" = "restricted" ]; then
+      _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_ufw_verify_cmd "$new_port" v4 allow-restricted _fw)"
     elif [ "${_EXEC_SSH_UFW_V4_PRE:-}" = "no" ]; then
       _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_ufw_verify_cmd "$new_port" v4 absent _fw)"
     fi
     if [ "${_EXEC_SSH_UFW_V6_PRE:-}" = "yes" ]; then
       _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_ufw_verify_cmd "$new_port" v6 allow _fw)"
+    elif [ "${_EXEC_SSH_UFW_V6_PRE:-}" = "restricted" ]; then
+      _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_ufw_verify_cmd "$new_port" v6 allow-restricted _fw)"
     elif [ "${_EXEC_SSH_UFW_V6_PRE:-}" = "no" ]; then
       _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_ufw_verify_cmd "$new_port" v6 absent _fw)"
     fi
@@ -5486,12 +6059,18 @@ step_ssh_port() {
   elif command -v nft >/dev/null 2>&1 && [ -n "$(_exec_nft_drop_chains)" ]; then
     echo "检测到 nftables 入站默认拒绝，先在全部 input drop/reject 链放行新端口 $new_port。"
     echo "警告：nft 运行时放行重启后可能失效（未写入 nftables.conf 时）；验证新端口前不要关旧端口、不要重启。"
-    local _nft_ok=1 _nf _nt _nc
+    local _nft_ok=1 _nf _nt _nc _nft_state _nft_detail
     _EXEC_SSH_NFT_CHAINS=""
     while read -r _nf _nt _nc; do
       [ -n "$_nf" ] || continue
-      if _exec_nft_rule_before_drop "$_nf" "$_nt" "$_nc" "$new_port"; then
+      _nft_detail=$(_exec_nft_rule_state_detail "$_nf" "$_nt" "$_nc" "$new_port")
+      _nft_state=$(printf '%s' "$_nft_detail" | cut -f1)
+      if [ "$_nft_state" = "allowed" ]; then
         echo "nft $_nf $_nt $_nc 已有 $new_port 放行，保留。"
+      elif [ "$_nft_state" = "restricted-only" ]; then
+        echo "nft $_nf $_nt $_nc 新端口 $new_port 只有来源限定放行，保留限制不补全来源 accept；新连接须从被允许来源验证。"
+      elif [ "$_nft_state" = "unknown" ]; then
+        _nft_ok=0; echo "nft $_nf $_nt $_nc 规则状态无法确认（$(printf '%s' "$_nft_detail" | cut -f2)），停手不 insert，避免扩大来源限定。" >&2
       elif nft insert rule "$_nf" "$_nt" "$_nc" tcp dport "$new_port" accept comment "\"$_EXEC_SSH_NFT_MARKER\"" 2>/dev/null; then
         # 插入即登记链：验证失败清理时也要删掉这条
         _EXEC_SSH_NFT_CHAINS="${_EXEC_SSH_NFT_CHAINS:+$_EXEC_SSH_NFT_CHAINS }$_nf $_nt $_nc"
@@ -5727,76 +6306,229 @@ _exec_nft_delete_ssh_rules() { # port marker [fam table chain]...
   done
   return "$ok"
 }
-# 链内首匹配判定：无限制 accept（tcp dport 端口/集合，或无条件 accept）
-# 排在无限制 drop/reject 之前才算全放行。带 saddr/daddr/iif/oif/!=/
-# 集合来源/ct state/limit/meta 等限制条件的 accept 只放行一部分来源，
+# 链内首匹配判定：无限制 accept（tcp/th dport 端口/集合，或无条件
+# accept）排在无限制 drop/reject 之前才算全放行。带 saddr/daddr/
+# iif/oif/集合来源/limit/meta 等限制条件的 accept 只放行一部分来源，
 # 不算 SSH 全放行；来源限定的 drop 也不遮蔽后续无限制 accept。
-_exec_nft_chain_verdict() { # port；stdin=chain/ruleset 文本
+# ct state 否定、dport 否定/比较按实际覆盖解析；base chain return
+# 按 chain policy 裁决（policy 读不到 unknown）；queue/NAT 类相关
+# 判决去向认不出 unknown 停手，绝不误判 blocked 后 insert 扩大。
+_exec_nft_chain_state_detail() { # port；stdin -> state 或 "unknown<TAB>原因"
   awk -v p="$1" '
-    function restricted(line,   n,a,i) {
-      n=split(line,a,/[[:space:]]+/)
-      for(i=1;i<=n;i++) {
-        if(a[i]=="saddr"||a[i]=="daddr"||a[i]=="iif"||a[i]=="iifname"||a[i]=="oif"||a[i]=="oifname") return 1
-        if(a[i]=="!="||a[i]=="ct"||a[i]=="limit"||a[i]=="meta"||a[i]=="ether"||a[i]=="vlan") return 1
-        if(a[i]=="flags"||a[i]=="sport"||a[i]=="length"||a[i]=="mark"||a[i]=="skuid"||a[i]=="skgid") return 1
-        if(a[i] ~ /^@/) return 1
-      }
-      return 0
-    }
     function elem_match(e,   r) {
       gsub(/[{},"]/, "", e)
       if(e==p) return 1
       if(split(e,r,"-")==2 && r[1] ~ /^[0-9]+$/ && r[2] ~ /^[0-9]+$/ && p>=r[1] && p<=r[2]) return 1
       return 0
     }
-    function dport_match(line,   n,a,i,j,e,parts,k) {
-      # 返回 1=dport 含目标端口，0=有 dport 但不含，-1=无 dport；
-      # 认单值、range（8000-9000）、集合（{ 22, 80 } 与紧凑 {22,80}）
+    function dport_match(line,   n,a,i,j,e,parts,k,x,op,idx,hit) {
+      # 1=含目标端口 0=有 dport 不含 -1=无 dport -2=命名集合（set_name 点名）
+      # 否定/比较形态（dport != 22、dport < 10000）按实际覆盖判，
+      # 不认会把受限 accept 漏成 blocked、insert 扩大来源。
       n=split(line,a,/[[:space:]]+/)
       for(i=1;i<=n;i++) if(a[i]=="dport") {
-        e=a[i+1]
+        op=""; idx=i+1
+        if(a[idx]=="!="||a[idx]=="=="||a[idx]=="<"||a[idx]==">"||a[idx]=="<="||a[idx]==">=") { op=a[idx]; idx++ }
+        e=a[idx]
+        if(e ~ /^@/) { set_name=e; sub(/[,}].*$/, "", set_name); return -2 }
+        hit=0
         if(e=="{") {
-          for(j=i+2;j<=n;j++){ if(a[j]=="}") break; if(elem_match(a[j])) return 1 }
-          return 0
-        }
-        if(substr(e,1,1)=="{") {
-          # 紧凑集合可能跨空格：{22, 80} / {22,80}
-          for(j=i+1;j<=n;j++) {
+          for(j=idx+1;j<=n;j++){ if(a[j]=="}") break; if(elem_match(a[j])) hit=1 }
+        } else if(substr(e,1,1)=="{") {
+          for(j=idx;j<=n;j++) {
             k=split(a[j],parts,",")
-            for(x=1;x<=k;x++) if(elem_match(parts[x])) return 1
+            for(x=1;x<=k;x++) if(elem_match(parts[x])) hit=1
             if(a[j] ~ /}/) break
           }
-          return 0
-        }
-        return elem_match(e) ? 1 : 0
+        } else hit=elem_match(e)
+        if(op=="!=") return hit ? 0 : 1
+        if(op=="<") return (p+0 < e+0) ? 1 : 0
+        if(op==">") return (p+0 > e+0) ? 1 : 0
+        if(op=="<=") return (p+0 <= e+0) ? 1 : 0
+        if(op==">=") return (p+0 >= e+0) ? 1 : 0
+        return hit ? 1 : 0
       }
       return -1
     }
+    function ct_new_only(line,   n,a,i,j,v,vals,neg,has_new) {
+      # ct state 含 new 返回 1；ct state 无 new 返回 2（不决定新连接）；
+      # 否定形态 ct state != established 含 new、!= new 不含 new；
+      # 花括号集合 { new, established } / {new,established} 都解析。
+      n=split(line,a,/[[:space:]]+/)
+      for(i=1;i<=n;i++) if(a[i]=="ct" && a[i+1]=="state") {
+        vals=""; neg=0; j=i+2
+        if(a[j]=="!=") { neg=1; j++ } else if(a[j]=="==") j++
+        for(;j<=n;j++) {
+          v=a[j]
+          if(v=="vmap") return 3
+          vals=vals v
+          if(v ~ /}/) break
+          if(v !~ /[{,]$/) break
+        }
+        gsub(/[{}" ]/, "", vals)
+        has_new=(vals ~ /(^|,)new(,|$)/)
+        if(neg) return has_new ? 2 : 1
+        return has_new ? 1 : 2
+      }
+      return 0
+    }
+    function proto_state(line,   n,a,i,t,v,neg,has_tcp,explicit,head_tcp,head_other,j,elem) {
+      # tcp=明确含 tcp other=明确不含 tcp（ipv6-icmp/icmp/udp 等
+      # 非 tcp 协议不决定 tcp dport，真机 meta l4proto ipv6-icmp
+      # accept 曾误判 allowed）any=未限定协议 unknown=命名集合等
+      # 无法判定。认 meta l4proto/ip protocol/ip6 nexthdr 的单值、
+      # 集合与否定，及 tcp/th/udp/icmpv6 等报头表达式。
+      n=split(line,a,/[[:space:]]+/)
+      explicit=""; head_tcp=0; head_other=0
+      for(i=1;i<=n;i++) {
+        t=a[i]; gsub(/[{}," ]/, "", t)
+        if((a[i]=="meta" && a[i+1]=="l4proto") || (a[i]=="ip" && a[i+1]=="protocol") || (a[i]=="ip6" && a[i+1]=="nexthdr")) {
+          j=i+2; neg=0
+          if(a[j]=="!=") { neg=1; j++ } else if(a[j]=="==") j++
+          if(a[j] ~ /^@/) {
+            if(explicit!="other") explicit="unknown"
+          } else if(a[j]=="{" || substr(a[j],1,1)=="{") {
+            has_tcp=0
+            for(;j<=n;j++) {
+              elem=a[j]; gsub(/[{}" ]/, "", elem)
+              if(elem ~ /(^|,)tcp(,|$)/ || elem ~ /(^|,)6(,|$)/) has_tcp=1
+              if(a[j] ~ /}/) break
+            }
+            if(neg ? !has_tcp : has_tcp) { if(explicit=="") explicit="tcp" }
+            else explicit="other"
+            i=j
+          } else {
+            v=a[j]; gsub(/[{}," ]/, "", v)
+            if(neg ? !(v=="tcp" || v=="6") : (v=="tcp" || v=="6")) { if(explicit=="") explicit="tcp" }
+            else explicit="other"
+            i=j
+          }
+          continue
+        }
+        if(t=="tcp" || t=="th") head_tcp=1
+        else if(t=="udp"||t=="icmp"||t=="icmpv6"||t=="ipv6-icmp"||t=="sctp"||t=="dccp"||t=="gre"||t=="esp"||t=="ah") head_other=1
+      }
+      if(explicit!="") return explicit
+      if(head_tcp) return "tcp"
+      if(head_other) return "other"
+      return "any"
+    }
+    function lo_only(line,   n,a,i,v) {
+      # iif/iifname lo 或回环来源只决定回环流量，不证明外部新连接
+      # （与 iptables -i lo 同口径）；否定形态覆盖外部，不算 lo-only
+      n=split(line,a,/[[:space:]]+/)
+      for(i=1;i<=n;i++) {
+        if((a[i]=="iif" || a[i]=="iifname") && a[i+1]!="!=") {
+          v=a[i+1]; gsub(/"/, "", v)
+          if(v=="lo") return 1
+        }
+        if(a[i]=="saddr" && a[i+1]!="!=") {
+          v=a[i+1]
+          if(v=="127.0.0.0/8" || v=="127.0.0.1" || v=="::1") return 1
+        }
+      }
+      return 0
+    }
+    function restricted(line,   n,a,i,ct) {
+      ct=ct_new_only(line)
+      n=split(line,a,/[[:space:]]+/)
+      for(i=1;i<=n;i++) {
+        if(a[i]=="saddr"||a[i]=="daddr"||a[i]=="iif"||a[i]=="iifname"||a[i]=="oif"||a[i]=="oifname") return 1
+        # dport/ct state/协议的否定已按覆盖解析，不本身构成来源限制
+        if(a[i]=="!=" && a[i-1]!="dport" && a[i-1]!="state" && a[i-1]!="l4proto" && a[i-1]!="protocol" && a[i-1]!="nexthdr") return 1
+        if(a[i]=="limit"||a[i]=="ether"||a[i]=="vlan") return 1
+        if(a[i]=="meta" && a[i+1]!="l4proto" && a[i+1]!="protocol") return 1
+        if(a[i]=="flags"||a[i]=="sport"||a[i]=="length"||a[i]=="mark"||a[i]=="skuid"||a[i]=="skgid") return 1
+        if(a[i]=="fib"||a[i]=="socket"||a[i]=="rt"||a[i]=="quota"||a[i]=="meter"||a[i]=="dynset"||a[i]=="osf") return 1
+        if(a[i] ~ /^@/ && a[i-1]!="dport") return 1
+        if(a[i]=="ct" && a[i+1]!="state" && a[i+1]!="direction") return 1
+        if(a[i]=="ct" && ct!=1) return 1
+      }
+      return 0
+    }
     {
+      if($0 ~ /[^[:space:]]/) seen=1
       ns=split($0,segs,";")
       for(si=1;si<=ns;si++) {
         line=segs[si]; sub(/comment "[^"]*"/,"",line)
-        if(line ~ /policy (drop|reject|accept)/) continue
-        verdict=""
-        n=split(line,tok,/[[:space:]]+/)
-        for(i=1;i<=n;i++) if(tok[i]=="accept"||tok[i]=="drop"||tok[i]=="reject") verdict=tok[i]
-        if(verdict=="") continue
-        if(restricted(line)) continue
-        dm=dport_match(line)
-        is_tcp = (line ~ /(^|[[:space:]])tcp([[:space:]]|$)/)
-        is_other = (line ~ /(^|[[:space:]])(udp|icmp|icmpv6|sctp|dccp|gre|esp|ah)([[:space:]]|$)/)
-        if(verdict=="accept") {
-          if(dm==1 && is_tcp) { found=1; exit }
-          if(dm==-1 && !is_other) { found=1; exit }
-        } else {
-          # drop/reject 同样查协议：udp/icmp 的 drop 不遮蔽 tcp accept；
-          # 有 dport 须 tcp 且含端口，无 dport 的无条件 drop 才遮蔽
-          if(dm==1 && is_tcp) { found=0; exit }
-          if(dm==-1 && !is_other) { found=0; exit }
+        if(line ~ /(^|[[:space:]])chain[[:space:]]/) chain_policy=""
+        if(match(line, /policy[[:space:]]+(drop|reject|accept)/)) {
+          chain_policy=substr(line,RSTART,RLENGTH); sub(/policy[[:space:]]+/,"",chain_policy)
+          continue
         }
+        verdict=""; jump_target=""
+        n=split(line,tok,/[[:space:]]+/)
+        for(i=1;i<=n;i++) {
+          if(tok[i]=="accept"||tok[i]=="drop"||tok[i]=="reject"||tok[i]=="return"||tok[i]=="queue"||tok[i]=="continue"||tok[i]=="masquerade"||tok[i]=="snat"||tok[i]=="dnat"||tok[i]=="redirect"||tok[i]=="tproxy"||tok[i]=="fwd"||tok[i]=="dup") verdict=tok[i]
+          if(tok[i]=="jump"||tok[i]=="goto") { verdict=tok[i]; jump_target=tok[i+1] }
+        }
+        if(verdict=="" || verdict=="continue") continue
+        ct=ct_new_only(line)
+        if(ct==2) continue
+        if(lo_only(line)) continue
+        dm=dport_match(line)
+        proto=proto_state(line)
+        is_other = (proto=="other")
+        if(dm==-2) {
+          if(!is_other) { print "unknown\tdport 命名集合 " set_name " 无法确认是否含端口 " p; decided=1; exit }
+          continue
+        }
+        if(verdict=="jump" || verdict=="goto") {
+          # 相关 jump/goto（dport 命中或无 dport）去向在别的链，无法判定 -> unknown 停手
+          if((dm==1 || dm==-1) && !is_other) {
+            print "unknown\t" verdict " " jump_target " 相关规则去向无法判定"; decided=1; exit
+          }
+          continue
+        }
+        if(ct==3) {
+          if((dm==1 || dm==-1) && !is_other) { print "unknown\tct state vmap 去向无法判定"; decided=1; exit }
+          continue
+        }
+        relevant = ((dm==1 || dm==-1) && (proto=="tcp" || proto=="unknown")) || (dm==-1 && proto=="any")
+        if(!relevant) continue
+        if(verdict=="queue"||verdict=="masquerade"||verdict=="snat"||verdict=="dnat"||verdict=="redirect"||verdict=="tproxy"||verdict=="fwd"||verdict=="dup") {
+          print "unknown\t" verdict " 相关规则去向无法判定"; decided=1; exit
+        }
+        if(verdict=="return") {
+          # base chain return = 交给 chain policy 裁决；policy 读不到
+          # 不猜，unknown 停手不 insert。
+          if(chain_policy=="") { print "unknown\treturn 相关规则但 chain policy 读不到"; decided=1; exit }
+          if(restricted(line)) {
+            if(chain_policy=="accept") r_allow=1
+            continue
+          }
+          if(chain_policy=="accept") { print "allowed"; decided=1; exit }
+          print (r_allow ? "restricted-only" : "blocked"); decided=1; exit
+        }
+        if(restricted(line)) {
+          if(verdict=="accept") r_allow=1
+          continue
+        }
+        if(verdict=="accept") { print "allowed"; decided=1; exit }
+        print (r_allow ? "restricted-only" : "blocked"); decided=1; exit
       }
     }
-    END { exit(found?0:1) }'
+    END {
+      if(decided) exit
+      if(!seen) print "unknown\t规则文本为空/读不到"
+      else if(r_allow) print "restricted-only"
+      else print "blocked"
+    }'
+}
+_exec_nft_chain_state() { # port；stdin=chain/ruleset 文本 -> allowed|restricted-only|blocked|unknown
+  _exec_nft_chain_state_detail "$1" | cut -f1
+}
+_exec_nft_chain_verdict() { # port；stdin；布尔包装：仅 allowed 为真
+  [ "$(_exec_nft_chain_state "$1")" = "allowed" ]
+}
+_exec_nft_rule_state_detail() { # fam table chain port -> state 或 unknown<TAB>原因
+  local _out _rc
+  _out=$(LC_ALL=C nft list chain "$1" "$2" "$3" 2>/dev/null); _rc=$?
+  if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then printf 'unknown\t规则读不到'; return 0; fi
+  printf '%s\n' "$_out" | _exec_nft_chain_state_detail "$4"
+}
+_exec_nft_rule_state() { # fam table chain port
+  _exec_nft_rule_state_detail "$@" | cut -f1
 }
 # nftables.conf 持久化判定：只认 hook input 的 base chain，全部
 # input 链都要过（policy accept 的链天然放行；policy drop/reject
@@ -5850,7 +6582,7 @@ EOF
   [ "$_seen" -eq 1 ] && [ "$_ok" -eq 1 ]
 }
 _exec_nft_rule_before_drop() { # fam table chain port
-  LC_ALL=C nft list chain "$1" "$2" "$3" 2>/dev/null | _exec_nft_chain_verdict "$4"
+  [ "$(_exec_nft_rule_state "$1" "$2" "$3" "$4")" = "allowed" ]
 }
 
 # ---------- 模块 2：UFW 防火墙 ----------
@@ -5965,8 +6697,353 @@ _exec_ufw_block_reason() {
   return 1
 }
 
+# IPV6=no 自动打开：系统事实（有全局 IPv6）与软件开关
+# （/etc/default/ufw IPV6）拆开建模。保护：沉睡 v6 规则逐项预览
+# （user6 全部 allow/deny、before6/after6 自定义 ACCEPT）+ v4/v6
+# 差集明说哪些 v6 端口打开后被拦（业务端口不擅自补齐，SSH 除外）+
+# 异常拦截、备份、disable/enable 窗口短暂无 UFW 防护明说、核对
+# 双栈放行+默认拒绝+active+开机自启、失败删本次新增 exact 规则
+# 复验并恢复原自启状态。返回 0 成功/无需动作，2 异常拦截停手，
+# 1 失败已恢复原样（恢复未验明说严重）。
+_EXEC_UFW_IPV6_ENABLE_DETAIL=""
+# 已保存 tuple 清单：act|proto|dport|dst|sport|src|dir|app
+_exec_ufw_saved_tuples() { # file
+  [ -r "$1" ] || return 1
+  awk '
+    $1=="###" && $2=="tuple" && $3=="###" {
+      act=$4
+      if ($5=="OpenSSH" || $5=="ssh") {
+        printf "%s|tcp|22|%s|%s|%s|%s|%s\n", act, $6, $7, $8, $9, $5
+      } else {
+        dir=$NF; app=""
+        if (dir !~ /^(in|out|fwd)(_|$)/) { dir="in"; app="-" }
+        else if (NF>10) { app=$10; for (i=11;i<NF;i++) app=app " " $i }
+        printf "%s|%s|%s|%s|%s|%s|%s|%s\n", act, $5, $6, $7, $8, $9, dir, app
+      }
+    }' "$1" 2>/dev/null
+}
+# before6/after6 自定义 ACCEPT 逐项（发行版存量 ACCEPT 只计数汇总）
+_exec_ufw_ipv6_is_stock_accept() { # line
+  case "$1" in
+    *" -i lo "*|*" -o lo "*|*"--ctstate RELATED,ESTABLISHED"*|*"--ctstate ESTABLISHED,RELATED"*|\
+    *"ipv6-icmp"*|*"icmp6"*|*"-p icmpv6 "*|*"-p icmpv6"|*"--icmpv6-type"*|*"--dport 546"*|*"ff02::fb"*|*"ff02::f "*) return 0 ;;
+  esac
+  return 1
+}
+_exec_ufw_ipv6_custom_accepts() { # file -> 自定义 ACCEPT 行
+  [ -r "$1" ] || return 1
+  local _line
+  while IFS= read -r _line; do
+    case "$_line" in
+      "-A "*" -j ACCEPT"|"-A "*" -j ACCEPT "*)
+        _exec_ufw_ipv6_is_stock_accept "$_line" || printf '%s\n' "$_line" ;;
+    esac
+  done < "$1"
+}
+_exec_ufw_ipv6_stock_accept_count() { # file -> 发行版存量 ACCEPT 条数
+  [ -r "$1" ] || { echo 0; return 0; }
+  local _line _n=0
+  while IFS= read -r _line; do
+    case "$_line" in
+      "-A "*" -j ACCEPT"|"-A "*" -j ACCEPT "*)
+        _exec_ufw_ipv6_is_stock_accept "$_line" && _n=$((_n + 1)) ;;
+    esac
+  done < "$1"
+  echo "$_n"
+}
+_exec_ufw_ipv6_preview_text() { # [ssh_ports_csv]
+  local def cfg ports="${1:-$(_d D_SSH_PORTS unknown)}" boot
+  def=$(sysroot_path /etc/default/ufw)
+  cfg=$(detect_ufw_ipv6_cfg "$def" 2>/dev/null)
+  [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ] && [ "$cfg" = "no" ] || return 0
+  boot=$(systemctl is-enabled ufw 2>/dev/null | head -n1)
+  printf '%s' "本机有全局 IPv6 但 UFW 的 IPV6 开关是关的（IPV6=no）：将自动改开为 IPV6=yes（先扫描沉睡的 IPv6 规则、备份原文件，再 disable/enable 使其生效并核对 SSH 双栈放行与默认拒绝；disable/enable 窗口短暂无 UFW 防护，任一步失败恢复原样并中止）。"
+  case "$boot" in
+    enabled) printf '%s' "开机自启当前 enabled，打开后保持 enabled。" ;;
+    disabled) printf '%s' "开机自启当前 disabled，打开成功后将改为 enabled（systemctl enable ufw）。" ;;
+    masked) printf '%s' "开机自启当前 masked：不自动 unmask，将停手不改，先手动 systemctl unmask ufw。" ;;
+    *) printf '%s' "开机自启当前 ${boot:-无法确认}：无法确认将停手不改，先手动核对 systemctl is-enabled ufw。" ;;
+  esac
+  local _u6 _u4 _act _proto _dport _dst _sport _src _dir _app _spec _list _deny_list
+  _u6=$(_exec_ufw_saved_tuples "$(sysroot_path /etc/ufw/user6.rules)" 2>/dev/null)
+  _list=""; _deny_list=""
+  while IFS='|' read -r _act _proto _dport _dst _sport _src _dir _app; do
+    [ -n "$_act" ] || continue
+    case "$_dir" in out*|fwd*) continue ;; esac
+    if [ "$_dport" = "any" ]; then _spec="全部端口"; elif [ "$_proto" = "any" ]; then _spec="$_dport/tcp+udp"; else _spec="$_dport/$_proto"; fi
+    [ -n "$_app" ] && [ "$_app" != "-" ] && _spec="$_spec（应用 $_app）"
+    case "$_dir" in in_*) _spec="$_spec 接口 ${_dir#in_}" ;; esac
+    case "$_dst" in ::/0|'') ;; *) _spec="$_spec 目标 $_dst" ;; esac
+    case "$_src" in ::/0) _src="Anywhere(v6)" ;; esac
+    case "$_act" in
+      allow|limit) _list="${_list:+$_list、}$_spec 来源 $_src" ;;
+      deny|reject) _deny_list="${_deny_list:+$_deny_list、}$_spec 来源 $_src（$_act）" ;;
+    esac
+  done <<EOF
+$_u6
+EOF
+  printf '%s' "沉睡 IPv6 规则打开后生效：user6.rules 放行：${_list:-无}；拒绝：${_deny_list:-无}。"
+  local _f _custom _stock_total=0
+  for _f in before6.rules after6.rules; do
+    _custom=$(_exec_ufw_ipv6_custom_accepts "$(sysroot_path "/etc/ufw/$_f")" 2>/dev/null)
+    _stock_total=$((_stock_total + $(_exec_ufw_ipv6_stock_accept_count "$(sysroot_path "/etc/ufw/$_f")")))
+    if [ -n "$_custom" ]; then
+      printf '%s' "$_f 自定义 ACCEPT（打开后生效）：$(printf '%s' "$_custom" | paste -sd'、' -)。"
+    else
+      printf '%s' "$_f 无自定义 ACCEPT。"
+    fi
+  done
+  [ "$_stock_total" -gt 0 ] && printf '%s' "before6/after6 发行版存量 ACCEPT $_stock_total 条（回环/已建立连接/ICMPv6/DHCPv6 等）一并生效。"
+  # v4 放行与 user6 差集：打开后哪些 v6 端口被拦/只对限定来源
+  _u4=$(_exec_ufw_saved_tuples "$(sysroot_path /etc/ufw/user.rules)" 2>/dev/null)
+  local _v6_specs="" _v6_restricted="" _diff="" _p
+  while IFS='|' read -r _act _proto _dport _dst _sport _src _dir _app; do
+    case "$_act" in allow|limit) ;; *) continue ;; esac
+    case "$_dir" in out*|fwd*) continue ;; esac
+    local _protos="$_proto"
+    [ "$_proto" = "any" ] && _protos="tcp udp"
+    for _p in $_protos; do
+      if [ "$_src" = "::/0" ] && [ "$_dst" = "::/0" ] && [ "$_dir" = "in" ]; then
+        _v6_specs="$_v6_specs $_dport/$_p"
+      else
+        _v6_restricted="$_v6_restricted $_dport/$_p"
+      fi
+    done
+  done <<EOF
+$_u6
+EOF
+  while IFS='|' read -r _act _proto _dport _dst _sport _src _dir _app; do
+    case "$_act" in allow|limit) ;; *) continue ;; esac
+    case "$_dir" in out*|fwd*) continue ;; esac
+    local _protos2="$_proto"
+    [ "$_proto" = "any" ] && _protos2="tcp udp"
+    for _p in $_protos2; do
+      _spec="$_dport/$_p"
+      case ",$ports," in *",$_dport,"*) [ "$_p" = "tcp" ] && continue ;; esac
+      case " $_v6_specs " in *" $_spec "*) continue ;; esac
+      case " $_v6_restricted " in
+        *" $_spec "*) _diff="${_diff:+$_diff、}$_spec 只对限定来源/接口开放（IPv4 全来源）" ;;
+        *) _diff="${_diff:+$_diff、}$_spec 将被拦（IPv6 无放行）" ;;
+      esac
+    done
+  done <<EOF
+$_u4
+EOF
+  if [ -n "$_diff" ]; then
+    printf '%s' "IPv4 已放行但 IPv6 差集：$_diff。业务端口不擅自补齐业务端口（SSH $ports 除外将补齐双栈）；需要 IPv6 也通的业务端口请手动 ufw allow 对应端口。"
+  else
+    printf '%s' "IPv4 放行端口在 IPv6 都有对应放行（SSH $ports 将核对补齐双栈），业务端口不擅自补齐业务端口。"
+  fi
+}
+_exec_ufw_ipv6_dormant_anomaly() { # ports_csv -> 输出异常说明，空=无异常
+  local ports="$1" p acl f out=""
+  local old_ifs="${IFS-$' \t\n'}"; IFS=','
+  # shellcheck disable=SC2206
+  local -a plist=($ports)
+  IFS="$old_ifs"
+  for f in user.rules user6.rules before6.rules after6.rules; do
+    local _fp; _fp=$(sysroot_path "/etc/ufw/$f")
+    if [ -e "$_fp" ] && [ ! -r "$_fp" ]; then
+      out="${out:+$out、}$f 存在但读不到"
+    fi
+  done
+  for p in "${plist[@]}"; do
+    p=$(printf '%s' "$p" | tr -d ' ')
+    _exec_is_number "$p" || continue
+    acl=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user6.rules)" "$p" tcp)
+    case "$acl" in
+      blocked|unknown) out="${out:+$out、}SSH $p/tcp 沉睡 IPv6 规则状态 $acl" ;;
+    esac
+  done
+  for f in before6.rules after6.rules; do
+    local fp; fp=$(sysroot_path "/etc/ufw/$f")
+    if [ -r "$fp" ] && grep -E '^-A .* -j (DROP|REJECT)( |$)' "$fp" 2>/dev/null \
+         | grep -v -- '--ctstate INVALID' \
+         | grep -v '^-A ufw-not-local ' \
+         | grep -vq -- '--rt-type 0'; then
+      out="${out:+$out、}$f 有自定义拦截规则（DROP/REJECT）"
+    fi
+  done
+  printf '%s' "$out"
+}
+_exec_ufw_ipv6_enable_active() { # ports_csv
+  local ports="$1" def cfg anomaly content bak p cls4 cls6 default_in ok=yes
+  local boot_was fail_reasons="" added="" _stack
+  _EXEC_UFW_IPV6_ENABLE_DETAIL=""
+  def=$(sysroot_path /etc/default/ufw)
+  cfg=$(detect_ufw_ipv6_cfg "$def" 2>/dev/null)
+  if [ "$(_d D_IPV6_GLOBAL unknown)" != "yes" ]; then
+    return 0
+  fi
+  if [ "$cfg" = "yes" ]; then return 0; fi
+  if [ "$cfg" != "no" ]; then
+    _EXEC_UFW_IPV6_ENABLE_DETAIL="UFW IPV6 开关状态无法确认（$cfg），不猜不改"
+    echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。" >&2
+    return 2
+  fi
+  if ! LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
+    _EXEC_UFW_IPV6_ENABLE_DETAIL="UFW 未确认 active，不走 active 自动打开路径"
+    echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。" >&2
+    return 2
+  fi
+  boot_was=$(systemctl is-enabled ufw 2>/dev/null | head -n1)
+  case "$boot_was" in
+    enabled|disabled) ;;
+    masked)
+      _EXEC_UFW_IPV6_ENABLE_DETAIL="UFW 开机自启被 masked，不自动 unmask，停手不改 IPV6；手动 systemctl unmask ufw 后重跑"
+      echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。" >&2
+      return 2 ;;
+    *)
+      _EXEC_UFW_IPV6_ENABLE_DETAIL="UFW 开机自启状态无法确认（${boot_was:-读不到}），停手不改 IPV6；手动 systemctl is-enabled ufw 核对"
+      echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。" >&2
+      return 2 ;;
+  esac
+  default_in=$(LC_ALL=C ufw status verbose 2>/dev/null | sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' | head -n1)
+  case "$default_in" in
+    deny|reject) ;;
+    allow)
+      _EXEC_UFW_IPV6_ENABLE_DETAIL="入站默认策略是 allow，打开 IPV6 等于 IPv6 不设防，停手不改；先 ufw default deny incoming 并核对业务放行"
+      echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。" >&2
+      return 2 ;;
+    *)
+      _EXEC_UFW_IPV6_ENABLE_DETAIL="入站默认策略无法确认（${default_in:-读不到}），停手不改 IPV6"
+      echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。" >&2
+      return 2 ;;
+  esac
+  anomaly=$(_exec_ufw_ipv6_dormant_anomaly "$ports")
+  if [ -n "$anomaly" ]; then
+    _EXEC_UFW_IPV6_ENABLE_DETAIL="沉睡 IPv6 规则异常（$anomaly），打开 IPV6 会让它生效，已停手不改"
+    echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。先手动核对 /etc/ufw/user6.rules、before6.rules、after6.rules。" >&2
+    return 2
+  fi
+  if ! _exec_backup_or_stop "$def" "ufw-ipv6"; then
+    _EXEC_UFW_IPV6_ENABLE_DETAIL="/etc/default/ufw 备份失败，不改 IPV6 开关"
+    echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。" >&2
+    return 2
+  fi
+  bak="$_EXEC_BACKUP_RESULT"
+  content=$(sed -E 's/^[[:space:]]*IPV6[[:space:]]*=.*/IPV6=yes/' "$def")
+  case "$content" in *IPV6=yes*) ;; *) content="${content}
+IPV6=yes" ;; esac
+  if ! _exec_write_file "$def" "ufw-ipv6" 644 "$content" || [ "$(detect_ufw_ipv6_cfg "$def")" != "yes" ]; then
+    _exec_restore_file "$def" "$bak" "ufw-ipv6" >/dev/null 2>&1
+    _EXEC_UFW_IPV6_ENABLE_DETAIL="IPV6=yes 写入/回读失败，已尝试恢复原样（验证：${_EXEC_RESTORE_VERIFIED:-no}）"
+    echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。" >&2
+    return 1
+  fi
+  echo "正在 disable/enable 使 IPV6 开关生效：窗口短暂无 UFW 防护，不要关当前窗口。"
+  ufw disable >/dev/null 2>&1
+  if ! LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: inactive'; then
+    ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}ufw disable 后未确认 inactive"
+  fi
+  if [ "$ok" = "yes" ]; then
+    ufw --force enable >/dev/null 2>&1
+    if ! LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
+      ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}ufw enable 后未确认 active"
+    fi
+  fi
+  if [ "$ok" = "yes" ]; then
+    # disable/enable 后 INPUT 跳转须真接回（status allow 不算数）
+    local _jump_st; _jump_st=$(detect_ufw_input_jump_state both)
+    if [ "$_jump_st" != "ok" ]; then
+      ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}INPUT 跳转链核验没过（$_jump_st，iptables/ip6tables -S INPUT 须有 ufw-before-input/ufw6-before-input 跳转）"
+    fi
+  fi
+  if [ "$ok" = "yes" ]; then
+    default_in=$(LC_ALL=C ufw status verbose 2>/dev/null | sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' | head -n1)
+    case "$default_in" in
+      deny|reject) ;;
+      *) ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}入站默认策略核对没过（当前 ${default_in:-读不到}，应 deny/reject）" ;;
+    esac
+  fi
+  if [ "$ok" = "yes" ]; then
+    local old_ifs="${IFS-$' \t\n'}"; IFS=','
+    # shellcheck disable=SC2206
+    local -a plist=($ports)
+    IFS="$old_ifs"
+    for p in "${plist[@]}"; do
+      p=$(printf '%s' "$p" | tr -d ' ')
+      _exec_is_number "$p" || { ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}SSH 端口数据不合法（$p）"; continue; }
+      cls4=$(_exec_ufw_allow_class "$p" tcp)
+      cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
+      case "$cls4/$cls6" in
+        anywhere/anywhere|anywhere/restricted-only|restricted-only/anywhere|restricted-only/restricted-only) ;;
+        none/anywhere|anywhere/none|none/none)
+          [ "$cls4" = "none" ] && added="$added $p:v4only"
+          [ "$cls6" = "none" ] && added="$added $p:v6only"
+          if ! ufw allow "$p/tcp" >/dev/null 2>&1; then
+            ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}SSH $p/tcp allow 命令失败"
+          fi
+          if [ "$(_exec_ufw_allow_class "$p" tcp)" != "anywhere" ]; then
+            ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}SSH $p/tcp IPv4 放行核对没过（$(_exec_ufw_allow_class "$p" tcp)）"
+          fi
+          if [ "$(_exec_ufw_allow_class "$p" tcp v6only)" != "anywhere" ]; then
+            ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}SSH $p/tcp IPv6 放行核对没过（$(_exec_ufw_allow_class "$p" tcp v6only)）"
+          fi ;;
+        *)
+          ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}SSH $p/tcp 双栈放行核对没过（IPv4=$cls4 IPv6=$cls6，不补放行扩大来源限定）" ;;
+      esac
+    done
+  fi
+  if [ "$ok" = "yes" ]; then
+    systemctl enable ufw >/dev/null 2>&1
+    if [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "enabled" ]; then
+      ok=no; fail_reasons="${fail_reasons:+$fail_reasons、}开机自启核对没过（systemctl enable ufw 后仍是 $(systemctl is-enabled ufw 2>/dev/null | head -n1)）"
+    fi
+  fi
+  if [ "$ok" != "yes" ]; then
+    # 失败恢复原样：先删本次新增 exact 规则复验，再退文件+
+    # disable/enable 回到 active+IPV6=no+原自启状态，逐项复验。
+    local _rok=yes _residue=""
+    for _stack in $added; do
+      p="${_stack%%:*}"; _stack="${_stack##*:}"
+      if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
+        _exec_ufw_delete_allow_rules "$p" tcp "$_stack" >/dev/null 2>&1
+        if [ -n "$(_exec_ufw_allow_rule_number "$p" tcp "$_stack")" ]; then
+          _rok=no; _residue="${_residue:+$_residue、}$p/tcp $_stack exact 规则未删净"
+        fi
+      else
+        _rok=no; _residue="${_residue:+$_residue、}$p/tcp $_stack UFW 非 active 无法删本次新增 exact"
+      fi
+    done
+    _exec_restore_file "$def" "$bak" "ufw-ipv6" >/dev/null 2>&1
+    [ "${_EXEC_RESTORE_VERIFIED:-}" = "yes" ] && [ "$(detect_ufw_ipv6_cfg "$def")" = "no" ] || _rok=no
+    ufw disable >/dev/null 2>&1
+    ufw --force enable >/dev/null 2>&1
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' || _rok=no
+    [ "$(detect_ufw_input_jump_state v4)" = "ok" ] || _rok=no
+    case "$boot_was" in
+      enabled) systemctl enable ufw >/dev/null 2>&1 ;;
+      disabled) systemctl disable ufw >/dev/null 2>&1 ;;
+    esac
+    [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "$boot_was" ] || _rok=no
+    local old_ifs2="${IFS-$' \t\n'}"; IFS=','
+    # shellcheck disable=SC2206
+    local -a plist2=($ports)
+    IFS="$old_ifs2"
+    for p in "${plist2[@]}"; do
+      p=$(printf '%s' "$p" | tr -d ' ')
+      _exec_is_number "$p" || continue
+      case "$(_exec_ufw_allow_class "$p" tcp)" in anywhere|restricted-only) ;; *) _rok=no ;; esac
+    done
+    if [ "$_rok" = "yes" ]; then
+      _EXEC_UFW_IPV6_ENABLE_DETAIL="IPV6 自动打开核对没过（$fail_reasons），已恢复原样（本次新增 exact 规则已删并复验、IPV6=no、UFW active、SSH IPv4 放行已复验、开机自启恢复 $boot_was），中止本步"
+    else
+      _EXEC_UFW_IPV6_ENABLE_DETAIL="严重：IPV6 自动打开核对没过（$fail_reasons）且恢复原样未完全验证${_residue:+（残留：$_residue）}，不要关当前窗口，手动核对 ufw status numbered 与 /etc/default/ufw"
+    fi
+    echo "$_EXEC_UFW_IPV6_ENABLE_DETAIL。" >&2
+    return 1
+  fi
+  _EXEC_UFW_IPV6_ENABLE_DETAIL="IPV6=yes 已生效，disable/enable 后核对通过：UFW active、入站默认拒绝、SSH $ports 双栈放行、开机自启由 $boot_was 变为 enabled"
+  echo "已自动改开 UFW IPV6 开关（IPV6=yes，旧文件已备份），$_EXEC_UFW_IPV6_ENABLE_DETAIL。"
+  _exec_hist "ufw" "ipv6-on" "active 路径 IPV6=no 自动改开并核对双栈 $ports，自启 $boot_was->enabled"
+  return 0
+}
+
 # 预览：将保留的端口清单。只预览不接管时也展示，让用户逐个核对业务
 _exec_ufw_preview() {
+  local _ipv6_note; _ipv6_note=$(_exec_ufw_ipv6_preview_text "$(_d D_SSH_PORTS unknown)")
+  [ -n "$_ipv6_note" ] && echo "  $_ipv6_note"
   echo "  将放行保留：SSH 端口 $(_exec_val "$(_d D_SSH_PORTS unknown)")"
   local _extra; _extra=$(_exec_ufw_extra_listeners)
   case "$_extra" in
@@ -6338,6 +7415,8 @@ _exec_ufw_prompt_choice() {
   local ports="$1" extra="$2" business="${3:-no}" ans
   _EXEC_UFW_CUSTOM=""
   _exec_ufw_layers_text
+  local _ipv6_note; _ipv6_note=$(_exec_ufw_ipv6_preview_text "$ports")
+  [ -n "$_ipv6_note" ] && { echo ""; _exec_print_notice "$_ipv6_note" 2; }
   echo ""
   case "$extra" in
     none) _exec_print_dim "现在对外监听的只有 SSH $ports，没有其他业务端口。" 2 ;;
@@ -6554,7 +7633,7 @@ EOF
   printf '%d.%d.%d.%d/%d\n' $(( (n>>24)&255 )) $(( (n>>16)&255 )) $(( (n>>8)&255 )) $(( n&255 )) "$bits"
 }
 _exec_f2b_ignoreip_verified() { # expected_tokens...；集合相等才过（D6）
-  local eff tok resolved eff_norm e
+  local eff tok resolved eff_norm e matched_norm="" 
   eff=$(_exec_f2b_effective_ignoreip) || return 1
   [ -n "$eff" ] || return 1
   eff_norm=""
@@ -6571,8 +7650,15 @@ $e
     [ -n "$tok" ] || continue
     local _norm
     _norm=$(_exec_cidr_network "$tok")
+    case "
+$matched_norm
+" in *"
+$_norm
+"*) continue ;; esac
     if printf '%s\n' "$eff_norm" | grep -Fxq "$_norm"; then
       eff_norm=$(printf '%s\n' "$eff_norm" | grep -Fxv "$_norm")
+      matched_norm="${matched_norm:+$matched_norm
+}$_norm"
       continue
     fi
     case "$tok" in
@@ -6583,8 +7669,15 @@ $e
         local _found=0 _ip
         while IFS= read -r _ip; do
           [ -n "$_ip" ] || continue
+          case "
+$matched_norm
+" in *"
+$(_exec_cidr_network "$_ip")
+"*) _found=1; continue ;; esac
           if printf '%s\n' "$eff_norm" | grep -Fxq "$(_exec_cidr_network "$_ip")"; then
             eff_norm=$(printf '%s\n' "$eff_norm" | grep -Fxv "$(_exec_cidr_network "$_ip")")
+            matched_norm="${matched_norm:+$matched_norm
+}$(_exec_cidr_network "$_ip")"
             _found=1
           fi
         done <<EOF2
@@ -6644,13 +7737,16 @@ _exec_step9_target_ok() {
   # B5：封禁后端必须真验证能生效，unknown/contradicted 不当已符合
   local _ba="" _ba_state
   if [ "$jail_ours" = "1" ]; then
-    _ba=$(sed -n 's/^banaction = //p' "$conf" | head -n1 | sed 's/\[.*$//;s/[[:space:]]*$//')
+    _ba=$(sed -n 's/^[[:space:]]*banaction[[:space:]]*=[[:space:]]*//p' "$conf" | head -n1 | sed 's/[[:space:]]*$//')
+    if [ "$(_exec_f2b_banaction_kind "$_ba")" = "multiport" ]; then
+      _EXEC_TARGET_REASON="自管 jail banaction=$_ba 只封 SSH 端口，需迁移 allports 直接封 IP 全部端口"; return 1
+    fi
   fi
   [ -n "$_ba" ] || _ba=$(_exec_f2b_actions | head -n1)
   if [ -z "$_ba" ]; then
     _EXEC_TARGET_REASON="Fail2ban 封禁动作读不到，无法确认封禁能生效"; return 1
   fi
-  _ba_state=$(_exec_f2b_banaction_state "$_ba")
+  _ba_state=$(_exec_f2b_banaction_state "$_ba" "$ports")
   if [ "$_ba_state" != "verified" ]; then
     _EXEC_TARGET_REASON="Fail2ban 封禁方式 $_ba 未验证能生效（状态 $(_exec_zh "$_ba_state")），不当已符合"; return 1
   fi
@@ -6671,8 +7767,10 @@ _exec_ufw_saved_acl_state() { # file port proto
   # （应用名在 src 后、dir 前，dir 可带 _接口 后缀如 in_eth0）；
   # 普通规则无应用字段 dir 紧跟 src。旧式 allow OpenSSH ::/0 any
   # ::/0 in 一并认。全来源须 dst/src 都是 any、sport=any、dir 恰
-  # 为 in（带接口=受限，out/fwd 与入站无关跳过）。
-  awk -v port="$2" -v proto="$3" '
+  # 为 in（带接口=受限，out/fwd 与入站无关跳过）。首匹配重叠与
+  # 分类器同口径：受限 deny 完全覆盖/无法判定的后续受限 allow
+  # 不算存活；只有受限 deny 无存活 allow 判 blocked（入口封死）。
+  awk -v port="$2" -v proto="$3" "$_EXEC_UFW_OVERLAP_AWK"'
     function covers(dport,   n,parts,rp,i,seg) {
       if (dport=="any") return 1
       if (dport ~ /^[0-9]+$/) return (dport+0==port+0)
@@ -6697,15 +7795,24 @@ _exec_ufw_saved_acl_state() { # file port proto
         else dir=$NF
       } else next
       if (dir=="out" || dir=="fwd" || dir ~ /^(out|fwd)_/) next
+      iface=""; if (dir ~ /^in_/) { iface=substr(dir,4) }
+      if (iface=="lo") next
       anywhere = (dir=="in") && (sport=="any") && \
         (src=="0.0.0.0/0" || src=="::/0") && (dst=="0.0.0.0/0" || dst=="::/0")
-      if (act=="allow" || act=="limit") { print(anywhere ? "anywhere" : "restricted"); found=1; exit }
+      if (act=="allow" || act=="limit") {
+        if (anywhere) { print "anywhere"; found=1; exit }
+        alive=1
+        for (di=1;di<=nd;di++) if (ov_dims_covers(deny_src[di],deny_dst[di],deny_if[di],src,dst,iface)!=0) alive=0
+        if (alive) { print "restricted"; found=1; exit }
+        next
+      }
       if (act=="deny" || act=="reject") {
         if (anywhere) { print "blocked"; found=1; exit }
-        print "restricted"; found=1; exit
+        nd++; deny_src[nd]=src; deny_dst[nd]=dst; deny_if[nd]=iface
+        seen_deny=1
       }
     }
-    END { if (!found) print "none" }' "$f" 2>/dev/null || echo unknown
+    END { if (!found) print (seen_deny ? "blocked" : "none") }' "$f" 2>/dev/null || echo unknown
 }
 
 # 模块 2 UFW：已开不关、只提示放行必要关不必要（不动规则）；
@@ -6762,6 +7869,17 @@ step_ufw() {
     else
       echo "警告：有规则文件不可读，规则证据不完整。"
     fi
+    local _ipv6_note; _ipv6_note=$(_exec_ufw_ipv6_preview_text "$ports")
+    [ -n "$_ipv6_note" ] && echo "$_ipv6_note"
+    local _ipv6_rc=0
+    _exec_ufw_ipv6_enable_active "$ports" || _ipv6_rc=$?
+    if [ "$_ipv6_rc" -ne 0 ]; then
+      _EXEC_STEP_STATE="unknown"
+      _exec_detail "UFW 已启用，但 IPV6 自动打开未完成：${_EXEC_UFW_IPV6_ENABLE_DETAIL:-原因见上}。不冒充已验收，手动核对后重跑"
+      _exec_hist "ufw" "ipv6-blocked" "${_EXEC_UFW_IPV6_ENABLE_DETAIL:-}"
+      return 0
+    fi
+    _ipv6=$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")
     # active 路径同样全量异常收集：默认策略、SSH IPv4和IPv6两边 ALLOW、
     # DENY 遮蔽、已保存规则异常、IPv6 开关——任一异常不标已符合。
     if _exec_step7_target_ok; then
@@ -6865,6 +7983,12 @@ step_ufw() {
   if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then
     local _ufw_def; _ufw_def=$(sysroot_path /etc/default/ufw)
     if [ -f "$_ufw_def" ] && [ "$(detect_ufw_ipv6_cfg "$_ufw_def")" = "no" ]; then
+      local _dormant; _dormant=$(_exec_ufw_ipv6_dormant_anomaly "$ports")
+      if [ -n "$_dormant" ]; then
+        _EXEC_STEP_STATE="blocked"
+        _exec_detail "沉睡 IPv6 规则异常（$_dormant），自动改开 IPV6 会让它生效，已停手不改开关、不启用 UFW；先手动核对 /etc/ufw/user6.rules、before6.rules、after6.rules"
+        return 2
+      fi
       if ! _exec_backup_or_stop "$_ufw_def" "ufw-ipv6"; then
         _EXEC_STEP_STATE="blocked"; _exec_detail "/etc/default/ufw 备份失败，不改 IPV6 开关、不启用 UFW"; return 2
       fi
@@ -7009,6 +8133,17 @@ step_ufw() {
     _exec_ufw_rollback_disable
     _exec_detail "验证失败：UFW 没有处于启用状态，已关闭并验证（$_EXEC_STEP_FAIL_CLASS）"
     _exec_hist "ufw" "rollback" "验证未 active，恢复结果：$_EXEC_STEP_FAIL_CLASS"
+    return 1
+  fi
+  # INPUT 跳转核验：status active+ALLOW 行不证明规则被遍历
+  # （手动删跳转后 enable 不补跳转，policy DROP 全断，真机实测）；
+  # 缺失/读不到都回滚关闭，不靠新连接门假验证（跳转缺失时新连接
+  # 可能因不设防而通、或因 policy DROP 全断，两种都不算生效）。
+  local _jump_state; _jump_state=$(_exec_ufw_jump_state "$([ "$_ufw_need_v6" = "yes" ] && echo yes || echo no)")
+  if [ "$_jump_state" != "ok" ]; then
+    _exec_ufw_rollback_disable
+    _exec_detail "验证失败：UFW 显示已启用，但 INPUT 跳转链核验未通过（$_jump_state，iptables -S INPUT 须有 -j ufw-before-input、ip6tables 须有 -j ufw6-before-input），status 的 ALLOW 行不被遍历，已关闭 UFW 并验证防锁死（$_EXEC_STEP_FAIL_CLASS）。先手动核对 iptables/ip6tables -S INPUT 的跳转再重跑，不要反复强开"
+    _exec_hist "ufw" "rollback" "INPUT跳转核验$_jump_state，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   fi
   # 启用后按族逐条核验全部所选端口（含已有规则端口，不因剔除
@@ -7156,11 +8291,12 @@ step_ufw() {
 }
 
 # ---------- 模块 6：Fail2ban（按 SSH 实际端口自动配） ----------
-# 温和档：10 分钟内 10 次失败封 1 小时（maxretry=10 findtime=600 bantime=3600），
+# 温和档：10 分钟内 10 次失败封禁该 IP 访问本机全部端口 1 小时（maxretry=10 findtime=600 bantime=3600），
 # 不用更严的长封，避免自己输错几次被关太久；已有 vpsdazi 旧 jail 会更新到此档，
 # 用户自有 jail 不覆盖。端口取模块 5 改完后的实际监听并匹配 jail；backend=systemd 按需装
-# python3-systemd；banaction 按防火墙选 ufw / nftables-multiport /
-# iptables-multiport。ignoreip 只含回环，动态 IP 不永久ignoreip。
+# python3-systemd；banaction 按防火墙选 ufw / nftables-allports /
+# iptables-allports（直接封 IP 全部端口，老自管 multiport jail 迁移）。
+# ignoreip 只含回环，动态 IP 不永久ignoreip。
 
 # banaction 实际验证：jail 文件写了不算，进程加载的 action 与底层
 # 防火墙都要核对。输出 verified / contradicted / unknown：
@@ -7172,8 +8308,8 @@ step_ufw() {
 # 正确查法：get sshd actions 列出动作，再逐个 get sshd action <动作> port。
 # 真实输出带标题行，如：
 #   The jail sshd has the following actions:
-#   nftables-multiport
-#   The jail sshd has the following action nftables-multiport with port:
+#   nftables-allports
+#   The jail sshd has the following action nftables-allports with port:
 #   22,2222
 # 解析时先丢标题行，再按逗号/空格拆 token（兼容旧版 Python 列表写法）。
 _exec_f2b_list_parse() {
@@ -7198,46 +8334,519 @@ EOF
   [ -n "$ports" ] || return 0
   printf '%s\n' "$ports" | sort -un | paste -sd, -
 }
-_exec_f2b_banaction_state() { # banaction
-  local banaction="$1" actions="" state="verified" rules=""
+_exec_f2b_ports_cover() { # spec_csv_or_range ports_csv -> 0 全覆盖
+  local spec="$1" ports="$2" p
+  [ -n "$ports" ] || return 1
+  local old_ifs="${IFS-$' \t\n'}"; IFS=','
+  # shellcheck disable=SC2206
+  local -a plist=($ports)
+  IFS="$old_ifs"
+  for p in "${plist[@]}"; do
+    p=$(printf '%s' "$p" | tr -d ' ')
+    _exec_is_number "$p" || return 1
+    printf '%s' "$spec" | awk -v p="$p" '
+      { n=split($0,a,","); for(i=1;i<=n;i++){ gsub(/[{ }]/,"",a[i]); if(a[i]==p) found=1; if(split(a[i],r,"-")==2 && r[1] ~ /^[0-9]+$/ && r[2] ~ /^[0-9]+$/ && p>=r[1] && p<=r[2]) found=1; if(split(a[i],r,":")==2 && r[1] ~ /^[0-9]+$/ && r[2] ~ /^[0-9]+$/ && p>=r[1] && p<=r[2]) found=1 } }
+      END{exit(found?0:1)}' || return 1
+  done
+  return 0
+}
+# banaction 归一：封禁范围与实际 action 一致（li 决定直接封 IP 全部端口）。
+# 自管 jail 用 allports 形式：nftables-allports / iptables-allports /
+# ufw（ufw 封禁本身无端口限制即全部端口）。等价写法
+# nftables[type=allports]、iptables[type=allports] 同认；裸
+# nftables/iptables 默认 type=multiport，只封 SSH 端口。
+_exec_f2b_banaction_base() { # banaction -> 去参数的 action 名
+  printf '%s' "$1" | sed 's/\[.*$//;s/[[:space:]]*$//'
+}
+_exec_f2b_banaction_kind() { # banaction -> allports|multiport|ufw|unknown
+  local _ba="$1" _base
+  _base=$(_exec_f2b_banaction_base "$_ba")
+  case "$_ba" in
+    *type=allports*) case "$_base" in nftables|iptables|ufw) echo allports; return 0 ;; esac ;;
+    *type=multiport*) case "$_base" in nftables|iptables) echo multiport; return 0 ;; esac ;;
+  esac
+  case "$_base" in
+    nftables-allports|iptables-allports) echo allports ;;
+    nftables-multiport|iptables-multiport|nftables|iptables) echo multiport ;;
+    ufw) echo ufw ;;
+    *) echo unknown ;;
+  esac
+}
+_exec_f2b_banaction_family() { # banaction -> nftables|iptables|ufw|unknown
+  case "$(_exec_f2b_banaction_base "$1")" in
+    nftables*) echo nftables ;;
+    iptables*) echo iptables ;;
+    ufw) echo ufw ;;
+    *) echo unknown ;;
+  esac
+}
+# 计划/推荐文案的实际封禁范围：Fail2ban 已运行且非自管 jail 是
+# multiport 时只封 SSH 端口、保持不覆盖，文案不得宣称全部端口；
+# 自管 multiport 将迁移 allports；未运行按将装 allports 写。
+_exec_f2b_plan_scope_text() {
+  local _conf _ba=""
+  if [ "$(_d D_FAIL2BAN unknown)" != "active" ]; then
+    printf '%s' "封禁该 IP 访问本机全部端口"; return 0
+  fi
+  _conf=$(sysroot_path /etc/fail2ban/jail.d/vpsdazi-sshd.local)
+  if [ -f "$_conf" ] && grep -q '^# vpsdazi' "$_conf" 2>/dev/null; then
+    _ba=$(sed -n 's/^[[:space:]]*banaction[[:space:]]*=[[:space:]]*//p' "$_conf" | head -n1 | sed 's/[[:space:]]*$//')
+    if [ "$(_exec_f2b_banaction_kind "$_ba")" = "multiport" ]; then
+      printf '%s' "封禁该 IP 访问本机全部端口（自管配置将迁移 allports）"; return 0
+    fi
+    _exec_f2b_ban_scope_text "$_ba"; return 0
+  fi
+  _ba=$(_exec_f2b_actions | head -n1)
+  case "$(_exec_f2b_banaction_kind "$_ba")" in
+    multiport) printf '%s' "只封 SSH 端口（现有非自管 banaction=$_ba，保持不覆盖，不封其他端口）" ;;
+    allports|ufw) printf '%s' "封禁该 IP 访问本机全部端口" ;;
+    *) printf '%s' "封禁该 IP（现有 banaction=${_ba:-读不到}，封禁范围无法确认）" ;;
+  esac
+}
+_exec_f2b_ban_scope_text() { # banaction -> 封禁范围文案（与实际 action 一致）
+  case "$(_exec_f2b_banaction_kind "$1")" in
+    allports|ufw) printf '%s' "封禁该 IP 访问本机全部端口" ;;
+    multiport) printf '%s' "封禁该 IP 访问 SSH 端口" ;;
+    *) printf '%s' "封禁该 IP（现有 banaction=$1，封禁范围无法确认是否全部端口）" ;;
+  esac
+}
+# 生效配置里的 actionstart_on_demand：按 fail2ban 覆盖序
+# jail.conf -> jail.d/*.conf -> jail.local -> jail.d/*.local，
+# [sshd] 覆盖 [DEFAULT]，注释行不算；banaction[...] 参数优先，
+# 其次 jail 级键，再 action.d/<base>.local 覆盖 .conf 的
+# [Definition]。输出 false|true|unknown。
+_exec_f2b_on_demand_state() { # banaction
+  local _ba="$1" _base _f _pair _sec _key _val
+  local _def_ba="" _sshd_ba="" _def_od="" _sshd_od="" _eff_ba="" _eff_od=""
+  _base=$(_exec_f2b_banaction_base "$_ba")
+  for _f in "$(sysroot_path /etc/fail2ban/jail.conf)" \
+            "$(sysroot_path /etc/fail2ban/jail.d)"/*.conf \
+            "$(sysroot_path /etc/fail2ban/jail.local)" \
+            "$(sysroot_path /etc/fail2ban/jail.d)"/*.local; do
+    [ -f "$_f" ] || continue
+    while IFS='|' read -r _sec _key _val; do
+      case "$_sec/$_key" in
+        DEFAULT/banaction) _def_ba="$_val" ;;
+        sshd/banaction) _sshd_ba="$_val" ;;
+        DEFAULT/actionstart_on_demand) _def_od="$_val" ;;
+        sshd/actionstart_on_demand) _sshd_od="$_val" ;;
+      esac
+    done <<EOF
+$(awk '
+  /^[[:space:]]*[#;]/ { next }
+  /^[[:space:]]*\[[^]]+\]/ {
+    sec=$0; sub(/^[[:space:]]*\[/, "", sec); sub(/\].*$/, "", sec)
+    gsub(/[[:space:]]/, "", sec); next
+  }
+  (sec=="DEFAULT" || sec=="sshd") && /^[[:space:]]*(banaction|actionstart_on_demand)[[:space:]]*=/ {
+    line=$0; sub(/[[:space:]]*[#;].*$/, "", line)
+    key=line; sub(/^[[:space:]]*/, "", key); sub(/[[:space:]]*=.*$/, "", key)
+    val=line; sub(/^[^=]*=[[:space:]]*/, "", val); sub(/[[:space:]]+$/, "", val)
+    print sec "|" key "|" val
+  }' "$_f" 2>/dev/null)
+EOF
+  done
+  _eff_ba="$_sshd_ba"; [ -n "$_eff_ba" ] || _eff_ba="$_def_ba"
+  # 参数带空格（actionstart_on_demand = false）同样认：去空白小写后判；
+  # 传入 banaction 自带参数优先于 jail 生效 banaction 参数。
+  local _ba_norm _eff_norm
+  _ba_norm=$(printf '%s' "$_ba" | tr -d ' \t' | tr '[:upper:]' '[:lower:]')
+  case "$_ba_norm" in
+    *actionstart_on_demand=false*) echo false; return 0 ;;
+    *actionstart_on_demand=true*) echo true; return 0 ;;
+  esac
+  _eff_norm=$(printf '%s' "$_eff_ba" | tr -d ' \t' | tr '[:upper:]' '[:lower:]')
+  case "$_eff_norm" in
+    *actionstart_on_demand=false*) echo false; return 0 ;;
+    *actionstart_on_demand=true*) echo true; return 0 ;;
+  esac
+  _eff_od="$_sshd_od"; [ -n "$_eff_od" ] || _eff_od="$_def_od"
+  case "$_eff_od" in
+    false|true) echo "$_eff_od"; return 0 ;;
+  esac
+  local _af
+  for _af in "$(sysroot_path "/etc/fail2ban/action.d/${_base}.local")" \
+             "$(sysroot_path "/etc/fail2ban/action.d/${_base}.conf")"; do
+    [ -f "$_af" ] || continue
+    _val=$(awk '
+      /^[[:space:]]*[#;]/ { next }
+      /^[[:space:]]*\[[^]]+\]/ {
+        sec=$0; sub(/^[[:space:]]*\[/, "", sec); sub(/\].*$/, "", sec)
+        gsub(/[[:space:]]/, "", sec); next
+      }
+      sec=="Definition" && /^[[:space:]]*actionstart_on_demand[[:space:]]*=/ {
+        line=$0; sub(/[[:space:]]*[#;].*$/, "", line)
+        sub(/^[^=]*=[[:space:]]*/, "", line); sub(/[[:space:]]+$/, "", line)
+        val=line
+      }
+      END { print val }' "$_af" 2>/dev/null)
+    case "$_val" in false|true) echo "$_val"; return 0 ;; esac
+  done
+  case "$(_exec_f2b_banaction_family "$_ba")" in
+    nftables|iptables) echo true ;;
+    *) echo unknown ;;
+  esac
+}
+
+# Fail2ban nft 封禁结构核验（stdin=ruleset）：引用 @addr-set-sshd 的
+# reject/drop 必须位于 hook input 且 priority 合理（-1000..1000，
+# 含 filter - 1 等表达式）的 base chain 中；output/未挂 hook 的
+# 引用不算。同链或更早 priority 的无限制 accept/drop 覆盖 SSH
+# 端口且排在 reject 前，封禁落不了地，不 verified。established
+# accept、来源限定 accept 不误拦。allports 须无 dport 限制，
+# multiport 须 spec 覆盖全部 SSH 端口。输出 yes|no。
+_exec_f2b_nft_ban_verified() { # kind ports_csv
+  awk -v kind="$1" -v ports="$2" '
+    function spec_match(spec,port,   n,a,i,r) {
+      if(spec=="") return 1
+      n=split(spec,a,",")
+      for(i=1;i<=n;i++) {
+        if(a[i]==port) return 1
+        if(split(a[i],r,"-")==2 && port>=r[1] && port<=r[2]) return 1
+      }
+      return 0
+    }
+    function spec_covers(spec,neg,port) {
+      if(spec=="") return 1
+      return neg ? !spec_match(spec,port) : spec_match(spec,port)
+    }
+    function prio_value(expr,   n,a,i,v,sign) {
+      n=split(expr,a,/[[:space:]]+/)
+      v=0; sign=1
+      for(i=1;i<=n;i++) {
+        if(a[i]=="+") sign=1
+        else if(a[i]=="-") sign=-1
+        else if(a[i] ~ /^[+-]?[0-9]+$/) v+=sign*a[i]
+        else if(a[i]=="raw") v+=sign*(-300)
+        else if(a[i]=="mangle") v+=sign*(-150)
+        else if(a[i]=="dstnat") v+=sign*(-100)
+        else if(a[i]=="filter") v+=sign*0
+        else if(a[i]=="security") v+=sign*50
+        else if(a[i]=="srcnat") v+=sign*100
+        else if(a[i]=="out") v+=sign*300
+        else return 999999
+      }
+      return v
+    }
+    BEGIN { np=split(ports,plist,","); seq=0; ev=0; in_chain=0 }
+    {
+      line=$0
+      sub(/comment "[^"]*"/,"",line)
+      if(line ~ /(^|[[:space:]])chain[[:space:]]+[^[:space:]]+[[:space:]]*\{/) {
+        in_chain=1; hook=""; prio=999999; policy=""; next
+      }
+      if(line ~ /(^|[[:space:]])(table|set)[[:space:]]/) { in_chain=0; next }
+      if(!in_chain) next
+      if(line ~ /^[[:space:]]*}[[:space:]]*$/) { in_chain=0; next }
+      if(line ~ /type[[:space:]]+filter[[:space:]]+hook[[:space:]]+/) {
+        tmp=line
+        sub(/.*hook[[:space:]]+/,"",tmp); split(tmp,a,/[[:space:];]+/); hook=a[1]
+        tmp=line
+        if(match(tmp,/priority[[:space:]]+[^;]+/)) {
+          expr=substr(tmp,RSTART,RLENGTH); sub(/priority[[:space:]]+/,"",expr)
+          prio=prio_value(expr)
+        }
+        if(match(line,/policy[[:space:]]+(drop|reject|accept)/)) {
+          policy=substr(line,RSTART,RLENGTH); sub(/policy[[:space:]]+/,"",policy)
+        }
+        next
+      }
+      if(line ~ /^[[:space:]]*policy[[:space:]]+(drop|reject|accept)/) {
+        match(line,/policy[[:space:]]+(drop|reject|accept)/)
+        policy=substr(line,RSTART,RLENGTH); sub(/policy[[:space:]]+/,"",policy); next
+      }
+      n=split(line,tok,/[[:space:];]+/)
+      verdict=""; spec=""; spec_neg=0; is_tcp=0; is_other=0; restricted=0; f2b_ref=0; ref_neg=0; ct_new=1
+      for(i=1;i<=n;i++) {
+        t=tok[i]
+        if(t=="accept"||t=="drop"||t=="reject"||t=="return"||t=="queue"||t=="jump"||t=="goto") verdict=t
+        _pt=t; gsub(/[{}," ]/, "", _pt)
+        if((_pt=="tcp"||_pt=="th") && tok[i-1]!="!=") is_tcp=1
+        if(_pt=="tcp" && tok[i-1]=="!=") is_other=1
+        if(_pt=="udp"||_pt=="icmp"||_pt=="icmpv6"||_pt=="ipv6-icmp"||_pt=="sctp"||_pt=="dccp"||_pt=="gre"||_pt=="esp"||_pt=="ah") is_other=1
+        if(t=="@addr-set-sshd") { f2b_ref=1; if(tok[i-1]=="!=") ref_neg=1 }
+        if(t=="dport") {
+          j=i+1
+          if(tok[j]=="!=") { spec_neg=1; j++ } else if(tok[j]=="==") j++
+          if(tok[j]=="{") {
+            spec=""
+            for(j=j+1;j<=n && tok[j]!="}";j++) spec=spec tok[j]
+            gsub(/[{}"]/, "", spec)
+          } else {
+            spec=tok[j]; gsub(/[{}",]/, "", spec)
+            if(spec ~ /^@/) spec="@set"
+          }
+        }
+        if(t=="ct" && tok[i+1]=="state") {
+          j=i+2; neg=0; vals=""
+          if(tok[j]=="!=") { neg=1; j++ } else if(tok[j]=="==") j++
+          for(;j<=n;j++) {
+            vals=vals tok[j]
+            if(tok[j] ~ /}/) break
+            if(tok[j] !~ /[{,]$/) break
+          }
+          gsub(/[{}" ]/, "", vals)
+          has_new=(vals ~ /(^|,)new(,|$)/)
+          ct_new=neg ? !has_new : has_new
+          if(!ct_new) restricted=1
+        }
+        if(t=="saddr" && tok[i+1]!="@addr-set-sshd") restricted=1
+        if(t=="daddr"||t=="iif"||t=="iifname"||t=="oif"||t=="oifname"||t=="sport"||t=="limit"||t=="ether"||t=="vlan"||t=="flags"||t=="length"||t=="mark"||t=="skuid"||t=="skgid"||t=="fib"||t=="socket"||t=="rt"||t=="quota"||t=="meter"||t=="dynset"||t=="osf") restricted=1
+        if(t=="meta" && tok[i+1]!="l4proto" && tok[i+1]!="protocol") restricted=1
+        if(t ~ /^@/ && t!="@addr-set-sshd" && tok[i-1]!="dport") restricted=1
+        if(t=="!=" && tok[i-1]!="dport" && tok[i-1]!="state" && tok[i-1]!="saddr") restricted=1
+      }
+      if(verdict=="") next
+      seq++
+      if(verdict=="return") {
+        if(policy=="") next
+        verdict=(policy=="accept" ? "accept" : "drop")
+      }
+      if(verdict!="accept" && verdict!="drop" && verdict!="reject") next
+      if(is_other && !is_tcp) next
+      if(f2b_ref && (verdict=="drop" || verdict=="reject")) {
+        # 封禁 reject：须 hook input、priority 合理、tcp 匹配、非否定
+        # 引用、无接口/目标等额外限制、ct 含 new
+        if(hook!="input" || prio<-1000 || prio>1000) next
+        if(!is_tcp || ref_neg || restricted || !ct_new) next
+        if(kind=="allports" && spec!="") next
+        ev++; ev_kind[ev]="ban"; ev_prio[ev]=prio; ev_seq[ev]=seq; ev_spec[ev]=spec; ev_neg[ev]=spec_neg
+        next
+      }
+      if(restricted || !ct_new) next
+      if(hook!="input") next
+      # 无限制 accept/drop 覆盖端口：可能遮蔽后续封禁
+      ev++; ev_kind[ev]="block"; ev_prio[ev]=(prio==999999 ? -1000000 : prio); ev_seq[ev]=seq; ev_spec[ev]=spec; ev_neg[ev]=spec_neg
+    }
+    END {
+      for(pi=1;pi<=np;pi++) {
+        port=plist[pi]; ok=0
+        for(e=1;e<=ev;e++) {
+          if(ev_kind[e]!="ban") continue
+          if(!spec_covers(ev_spec[e],ev_neg[e],port)) continue
+          blocked=0
+          for(b=1;b<=ev;b++) {
+            if(ev_kind[b]!="block") continue
+            if(!spec_covers(ev_spec[b],ev_neg[b],port)) continue
+            if(ev_prio[b]<ev_prio[e] || (ev_prio[b]==ev_prio[e] && ev_seq[b]<ev_seq[e])) blocked=1
+          }
+          if(!blocked) ok=1
+        }
+        if(!ok) { print "no"; exit }
+      }
+      print "yes"
+    }'
+}
+# Fail2ban iptables 封禁结构核验（stdin=INPUT 规则 + @@CHAIN@@ +
+# f2b-sshd 链规则）：INPUT 中有效跳转须覆盖全部 SSH 端口且不被
+# 来源/接口/状态限定到子集；跳转前无限制 accept/drop 覆盖端口
+# 则封禁落不了地。f2b 链内 RETURN 前的全放行 ACCEPT 形态
+# （-s 0.0.0.0/0、--ctstate NEW、-i eth0、-p tcp、! ESTABLISHED
+# 等）同样不 verified；回环/lo/established/具体来源不误拦，
+# RETURN 后不可达 ACCEPT 不算。输出 yes|no。
+_exec_f2b_ipt_ban_verified() { # kind ports_csv
+  awk -v kind="$1" -v ports="$2" '
+    function spec_match(spec,port,   n,a,i,r) {
+      if(spec=="") return 1
+      n=split(spec,a,",")
+      for(i=1;i<=n;i++) {
+        if(a[i]==port) return 1
+        if(split(a[i],r,":")==2 && port>=r[1] && port<=r[2]) return 1
+      }
+      return 0
+    }
+    function spec_covers(spec,neg,port) {
+      if(spec=="") return 1
+      return neg ? !spec_match(spec,port) : spec_match(spec,port)
+    }
+    function src_any() { return (src=="" || ((src=="0.0.0.0/0" || src=="::/0") && !src_neg)) }
+    function ct_new() {
+      if(ctstate=="") return 1
+      has_new=(ctstate ~ /(^|,)NEW(,|$)/)
+      return ct_neg ? !has_new : has_new
+    }
+    function proto_tcp() {
+      if(proto=="") return 1
+      if(proto_neg) return !(proto=="tcp" || proto=="all" || proto=="6")
+      return (proto=="tcp" || proto=="all" || proto=="6")
+    }
+    BEGIN { np=split(ports,plist,","); mode="input"; seq=0; ev=0; chain_bad=0; chain_done=0 }
+    /^@@CHAIN@@$/ { mode="chain"; next }
+    $1=="-P" && $2=="INPUT" { policy=$3; next }
+    $1=="-A" && ($2=="INPUT" || $2=="f2b-sshd") {
+      proto=""; proto_neg=0; src=""; src_neg=0; dst=""; iface=""; iface_neg=0
+      dport=""; dport_neg=0; ctstate=""; ct_neg=0; target=""; restricted=0; unknown_opt=0; neg=0
+      for(i=3;i<=NF;i++) {
+        t=$i; eq=index(t,"="); val=""
+        if(eq>0 && substr(t,1,2)=="--") { val=substr(t,eq+1); t=substr(t,1,eq-1) }
+        if(t=="!") { neg=1; continue }
+        if(t=="-p" || t=="-s" || t=="-d" || t=="--ctstate" || t=="--state" || t=="-i" || t=="-o" || t=="--sport" || t=="--sports" || t=="--dport" || t=="--dports" || t=="-m" || t=="--comment" || t=="--reject-with" || t=="--log-prefix" || t=="--log-level") {
+          if(val=="") { i++; val=$i; if(val=="!") { neg=1; i++; val=$i } }
+        }
+        if(t=="-p") { proto=val; proto_neg=neg }
+        else if(t=="-s") { src=val; src_neg=neg }
+        else if(t=="-d") { dst=val; if(!(val=="0.0.0.0/0" || val=="::/0") || neg) restricted=1 }
+        else if(t=="--ctstate" || t=="--state") { ctstate=val; ct_neg=neg }
+        else if(t=="-i") { iface=val; iface_neg=neg }
+        else if(t=="-o" || t=="--sport" || t=="--sports") restricted=1
+        else if(t=="--dport" || t=="--dports") { dport=val; dport_neg=neg }
+        else if(t=="-m") {
+          if(val!="tcp" && val!="udp" && val!="multiport" && val!="comment" && val!="conntrack" && val!="state") unknown_opt=1
+        }
+        else if(t=="--comment" || t=="--reject-with" || t=="--log-prefix" || t=="--log-level") { }
+        else if(t=="--syn") { }
+        else if(t=="-j" || t=="-g") {
+          target=val
+          if(target=="") { i++; target=$i }
+          if(t=="-g") unknown_opt=1
+        }
+        else if(t=="--log-tcp-options" || t=="--log-ip-options" || t=="--log-uid") { }
+        else unknown_opt=1
+        neg=0
+      }
+      if(mode=="chain") {
+        if(chain_done) next
+        if(target=="ACCEPT") {
+          # 全放行形态：来源全、接口非 lo、tcp、dport 覆盖任一 SSH
+          # 端口、ct 含 new；具体来源/lo/established/不覆盖 dport
+          # 的 accept 只放行子集，不误拦。未知匹配按全放行保守判。
+          if(!ct_new()) next
+          if(!proto_tcp()) next
+          if(!src_any() && !src_neg) next
+          if(iface=="lo" && !iface_neg) next
+          covers=0
+          for(pi=1;pi<=np;pi++) if(spec_covers(dport,dport_neg,plist[pi])) covers=1
+          if(covers) chain_bad=1
+          next
+        }
+        if(target=="RETURN" || target=="DROP" || target=="REJECT") {
+          if(src_any() && iface=="" && dport=="" && ct_new() && !restricted && !unknown_opt) chain_done=1
+          next
+        }
+        next
+      }
+      seq++
+      if(target=="f2b-sshd") {
+        if(!proto_tcp() || !ct_new()) next
+        if(!src_any() || iface!="" || restricted || unknown_opt) next
+        if(kind=="allports" && dport!="") next
+        ev++; ev_kind[ev]="jump"; ev_seq[ev]=seq; ev_spec[ev]=dport; ev_neg[ev]=dport_neg
+        next
+      }
+      if(target=="RETURN") {
+        if(policy=="") next
+        target=(policy=="ACCEPT" ? "ACCEPT" : "DROP")
+      }
+      if(target!="ACCEPT" && target!="DROP" && target!="REJECT") next
+      if(!proto_tcp() || !ct_new()) next
+      if(!src_any() && !src_neg) next
+      if(iface=="lo" && !iface_neg) next
+      if(restricted) next
+      ev++; ev_kind[ev]="block"; ev_seq[ev]=seq; ev_spec[ev]=dport; ev_neg[ev]=dport_neg
+    }
+    END {
+      if(chain_bad) { print "no"; exit }
+      for(pi=1;pi<=np;pi++) {
+        port=plist[pi]; ok=0
+        for(e=1;e<=ev;e++) {
+          if(ev_kind[e]!="jump") continue
+          if(!spec_covers(ev_spec[e],ev_neg[e],port)) continue
+          blocked=0
+          for(b=1;b<=ev;b++) {
+            if(ev_kind[b]!="block") continue
+            if(ev_seq[b]<ev_seq[e] && spec_covers(ev_spec[b],ev_neg[b],port)) blocked=1
+          }
+          if(!blocked) ok=1
+        }
+        if(!ok) { print "no"; exit }
+      }
+      print "yes"
+    }'
+}
+_exec_f2b_banaction_state() { # banaction [ports_csv]
+  # verified 须结构真能封：nft 引用须在 hook input 且 priority
+  # 合理的链中、tcp 匹配 + reject/drop + 范围覆盖，且无更早的
+  # 无限制 accept/drop 遮蔽；iptables INPUT 有效跳转不被来源/
+  # 接口/状态限定、无更早无限制 accept/drop 遮蔽，且 f2b-sshd
+  # 链 RETURN 前无全放行 ACCEPT 形态。
+  # allports 实际带 dport 限制 = 范围比宣称窄，contradicted。
+  # actionstart_on_demand 生效为 true 时结构缺失是正常 -> unknown；
+  # 生效 false 时缺失 = contradicted。其他 jail 结构不冒充。
+  local banaction="$1" ports="${2:-}" actions="" state="verified" rules="" rc
+  local _kind _family _on_demand
+  _kind=$(_exec_f2b_banaction_kind "$banaction")
+  _family=$(_exec_f2b_banaction_family "$banaction")
+  _on_demand=$(_exec_f2b_on_demand_state "$banaction")
+  [ -n "$ports" ] || ports=$(_exec_f2b_effective_ports)
+  [ -n "$ports" ] || ports=$(_d D_SSH_PORTS unknown)
+  case "$ports" in ''|unknown|*[!0-9,]*) ports="" ;; esac
   actions=$(_exec_f2b_actions)
   if [ -n "$actions" ]; then
-    printf '%s\n' "$actions" | grep -qx "$banaction" || state="contradicted"
+    # 加载名可能是等价写法（nftables[type=allports] 加载名为 nftables），
+    # 按族认，范围由下面结构判定裁决，不靠名字冒充。
+    local _act _found=no
+    while IFS= read -r _act; do
+      [ -n "$_act" ] || continue
+      if [ "$_act" = "$(_exec_f2b_banaction_base "$banaction")" ] \
+         || [ "$(_exec_f2b_banaction_family "$_act")" = "$_family" ]; then
+        _found=yes
+      fi
+    done <<EOF
+$actions
+EOF
+    [ "$_found" = "yes" ] || state="contradicted"
   else
     state="unknown"
   fi
-  case "$banaction" in
+  case "$_family" in
     ufw)
       if ! command -v ufw >/dev/null 2>&1 || ! LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
-        [ "$state" = "contradicted" ] || state="contradicted"
+        state="contradicted"
       fi ;;
-    nftables-multiport)
+    nftables)
       if ! command -v nft >/dev/null 2>&1; then
-        exec_test_mode && { [ "$state" = "contradicted" ] || state="unknown"; } || state="contradicted"
+        if exec_test_mode; then [ "$state" = "contradicted" ] || state="unknown"; else state="contradicted"; fi
       else
-        rules=$(LC_ALL=C nft list ruleset 2>/dev/null)
-        if [ -z "$rules" ]; then
+        rules=$(LC_ALL=C nft list ruleset 2>/dev/null); rc=$?
+        if [ "$rc" -ne 0 ] || [ -z "$rules" ]; then
           [ "$state" = "contradicted" ] || state="unknown"
-        elif ! printf '%s\n' "$rules" | grep -Eq '(^|[[:space:]])chain f2b-|jump f2b-|f2b-sshd'; then
-          state="contradicted"
+        elif ! printf '%s\n' "$rules" | grep -Eq '(^|[[:space:]])set addr-set-sshd([[:space:]]|\{|$)'; then
+          if [ "$_on_demand" = "false" ]; then state="contradicted"; elif [ "$state" != "contradicted" ]; then state="unknown"; fi
+        elif [ -z "$ports" ]; then
+          [ "$state" = "contradicted" ] || state="unknown"
+        else
+          if ! printf '%s\n' "$rules" | grep -Fq '@addr-set-sshd'; then
+            state="contradicted"
+          elif [ "$(printf '%s\n' "$rules" | _exec_f2b_nft_ban_verified "$_kind" "$ports")" != "yes" ]; then
+            state="contradicted"
+          fi
         fi
       fi ;;
-    iptables-multiport)
+    iptables)
       if ! command -v iptables >/dev/null 2>&1; then
-        exec_test_mode && { [ "$state" = "contradicted" ] || state="unknown"; } || state="contradicted"
+        if exec_test_mode; then [ "$state" = "contradicted" ] || state="unknown"; else state="contradicted"; fi
       else
-        rules=$(LC_ALL=C iptables -S INPUT 2>/dev/null)
-        if [ -z "$rules" ]; then
+        rules=$(LC_ALL=C iptables -S INPUT 2>/dev/null); rc=$?
+        if [ "$rc" -ne 0 ] || [ -z "$rules" ]; then
           [ "$state" = "contradicted" ] || state="unknown"
-        elif ! printf '%s\n' "$rules" | grep -Eq '(^|[[:space:]])chain f2b-|jump f2b-|f2b-sshd'; then
-          state="contradicted"
+        elif ! printf '%s\n' "$rules" | grep -Eq '(^|[[:space:]])-j f2b-sshd([[:space:]]|$)'; then
+          if [ "$_on_demand" = "false" ]; then state="contradicted"; elif [ "$state" != "contradicted" ]; then state="unknown"; fi
+        elif [ -z "$ports" ]; then
+          [ "$state" = "contradicted" ] || state="unknown"
+        else
+          local _chain _crc
+          _chain=$(LC_ALL=C iptables -S f2b-sshd 2>/dev/null); _crc=$?
+          if [ "$_crc" -ne 0 ] || [ -z "$_chain" ]; then
+            [ "$state" = "contradicted" ] || state="unknown"
+          elif [ "$({ printf '%s\n' "$rules"; printf '@@CHAIN@@\n'; printf '%s\n' "$_chain"; } | _exec_f2b_ipt_ban_verified "$_kind" "$ports")" != "yes" ]; then
+            state="contradicted"
+          fi
         fi
       fi ;;
     *) [ "$state" = "contradicted" ] || state="unknown" ;;
   esac
   printf '%s' "$state"
 }
-
 # 已有 ignoreip 有效值：按段解析，只认 [DEFAULT] 与 [sshd] 两段
 # （其他 jail 的 ignoreip 不串进来），按 fail2ban 覆盖序
 # （jail.conf -> jail.d/*.conf -> jail.local -> jail.d/*.local）
@@ -7387,29 +8996,36 @@ step_fail2ban() {
   if [ "$_ufw_actual" = "yes" ]; then
     banaction="ufw"
   elif [ "$(_d D_FW unknown)" = "nftables" ]; then
-    banaction="nftables-multiport"
+    banaction="nftables-allports"
   elif [ "$(_d D_FW unknown)" = "iptables" ]; then
-    banaction="iptables-multiport"
+    banaction="iptables-allports"
   elif command -v nft >/dev/null 2>&1 && [ -n "$(_exec_nft_drop_chains)" ]; then
-    banaction="nftables-multiport"  # 真有 nft 入站拒绝链才用 nft 封禁
+    banaction="nftables-allports"  # 真有 nft 入站拒绝链才用 nft 封禁
   elif command -v iptables >/dev/null 2>&1 && LC_ALL=C iptables -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP'; then
-    banaction="iptables-multiport"
+    banaction="iptables-allports"
   elif command -v iptables >/dev/null 2>&1; then
-    banaction="iptables-multiport"
+    banaction="iptables-allports"
   else
     # 全新机器 nft/iptables 都还没装：选 nft 并在下面把 nftables 一并
     # 装上。旧逻辑默认 iptables，但 apt 装 fail2ban 的 Recommends 给的
     # 是 nftables，jail 指向不存在的 iptables 命令，启动必失败（li 实测）。
-    banaction="nftables-multiport"
+    banaction="nftables-allports"
   fi
   # 已有自管 jail 的 banaction 是实际封禁后端，不按全新机器重新猜，
   # 否则已符合判定会因后端对不上误报、还可能改掉正在工作的后端。
   # 例外（C6 死局）：旧值 ufw 但 UFW 实际未启用时后端落不了地，
   # 用上面按实际状态新判的 banaction，不拿 contradicted 当通用门。
   if [ "$jail_ours" = "1" ]; then
-    local _jail_ba; _jail_ba=$(sed -n 's/^banaction = //p' "$conf" | head -n1 | sed 's/\[.*$//;s/[[:space:]]*$//')
-    if [ -n "$_jail_ba" ] && ! { [ "$_jail_ba" = "ufw" ] && [ "$_ufw_actual" != "yes" ]; }; then
-      banaction="$_jail_ba"
+    local _jail_ba; _jail_ba=$(sed -n 's/^[[:space:]]*banaction[[:space:]]*=[[:space:]]*//p' "$conf" | head -n1 | sed 's/[[:space:]]*$//')
+    if [ -n "$_jail_ba" ] && ! { [ "$(_exec_f2b_banaction_base "$_jail_ba")" = "ufw" ] && [ "$_ufw_actual" != "yes" ]; }; then
+      # 老自管 multiport jail 迁移 allports（直接封 IP 全部端口），后端不变；
+      # 自定义 banaction 保留不覆盖，文案按实际范围条件口径。
+      case "$(_exec_f2b_banaction_kind "$_jail_ba")" in
+        multiport) banaction="$(_exec_f2b_banaction_family "$_jail_ba")-allports" ;;
+        allports) banaction="$(_exec_f2b_banaction_family "$_jail_ba")-allports" ;;
+        ufw) banaction="ufw" ;;
+        *) banaction="$(_exec_f2b_banaction_base "$_jail_ba")" ;;
+      esac
     fi
   fi
   if [ "$(_d D_FAIL2BAN unknown)" = "active" ]; then
@@ -7442,9 +9058,22 @@ step_fail2ban() {
       # shellcheck disable=SC2086
       if [ -n "$_conf_ig" ] && ! _exec_f2b_ignoreip_verified $_conf_ig; then _params_ok=no; fi
     fi
-    local _f2b_ba_state="unknown"
-    _f2b_ba_state=$(_exec_f2b_banaction_state "$banaction")
-    if [ "$jail_status_ok" = "yes" ] && [ "$covers" = "yes" ] && [ "$_params_ok" = "yes" ] && [ "$_f2b_ba_state" = "verified" ] && \
+    local _f2b_ba_state="unknown" _f2b_scope_ok=yes
+    if [ "$jail_ours" != "1" ]; then
+      # 非自管 jail 按实际加载的 action 核验/明说范围，不拿将装的
+      # allports 猜测冒充现有 multiport 结构（也不覆盖它）。
+      local _actual_ba; _actual_ba=$(_exec_f2b_actions | head -n1)
+      [ -n "$_actual_ba" ] && banaction="$_actual_ba"
+    fi
+    _f2b_ba_state=$(_exec_f2b_banaction_state "$banaction" "$port_csv")
+    if [ "$jail_ours" = "1" ]; then
+      local _cur_ba; _cur_ba=$(sed -n 's/^[[:space:]]*banaction[[:space:]]*=[[:space:]]*//p' "$conf" | head -n1)
+      case "$(_exec_f2b_banaction_kind "$_cur_ba")" in
+        allports|ufw) ;;
+        multiport) _f2b_scope_ok=no ;;
+      esac
+    fi
+    if [ "$jail_status_ok" = "yes" ] && [ "$covers" = "yes" ] && [ "$_params_ok" = "yes" ] && [ "$_f2b_ba_state" = "verified" ] && [ "$_f2b_scope_ok" = "yes" ] && \
        { [ "$jail_ours" != "1" ] || { [ "$jail_port" = "$port_csv" ] && [ "$jail_maxretry" = "10" ] && [ "$jail_findtime" = "600" ] && [ "$jail_bantime" = "3600" ]; }; }; then
       if [ "$_f2b_enabled" != "enabled" ]; then
         # 在跑但没设开机自启：补上自启并验证，不冒充已符合
@@ -7504,7 +9133,7 @@ step_fail2ban() {
     fi
     # 搭子自己的旧 jail 覆盖不全/参数旧：走下面更新流程
   fi
-  if [ "$_EXEC_STEP_CONFIRMED" != "yes" ] && ! confirm_danger "安装并启用 Fail2ban 保护 SSH（实际端口 $port_csv，10 分钟内 10 次失败封 1 小时）吗？"; then
+  if [ "$_EXEC_STEP_CONFIRMED" != "yes" ] && ! confirm_danger "安装并启用 Fail2ban 保护 SSH（实际端口 $port_csv，10 分钟内 10 次失败，$(_exec_f2b_ban_scope_text "$banaction") 1 小时）吗？"; then
     _EXEC_STEP_STATE="skipped"
     _exec_detail "Fail2ban 不装，跳过（跳过不算未验收）"
     return 2
@@ -7514,8 +9143,8 @@ step_fail2ban() {
   # 封禁后端工具必须真在机器上：banaction 选了哪套就补哪套的包，
   # 不靠 apt Recommends 碰运气（它给的可能和 jail 写的不一致）。
   case "$banaction" in
-    nftables-multiport) command -v nft >/dev/null 2>&1 || f2b_pkgs+=(nftables) ;;
-    iptables-multiport) command -v iptables >/dev/null 2>&1 || f2b_pkgs+=(iptables) ;;
+    nftables-*) command -v nft >/dev/null 2>&1 || f2b_pkgs+=(nftables) ;;
+    iptables-*) command -v iptables >/dev/null 2>&1 || f2b_pkgs+=(iptables) ;;
     ufw) command -v ufw >/dev/null 2>&1 || f2b_pkgs+=(ufw) ;;
   esac
   # backend=systemd 只在 systemd 真在跑时用（容器/无 systemd 回退 auto，
@@ -7578,9 +9207,9 @@ step_fail2ban() {
   # 不存在、验证无从下手；关掉按需，启动即建链，封禁与验证都落到实处。
   local banaction_line="$banaction"
   case "$banaction" in
-    nftables-multiport|iptables-multiport) banaction_line="${banaction}[actionstart_on_demand=false]" ;;
+    nftables-*|iptables-*) banaction_line="${banaction}[actionstart_on_demand=false]" ;;
   esac
-  content="# vpsdazi：SSH 防护（温和档：10 分钟内 10 次失败封 1 小时，白名单见 ignoreip，动态 IP 不进永久白名单）
+  content="# vpsdazi：SSH 防护（温和档：10 分钟内 10 次失败，封禁该 IP 访问本机全部端口 1 小时，白名单见 ignoreip，动态 IP 不进永久白名单）
 [sshd]
 enabled = true
 port = $port_csv
@@ -7672,7 +9301,7 @@ ignorecache =
   fi
   local _f2b_ba_state2="unknown"
   if [ "$_f2b_ok" = "yes" ]; then
-    _f2b_ba_state2=$(_exec_f2b_banaction_state "$banaction")
+    _f2b_ba_state2=$(_exec_f2b_banaction_state "$banaction" "$port_csv")
     if [ "$_f2b_ba_state2" = "contradicted" ]; then
       echo "Fail2ban 封禁动作（banaction=$banaction）实际验证没过：进程加载的动作或底层防火墙链对不上，封禁落不了地，正在还原配置。"
       _f2b_ok=no
@@ -7726,13 +9355,13 @@ ignorecache =
   fi
   if [ -n "$session_ip" ]; then
     if [ "$_f2b_ba_state2" = "verified" ]; then
-      _exec_detail "Fail2ban 已启用：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败封 1 小时，封禁方式 $banaction 已验证能生效；当前会话 IP $session_ip 不写进永久白名单，白名单 ${f2b_ignoreip:-127.0.0.0/8 ::1}"
+      _exec_detail "Fail2ban 已启用：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败，$(_exec_f2b_ban_scope_text "$banaction") 1 小时，封禁方式 $banaction 已验证能生效；当前会话 IP $session_ip 不写进永久白名单，白名单 ${f2b_ignoreip:-127.0.0.0/8 ::1}"
     else
-      _exec_detail "Fail2ban 已启用但封禁方式 $banaction 未能验证能生效（状态 $(_exec_zh "$_f2b_ba_state2")）：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败封 1 小时；当前会话 IP $session_ip 不写进永久白名单，白名单 ${f2b_ignoreip:-127.0.0.0/8 ::1}"
+      _exec_detail "Fail2ban 已启用但封禁方式 $banaction 未能验证能生效（状态 $(_exec_zh "$_f2b_ba_state2")）：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败，$(_exec_f2b_ban_scope_text "$banaction") 1 小时；当前会话 IP $session_ip 不写进永久白名单，白名单 ${f2b_ignoreip:-127.0.0.0/8 ::1}"
     fi
   else
     if [ "$_f2b_ba_state2" = "verified" ]; then
-      _exec_detail "Fail2ban 已启用（开机自启：$(_exec_zh "$_f2b_enabled2")）：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败封 1 小时，封禁方式 $banaction 已验证能生效，ignoreip ${f2b_ignoreip:-127.0.0.0/8 ::1}（查看 fail2ban-client status sshd / get sshd actions）"
+      _exec_detail "Fail2ban 已启用（开机自启：$(_exec_zh "$_f2b_enabled2")）：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败，$(_exec_f2b_ban_scope_text "$banaction") 1 小时，封禁方式 $banaction 已验证能生效，ignoreip ${f2b_ignoreip:-127.0.0.0/8 ::1}（查看 fail2ban-client status sshd / get sshd actions）"
     else
       _exec_detail "Fail2ban 已启用（开机自启：$(_exec_zh "$_f2b_enabled2")）但封禁方式 $banaction 未能验证能生效（状态 $(_exec_zh "$_f2b_ba_state2")），ignoreip ${f2b_ignoreip:-127.0.0.0/8 ::1}（查看 fail2ban-client status sshd / get sshd actions）"
     fi
@@ -7986,7 +9615,7 @@ EOF
   _exec_hist "snapshot" "capture" "$_EXEC_SNAPSHOT_ID（$label）"
   return 0
 }
-# 验快照完整：清单齐全（与文件清单一一对应）、路径只认ignoreip、
+# 验快照完整：清单齐全（与文件清单一一对应）、路径只认快照文件清单、
 # 文件 sha 对得上、软链接目标对得上、absent 的镜像确实不存在。
 _exec_snapshot_verify() { # dir；失败原因打到 stderr
   local dir="$1" manifest="$1/manifest.tsv" logical type sha mode target owner
@@ -8421,33 +10050,123 @@ _exec_snapshot_ssh_apply() { # dir
   return 0
 }
 _EXEC_SNAP_UFW_BOOT_PARTIAL=""
-_exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败/3 仅开机自启 partial（保留 active）
-  local dir="$1" want snap_ports cur_ports p rc fail="" need_v6=no ports_list
+_EXEC_SNAP_UFW_SEVERE_FAIL=""
+# P0-2：target UFW 恢复失败时退回 pre 防火墙（只退 UFW 文件+enable+复验，
+# 不全量覆盖 SSH 等已恢复内容）。pre 恢复也失败返回 1，调用方保留安全网。
+_exec_snapshot_ufw_pre_files_restore() { # pre_dir -> 恢复 pre UFW 文件+自启，逐项验
+  local pre_dir="$1" logical type sha mode target owner actual mirror ok=yes
+  [ -n "$pre_dir" ] && [ -r "$pre_dir/manifest.tsv" ] || return 1
+  while IFS="$(printf '\t')" read -r logical type sha mode target owner; do
+    case "$logical" in
+      /etc/ufw/user.rules|/etc/ufw/user6.rules|/etc/ufw/ufw.conf|/etc/default/ufw) ;;
+      *) continue ;;
+    esac
+    actual=$(sysroot_path "$logical"); mirror="$pre_dir/files$logical"
+    case "$type" in
+      absent) rm -f "$actual" 2>/dev/null; [ ! -e "$actual" ] && [ ! -L "$actual" ] || ok=no ;;
+      symlink)
+        mkdir -p "$(dirname "$actual")" 2>/dev/null && rm -f "$actual" && ln -s "$target" "$actual" 2>/dev/null || ok=no
+        [ -L "$actual" ] && [ "$(readlink "$actual" 2>/dev/null)" = "$target" ] || ok=no ;;
+      file)
+        mkdir -p "$(dirname "$actual")" 2>/dev/null && rm -f "$actual" && cp -a "$mirror" "$actual" 2>/dev/null || ok=no
+        [ "$(_exec_sha256_of "$actual")" = "$sha" ] || ok=no ;;
+      *) ok=no ;;
+    esac
+  done < "$pre_dir/manifest.tsv"
+  case "$(_exec_snapshot_meta "$pre_dir" ufw_boot_enabled)" in
+    enabled) systemctl enable ufw >/dev/null 2>&1; [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "enabled" ] || ok=no ;;
+    disabled) systemctl disable ufw >/dev/null 2>&1; [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "disabled" ] || ok=no ;;
+    masked) [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "masked" ] || ok=no ;;
+    *) ok=no ;;
+  esac
+  [ "$ok" = "yes" ]
+}
+_exec_snapshot_ufw_pre_restore() { # pre_dir ports_list need_v6
+  local pre_dir="$1" ports_list="$2" need_v6="$3" p cls ok=yes
+  _exec_snapshot_ufw_pre_files_restore "$pre_dir" || ok=no
+  ufw --force enable >/dev/null 2>&1
+  LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active' || ok=no
+  [ "$(_exec_ufw_jump_state "$need_v6")" = "ok" ] || ok=no
+  for p in $ports_list; do
+    cls=$(_exec_ufw_allow_class "$p" tcp)
+    case "$cls" in anywhere|restricted-only) ;; *) ok=no ;; esac
+    if [ "$need_v6" = "yes" ]; then
+      cls=$(_exec_ufw_allow_class "$p" tcp v6only)
+      case "$cls" in anywhere|restricted-only) ;; *) ok=no ;; esac
+    fi
+  done
+  [ "$ok" = "yes" ]
+}
+_exec_snapshot_ufw_fail() { # pre_dir pre_want ports_list need_v6 msg
+  local pre_dir="$1" pre_want="$2" ports_list="$3" need_v6="$4" msg="$5"
+  echo "$msg" >&2
+  if [ "$pre_want" = "yes" ]; then
+    if _exec_snapshot_ufw_pre_restore "$pre_dir" "$ports_list" "$need_v6"; then
+      echo "已退回恢复前防火墙（pre 防火墙文件+启用+SSH 放行复验通过），目标快照 UFW 未恢复，不算恢复完成。" >&2
+    else
+      _EXEC_SNAP_UFW_SEVERE_FAIL=yes
+      echo "严重：退回恢复前防火墙也未验证通过，保留安全网不取消，不要关当前窗口，手动核对 ufw status 与 SSH 放行。" >&2
+    fi
+  elif [ "$pre_want" = "no" ]; then
+    # pre 未启用也要恢复 pre 规则文件再 disable，不留目标快照规则沉睡
+    local _files_ok=no
+    _exec_snapshot_ufw_pre_files_restore "$pre_dir" && _files_ok=yes
+    ufw disable >/dev/null 2>&1
+    if [ "$_files_ok" = "yes" ] && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
+      echo "恢复前 UFW 为未启用，已恢复 pre 规则文件并维持未启用验证通过。" >&2
+    else
+      _EXEC_SNAP_UFW_SEVERE_FAIL=yes
+      echo "严重：恢复前 UFW 为未启用，但 pre 规则文件恢复/关闭未完全验证（文件恢复 $_files_ok），保留安全网不取消，不要关当前窗口。" >&2
+    fi
+  else
+    _EXEC_SNAP_UFW_SEVERE_FAIL=yes
+    echo "严重：恢复前 UFW 状态无法确认，不擅自关闭整个防火墙，保留安全网不取消，不要关当前窗口。" >&2
+  fi
+  return 1
+}
+_exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 仅开机自启 partial
+  local dir="$1" pre_dir="${2:-}" want pre_want=unknown snap_ports cur_ports p rc fail="" need_v6=no ports_list
+  _EXEC_SNAP_UFW_SEVERE_FAIL=""
+  [ -n "$pre_dir" ] && pre_want=$(_exec_snapshot_meta "$pre_dir" ufw_enabled)
   want=$(_exec_snapshot_meta "$dir" ufw_enabled)
   case "$want" in
     unknown|'')
       echo "快照里 UFW 启用状态无法确认，这项不动且不算恢复完成。核对法：在当前窗口运行 ufw status，看到 Status: active 是已启用、inactive 是未启用，和你优化前一致就不用管。" >&2
+      _EXEC_SNAP_UFW_SEVERE_FAIL=yes
       return 1 ;;
     no)
       if command -v ufw >/dev/null 2>&1; then
         ufw disable >/dev/null 2>&1
-        # D9：开机自启恢复原状（masked 不自动 unmask）
-        case "$(_exec_snapshot_meta "$dir" ufw_boot_enabled)" in
-          disabled) systemctl disable ufw >/dev/null 2>&1 || true ;;
-          enabled) systemctl enable ufw >/dev/null 2>&1 || true ;;
+        local _boot_want_no _boot_ok_no=yes
+        _boot_want_no=$(_exec_snapshot_meta "$dir" ufw_boot_enabled)
+        case "$_boot_want_no" in
+          disabled) systemctl disable ufw >/dev/null 2>&1 || _boot_ok_no=no ;;
+          enabled) systemctl enable ufw >/dev/null 2>&1 || _boot_ok_no=no ;;
+          masked) ;;
+          *) _boot_ok_no=no ;;
         esac
-        if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
-          echo "UFW 已恢复为未启用并验证。"
-          return 0
+        if [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "$_boot_want_no" ]; then
+          _boot_ok_no=no
         fi
-        echo "UFW 关闭未验证。在当前窗口运行 ufw status 看到 Status: inactive 才算关好；还是 active 就运行 ufw disable 再看一遍。" >&2
-        return 1
+        if ! LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
+          echo "UFW 关闭未验证。在当前窗口运行 ufw status 看到 Status: inactive 才算关好；还是 active 就运行 ufw disable 再看一遍。" >&2
+          _EXEC_SNAP_UFW_SEVERE_FAIL=yes
+          return 1
+        fi
+        if [ "$_boot_ok_no" != "yes" ]; then
+          echo "UFW 已恢复为未启用并验证，但开机自启未恢复到快照状态（应 $_boot_want_no，当前 $(systemctl is-enabled ufw 2>/dev/null | head -n1)），标部分完成。" >&2
+          _EXEC_SNAP_UFW_BOOT_PARTIAL=yes
+          return 3
+        fi
+        echo "UFW 已恢复为未启用并验证（开机自启 $_boot_want_no）。"
+        return 0
       fi
       echo "UFW 未安装，与快照未启用一致。"
       return 0 ;;
     yes)
       if ! command -v ufw >/dev/null 2>&1; then
         echo "快照里 UFW 是启用状态，但现在找不到 ufw 命令，无法恢复启用。" >&2
+        _EXEC_SNAP_UFW_SEVERE_FAIL=yes
         return 1
       fi
       snap_ports=$(_exec_snapshot_meta "$dir" ssh_ports)
@@ -8455,67 +10174,58 @@ _exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败/3 仅开机�
       ports_list=$(printf '%s,%s' "$snap_ports" "$cur_ports" | tr ',' '\n' | grep -E '^[0-9]+$' | sort -un)
       if [ -z "$ports_list" ]; then
         echo "快照与当前 SSH 端口都无法确认，无法核对放行，不启用 UFW，不算恢复完成。" >&2
+        _EXEC_SNAP_UFW_SEVERE_FAIL=yes
         return 1
       fi
-      if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
-         || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then need_v6=yes; fi
-      local _ufw_cur=unknown _cls _acl
+      need_v6=$(_exec_ufw_need_v6)
+      local _ufw_cur=unknown _cls4 _cls6 _acl4 _acl6
       if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then _ufw_cur=active;
       elif LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _ufw_cur=inactive; fi
-      # B4/B2：inactive 时 anywhere 核验必失败——先用已保存规则
-      # （tuple + ufw show added）预验，来源限定保留不补全来源；
-      # 确证无规则才 allow（写入保存规则），启用后再复验。
+      # 双族预判后再决定（与 ensure 同口径）：任一族 restricted、
+      # 另一族 none 时绝不 allow 扩大受限族；blocked/unknown 不 allow。
       for p in $ports_list; do
         if [ "$_ufw_cur" = "active" ]; then
-          _cls=$(_exec_ufw_allow_class "$p" tcp)
-          case "$_cls" in
-            anywhere|restricted-only) ;;
-            none)
+          _cls4=$(_exec_ufw_allow_class "$p" tcp); _cls6=anywhere
+          [ "$need_v6" = "yes" ] && _cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
+          case "$_cls4/$_cls6" in
+            anywhere/anywhere|anywhere/restricted-only|restricted-only/anywhere|restricted-only/restricted-only) ;;
+            none/anywhere|anywhere/none|none/none)
               ufw allow "$p/tcp" >/dev/null 2>&1 || fail="${fail:+$fail、}$p/tcp allow 命令失败"
-              [ "$(_exec_ufw_allow_class "$p" tcp)" = "anywhere" ] || fail="${fail:+$fail、}$p/tcp 无 IPv4 ALLOW 行" ;;
-            *) fail="${fail:+$fail、}$p/tcp 放行状态 $_cls" ;;
+              [ "$(_exec_ufw_allow_class "$p" tcp)" = "anywhere" ] || fail="${fail:+$fail、}$p/tcp 无 IPv4 ALLOW 行"
+              if [ "$need_v6" = "yes" ]; then
+                [ "$(_exec_ufw_allow_class "$p" tcp v6only)" = "anywhere" ] || fail="${fail:+$fail、}$p/tcp 无 IPv6 ALLOW 行"
+              fi ;;
+            restricted-only/none|none/restricted-only)
+              fail="${fail:+$fail、}$p/tcp 一族来源限定另一族无放行，不补放行扩大来源（v4=$_cls4 v6=$_cls6）" ;;
+            *) fail="${fail:+$fail、}$p/tcp 放行状态 v4=$_cls4 v6=$_cls6" ;;
           esac
-          if [ "$need_v6" = "yes" ]; then
-            _cls=$(_exec_ufw_allow_class "$p" tcp v6only)
-            case "$_cls" in
-              anywhere|restricted-only) ;;
-              none) fail="${fail:+$fail、}$p/tcp 无 IPv6 ALLOW 行" ;;
-              *) fail="${fail:+$fail、}$p/tcp IPv6 放行状态 $_cls" ;;
-            esac
-          fi
         elif [ "$_ufw_cur" = "inactive" ]; then
-          _acl=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user.rules)" "$p" tcp)
-          case "$_acl" in
-            anywhere|restricted) ;;
-            none)
+          _acl4=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user.rules)" "$p" tcp)
+          _acl6=anywhere
+          [ "$need_v6" = "yes" ] && _acl6=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user6.rules)" "$p" tcp)
+          case "$_acl4/$_acl6" in
+            anywhere/anywhere|anywhere/restricted|restricted/anywhere|restricted/restricted) ;;
+            none/anywhere|anywhere/none|none/none)
               if LC_ALL=C ufw show added 2>/dev/null | grep -Eq "ufw allow( from [^ ]+)?( to any)? port $p( proto tcp)?$|ufw allow $p/tcp$"; then
-                : # show added 有记录，启用后复验裁决
+                :
               elif ufw allow "$p/tcp" >/dev/null 2>&1; then
                 [ "$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user.rules)" "$p" tcp)" = "anywhere" ] \
                   || fail="${fail:+$fail、}$p/tcp 保存规则预验无 IPv4 放行"
               else
                 fail="${fail:+$fail、}$p/tcp allow 命令失败"
               fi ;;
-            *) fail="${fail:+$fail、}$p/tcp 保存规则状态 $_acl" ;;
+            restricted/none|none/restricted)
+              fail="${fail:+$fail、}$p/tcp 保存规则一族来源限定另一族无放行，不补放行扩大来源（v4=$_acl4 v6=$_acl6）" ;;
+            *) fail="${fail:+$fail、}$p/tcp 保存规则状态 v4=$_acl4 v6=$_acl6" ;;
           esac
-          if [ "$need_v6" = "yes" ]; then
-            _acl=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user6.rules)" "$p" tcp)
-            case "$_acl" in
-              anywhere|restricted) ;;
-              none) fail="${fail:+$fail、}$p/tcp 保存规则无 IPv6 放行" ;;
-              *) fail="${fail:+$fail、}$p/tcp IPv6 保存规则状态 $_acl" ;;
-            esac
-          fi
         else
           fail="${fail:+$fail、}$p/tcp UFW 当前状态无法确认"
         fi
       done
       if [ -n "$fail" ]; then
-        echo "UFW SSH 放行逐条核对失败（$fail），没有启用 UFW，避免锁死；先处理上面问题再手动启用并核对。" >&2
+        _exec_snapshot_ufw_fail "$pre_dir" "$pre_want" "$ports_list" "$need_v6" "UFW SSH 放行逐条核对失败（$fail），没有按目标启用 UFW，避免锁死或扩大来源限定。"
         return 1
       fi
-      # D9/F2：恢复开机自启原状；enable 失败只标 partial、保留
-      # active 状态、不自动 unmask、不为此保留安全网。
       local _boot_want _boot_ok=yes
       _boot_want=$(_exec_snapshot_meta "$dir" ufw_boot_enabled)
       case "$_boot_want" in
@@ -8526,32 +10236,31 @@ _exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败/3 仅开机�
       esac
       ufw --force enable >/dev/null 2>&1
       if ! LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
-        echo "UFW 启用未验证，已关闭 UFW 避免锁死，请手动核对 ufw status 后再启用。" >&2
-        ufw disable >/dev/null 2>&1 || true
+        _exec_snapshot_ufw_fail "$pre_dir" "$pre_want" "$ports_list" "$need_v6" "UFW 启用未验证，不关整个防火墙冒充恢复。"
         return 1
       fi
       fail=""
+      [ "$(_exec_ufw_jump_state "$need_v6")" = "ok" ] || fail="INPUT 跳转链核验没过（$(_exec_ufw_jump_state "$need_v6")，status ALLOW 行不被遍历）"
       for p in $ports_list; do
-        _cls=$(_exec_ufw_allow_class "$p" tcp)
-        case "$_cls" in anywhere|restricted-only) ;; *) fail="${fail:+$fail、}$p/tcp IPv4 放行复验 $_cls" ;; esac
+        _cls4=$(_exec_ufw_allow_class "$p" tcp)
+        case "$_cls4" in anywhere|restricted-only) ;; *) fail="${fail:+$fail、}$p/tcp IPv4 放行复验 $_cls4" ;; esac
         if [ "$need_v6" = "yes" ]; then
-          _cls=$(_exec_ufw_allow_class "$p" tcp v6only)
-          case "$_cls" in anywhere|restricted-only) ;; *) fail="${fail:+$fail、}$p/tcp IPv6 放行复验 $_cls" ;; esac
+          _cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
+          case "$_cls6" in anywhere|restricted-only) ;; *) fail="${fail:+$fail、}$p/tcp IPv6 放行复验 $_cls6" ;; esac
         fi
       done
       if [ -n "$fail" ]; then
-        echo "UFW 已启用但 SSH 放行复验失败（$fail），已关闭 UFW 避免锁死。" >&2
-        ufw disable >/dev/null 2>&1 || true
+        _exec_snapshot_ufw_fail "$pre_dir" "$pre_want" "$ports_list" "$need_v6" "UFW 已启用但 SSH 放行复验失败（$fail）。"
         return 1
       fi
-      if [ "$_boot_ok" != "yes" ] || { [ "$_boot_want" = "enabled" ] && [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "enabled" ]; }; then
+      if [ "$_boot_ok" != "yes" ] || { [ "$_boot_want" = "enabled" ] && [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "enabled" ]; } || { [ "$_boot_want" = "disabled" ] && [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "disabled" ]; }; then
         echo "UFW 已恢复启用并逐条验证 SSH 放行，但开机自启未设上（当前 $(systemctl is-enabled ufw 2>/dev/null | head -n1)，重启后可能不启用；搭子不自动 unmask，如被 mask 请手动 systemctl unmask ufw 后再 systemctl enable ufw）。标部分完成，UFW 保持启用不关闭。" >&2
         _EXEC_SNAP_UFW_BOOT_PARTIAL=yes
         return 3
       fi
       echo "UFW 已恢复启用并逐条验证 SSH 放行（端口 $(printf '%s' "$ports_list" | paste -sd, -)）。"
       return 0 ;;
-    *) echo "快照里 UFW 启用状态不认识（$want），这项不动且不算恢复完成。" >&2; return 1 ;;
+    *) echo "快照里 UFW 启用状态不认识（$want），这项不动且不算恢复完成。" >&2; _EXEC_SNAP_UFW_SEVERE_FAIL=yes; return 1 ;;
   esac
 }
 _exec_snapshot_services_apply() { # dir；Fail2ban+自动更新定时器
@@ -8650,7 +10359,13 @@ _exec_snapshot_safety_arm() { # pre_dir cur_ports
       for _p in "${_cparr[@]}"; do
         _p=$(printf '%s' "$_p" | tr -d ' ')
         _exec_is_number "$_p" || continue
-        restore_cmd="$restore_cmd; if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then ufw allow $_p/tcp >/dev/null 2>&1 || _v=unverified; fi"
+        # pre inactive/unknown：片段 no-op，绝不 allow（恢复后维持未启用）。
+        # 首片段在 enable 前只是提前尝试放行（规则文件刚恢复、UFW
+        # 可能还没加载新规则），结果记独立变量 _af 不污染最终 _v：
+        # enable 后末尾核验通过应恢复 verified，不假 unverified。
+        if [ "$_pre_ufw" = "yes" ]; then
+          restore_cmd="$restore_cmd; _af=ok; if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then $(_exec_ufw_safety_allow_cmd "$_p" _af unverified); fi"
+        fi
       done
       ;;
   esac
@@ -8688,7 +10403,9 @@ _exec_snapshot_safety_arm() { # pre_dir cur_ports
       for _p in "${_cparr3[@]}"; do
         _p=$(printf '%s' "$_p" | tr -d ' ')
         _exec_is_number "$_p" || continue
-        restore_cmd="$restore_cmd; if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then $(_exec_ufw_verify_cmd "$_p" v4 allow _v); if $(_exec_ufw_ipv6_yes_cmd); then $(_exec_ufw_verify_cmd "$_p" v6 allow _v); fi; fi"
+        if [ "$_pre_ufw" = "yes" ]; then
+          restore_cmd="$restore_cmd; if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then $(_exec_ufw_safety_allow_cmd "$_p" _v unverified); fi"
+        fi
       done
       ;;
   esac
@@ -8846,7 +10563,7 @@ _exec_snapshot_restore_locked() {
     return 1
   fi
   _EXEC_SNAP_UFW_BOOT_PARTIAL=""
-  _exec_snapshot_ufw_apply "$dir"; local _ufw_rc=$?
+  _exec_snapshot_ufw_apply "$dir" "$pre_dir"; local _ufw_rc=$?
   [ "$_ufw_rc" -eq 0 ] || rc=1
   _exec_snapshot_services_apply "$dir" || rc=1
   # 完成门：只认非 existing 的新连接证据（同端口也须另开终端新
@@ -8881,14 +10598,7 @@ _exec_snapshot_restore_locked() {
           p=$(printf '%s' "$p" | tr -d ' ')
           _exec_is_number "$p" || continue
           case ",$snap_ports," in *",$p,"*) continue ;; esac
-          if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
-            if _exec_ufw_delete_allow_rules "$p"; then
-              echo "已删除恢复前独有端口 $p 的 UFW 放行（新连接验证后才删）。"
-            else
-              echo "提醒：恢复前独有端口 $p 放行没删干净，保留不影响登录，手动 ufw status numbered 核对删除。"
-              rc=1
-            fi
-          fi
+          _exec_snapshot_delete_old_port "$p" || rc=1
         done
       else
         echo "快照端口放行复验失败，保留全部放行不删。"
@@ -8903,6 +10613,9 @@ _exec_snapshot_restore_locked() {
   if [ "${_EXEC_SNAP_SAFETY_ARMED:-}" = "yes" ]; then
     if [ "${ev:-}" = "yes" ] && _exec_safety_fired_or_low "$(_exec_ssh_state_file snapshot)" 5; then
       echo "取消安全网前复查：安全网已触发或剩余时间不足，停手不取消，恢复结果以自动回滚到恢复前现状为准（已触发的已自动回滚，未触发的到点自动回滚）。不要关当前窗口。" >&2
+      rc=1
+    elif [ "${ev:-}" = "yes" ] && { [ "${_ufw_rc:-0}" -eq 1 ] || [ "${_EXEC_SNAP_UFW_SEVERE_FAIL:-}" = "yes" ]; }; then
+      echo "UFW 恢复严重失败（rc=${_ufw_rc:-未知}），即使新连接验证通过也不取消安全网：保留安全网到点回滚或人工处理，不要关当前窗口。" >&2
       rc=1
     elif [ "${ev:-}" = "yes" ]; then
       if _exec_ssh_safety_net_cancel "snapshot"; then
@@ -9354,7 +11067,7 @@ _exec_step_purpose() {
     6) echo '用密钥登录代替密码，降低被猜密码的风险' ;;
     7) echo '开启防火墙，只放行必要的网络入口' ;;
     8) echo '把 SSH 改到随机高位端口，减少扫描骚扰；已是非 22 端口保持现状' ;;
-    9) echo '反复试登录的来源自动封一段时间（10 分钟内 10 次失败封 1 小时）' ;;
+    9) echo "反复试登录的来源自动封禁（10 分钟内 10 次失败，$(_exec_f2b_plan_scope_text) 1 小时）" ;;
   esac
 }
 _exec_step_risk() {
@@ -9413,7 +11126,7 @@ _exec_step_current() {
       fi
       ;;
     8) echo "SSH 端口 $(_exec_val "$(_d D_SSH_PORTS unknown)")，密码登录 $(case "$(_d D_SSH_PASSWORD unknown)" in yes) echo 开着 ;; no) echo 已关闭 ;; *) echo 无法确认 ;; esac)$([ "$(_d D_NAT_STATE unknown)" = "present" ] && echo '，有 NAT 转发，改端口要同步商家面板')" ;;
-    9) echo "Fail2ban $(_exec_zh "$(_d D_FAIL2BAN unknown)")，SSH 端口 $(_exec_val "$(_d D_SSH_PORTS unknown)")" ;;
+    9) echo "Fail2ban $(_exec_zh "$(_d D_FAIL2BAN unknown)")，SSH 端口 $(_exec_val "$(_d D_SSH_PORTS unknown)")$([ "$(_d D_FAIL2BAN unknown)" = "active" ] && echo "，封禁范围：$(_exec_f2b_plan_scope_text)")" ;;
   esac
 }
 
@@ -11094,9 +12807,9 @@ _run_oneclick_locked() {
           # 密码开或关都默认推荐安装（li 定版）；EOF 按保持现状，不误装。
           local _f2b_rec
           if [ "$(_d D_SSH_PASSWORD unknown)" = no ]; then
-            _f2b_rec="密码登录已关闭，仍默认安装并启用多一层防护，保护最终 SSH 端口 $(_exec_val "$(_d D_SSH_PORTS unknown)")：10 分钟内 10 次失败封 1 小时；白名单只含回环与已有 ignoreip（白名单），当前 IP 不写永久白名单；封错会把自己挡在门外一段时间"
+            _f2b_rec="密码登录已关闭，仍默认安装并启用多一层防护，保护最终 SSH 端口 $(_exec_val "$(_d D_SSH_PORTS unknown)")：10 分钟内 10 次失败，$(_exec_f2b_plan_scope_text) 1 小时；白名单只含回环与已有 ignoreip（白名单），当前 IP 不写永久白名单；封错会把自己挡在门外一段时间"
           else
-            _f2b_rec="默认安装并启用，保护最终 SSH 端口 $(_exec_val "$(_d D_SSH_PORTS unknown)")：10 分钟内 10 次失败封 1 小时；白名单只含回环与已有 ignoreip（白名单），当前 IP 不写永久白名单；封错会把自己挡在门外一段时间"
+            _f2b_rec="默认安装并启用，保护最终 SSH 端口 $(_exec_val "$(_d D_SSH_PORTS unknown)")：10 分钟内 10 次失败，$(_exec_f2b_plan_scope_text) 1 小时；白名单只含回环与已有 ignoreip（白名单），当前 IP 不写永久白名单；封错会把自己挡在门外一段时间"
           fi
           _exec_choose "$n" "$_f2b_rec" 2 \
             "安装并启用" "跳过这步，不设置"

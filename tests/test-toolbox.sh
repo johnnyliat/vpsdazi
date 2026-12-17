@@ -1308,6 +1308,9 @@ done
 exit 0
 FAKEACME2
 chmod +x "$C2_TMP/sysroot/root/.acme.sh/acme.sh"
+mkdir -p "$C2_TMP/sysroot/root/.acme.sh/example.com_ecc"
+cp "$C2_TMP/new-chain.pem" "$C2_TMP/sysroot/root/.acme.sh/example.com_ecc/example.com.cer"
+cp "$C2_TMP/new-key.pem" "$C2_TMP/sysroot/root/.acme.sh/example.com_ecc/example.com.key"
 printf 'old-chain\n' > "$C2_TMP/sysroot/etc/ssl/example.com/fullchain.pem"
 printf 'old-key\n' > "$C2_TMP/sysroot/etc/ssl/example.com/key.pem"
 chmod 755 "$C2_TMP/sysroot/etc/ssl/example.com"
@@ -1863,6 +1866,9 @@ INPUT
   cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.key" "$V701_TMP/f4-sysroot/etc/ssl/example.com/key.pem"
   chmod 640 "$V701_TMP/f4-sysroot/etc/ssl/example.com/key.pem"
   chgrp daemon "$V701_TMP/f4-sysroot/etc/ssl/example.com/key.pem" 2>/dev/null || true
+  mkdir -p "$V701_TMP/f4-sysroot/root/.acme.sh/example.com_ecc"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f4-sysroot/root/.acme.sh/example.com_ecc/example.com.cer"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.key" "$V701_TMP/f4-sysroot/root/.acme.sh/example.com_ecc/example.com.key"
   cp "$V701_TMP/other-key.pem" "$V701_TMP/f4-sysroot/root/.acme.sh/bad-key.pem"
   cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f4-sysroot/root/.acme.sh/new-cert.pem"
   cat > "$V701_TMP/f4-sysroot/root/.acme.sh/acme.sh" <<'FAKEF4'
@@ -1960,6 +1966,53 @@ INPUT
   case "$out" in *"证书已部署"*"无法确认"*) ok "审阅12 reused同对rc非0报已部署重载未确认" ;; *) bad "审阅12 reused同对rc非0报已部署重载未确认（$out）" ;; esac
   case "$out" in *"证书部署到"*"失败（退出码"*) bad "审阅12 reused同对不报部署失败" ;; *) ok "审阅12 reused同对不报部署失败" ;; esac
   case "$out" in *"已恢复部署前的旧证书对"*) bad "审阅12 reused同对不恢复旧对冒充失败" ;; *) ok "审阅12 reused同对不恢复旧对冒充失败" ;; esac
+  # 7.0.2 P1-9 异对：acme 内部是 A、部署复制出有效配对的 B -> 指纹不一致失败恢复旧对
+  mkdir -p "$V701_TMP/f5-sysroot/root/.acme.sh/example.com_ecc" "$V701_TMP/f5-sysroot/etc/ssl/example.com"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f5-sysroot/root/.acme.sh/example.com_ecc/example.com.cer"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.key" "$V701_TMP/f5-sysroot/root/.acme.sh/example.com_ecc/example.com.key"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f5-sysroot/etc/ssl/example.com/fullchain.pem"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.key" "$V701_TMP/f5-sysroot/etc/ssl/example.com/key.pem"
+  cp "$V701_TMP/other-cert.pem" "$V701_TMP/f5-sysroot/root/.acme.sh/other-cert.pem"
+  cp "$V701_TMP/other-key.pem" "$V701_TMP/f5-sysroot/root/.acme.sh/other-key.pem"
+  cat > "$V701_TMP/f5-sysroot/root/.acme.sh/acme.sh" <<'FAKEF5'
+#!/bin/sh
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --key-file) cp "$(dirname "$0")/other-key.pem" "$a" ;;
+    --fullchain-file) cp "$(dirname "$0")/other-cert.pem" "$a" ;;
+  esac
+  case "$a" in
+    --issue) echo issued; exit 0 ;;
+    --list) echo "cert list"; exit 0 ;;
+  esac
+  prev="$a"
+done
+exit 0
+FAKEF5
+  chmod +x "$V701_TMP/f5-sysroot/root/.acme.sh/acme.sh"
+  out=$(
+    # shellcheck disable=SC2329 # 测试桩间接调用
+    tool_is_tty() { return 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
+    id() { echo 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
+    systemctl() { return 1; }
+    VPSDAZI_SYSROOT="$V701_TMP/f5-sysroot" tool_acme 2>&1 <<'INPUT'
+1
+example.com
+
+1
+y
+0
+INPUT
+  )
+  case "$out" in *"已恢复部署前的旧证书对"*) ok "7.0.2 P1-9 异对指纹不一致恢复旧对" ;; *) bad "7.0.2 P1-9 异对指纹不一致恢复旧对（$out）" ;; esac
+  case "$out" in *"证书已签发并部署"*) bad "7.0.2 P1-9 异对不宣称已部署" ;; *) ok "7.0.2 P1-9 异对不宣称已部署" ;; esac
+  if cmp -s "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f5-sysroot/etc/ssl/example.com/fullchain.pem"; then
+    ok "7.0.2 P1-9 异对旧证书逐字节恢复"
+  else bad "7.0.2 P1-9 异对旧证书逐字节恢复"; fi
+
 fi
 # E3：history 菜单选项 1/7 入口各刷新 detect
 out=$(
