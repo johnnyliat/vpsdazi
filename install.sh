@@ -1,5 +1,5 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 7.0.0 一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 7.0.1 一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到独立版本目录、原子切换 current、
 #       切换后自检（--version + doctor），打开中文菜单。
@@ -27,9 +27,9 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="7.0.0"
+VPSDAZI_RELEASE_VERSION="7.0.1"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="9cc26fc6c0f033bc104de45719e1bab167122b75"
+VPSDAZI_PIN_COMMIT="f0b29db279f8ae76b58b9346d47e186f12abad60"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
@@ -37,17 +37,17 @@ MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
 README.md 6c902f267797a8f10b158706a8a7baeb9e1e93ef3b64ac8d8a6f6f73cdf06ce2
-bin/vpsdazi dff493205561adf56fdef79285d4ccaadb2c2bddb895fc2d3ec3f1c5b7572b5d
+bin/vpsdazi 1714d024633f5f422dba5df2d2008c9ec0a0c53b9e11b7d957bc6e46b4900ad2
 catalog/locks.tsv cf40420c67d4e51fc2222f66eb2c96dd72d6f7e1553b65300deccac600bd223d
 catalog/tools.tsv cb6d26382d9a8f30c3dc9e4d74347a0ee7a1ee7b7729f69aa5070ba5d3b9ecdd
-core/commands.sh d7bf569a2062e1282b3143e4781b94a8039668d89d629bfcd7f5d06942f36355
-core/detect.sh a4f82dec2515e37fddd86b3154e0313bc3e7a3093430005013001efc30eb312a
+core/commands.sh 493b59e511385a5ae02e43b260c8e0b8adde73e347883165458787f70e2cff29
+core/detect.sh c21346bcb2962f2ae241fccc15861c2ba05b6b0cb7bf442c88cd2a5e78d232e4
 core/diagnostics.sh 935fca1299124d5272c91fa734224235f0f71871be9ad828130c7623008aeb28
-core/exec.sh 2702cc4f07c087dbc22d4f40e4bb49d4adebf0db4e530600544b0051f6c8244f
-core/rules.sh dc18e5c90b53e929cd47f6ce39f62d1aa692b2c2fa2efb316d8b7f87e9493d60
+core/exec.sh 8bbe9b7d06655ee63e1c6550f131fb8fd9fb6d35a327b85e23decaee4052113e
+core/rules.sh 13c8cf847e57e63de11fba68b393b84268dfe667a65526bb29005d096955c18b
 core/state.sh fe82e54378a07a835fcd17ab5147984fe92d1d1fd1c9ae4b770d042693788833
-core/toolbox.sh 096ec96149785e4d2dbf7674714b018c9b622e57bc3d68b82ea4d7569810f173
-core/ui.sh 52e245c27609c232e0fb97e5f990e71cab2eb0da5549b7dff24e99583d9ed1c5
+core/toolbox.sh 737339d0a389630fde3f2fd4edb23ca75bbcba01a79a6104785dbad77581ea37
+core/ui.sh 931cfcc5f28e632cf110abdb59463c9add9c2f8ee558d02f6431958603c6def0
 docs/ONECLICK_DESIGN.md 14bc6fc5fe77f6cedbfea2ca2cf47ee51d892b6c4c06044cf9a55620315dbcbb
 docs/TEST_MATRIX.md 7fafdd1900298079ea8529f60950912a9175cd5af398dd1339c063408b383230
 docs/V6_HANDOFF.md 9aa57a1718dadf0cfc98746b8fb66e0d27f9504ddbe1032a263387e25fc1bf51
@@ -196,19 +196,33 @@ atomic_link() {
   mv -T "$tmp_link" "$2" || { rm -f "$tmp_link"; return 1; }
 }
 
-# 把 current/previous 的链接目标规范成相对 LIB_DIR 的 versions/... 形式。
-# 只接受版本目录布局内的目标，其他一律拒绝，避免误删或误切。
+# 把 current/previous 的链接目标规范成相对 LIB_DIR 的 versions/<名>
+# 形式。只接受版本目录布局内的单层目标，其他一律拒绝，避免误删
+# 或误切。versions/x/、versions/./x、versions//x 与绝对路径写法
+# 都规范成 versions/x，清理比对才不会把 previous 误判成历史目录。
 normalize_version_target() {
-  # $1 readlink 原始目标；成功时打印 versions/...，失败返回 1
+  # $1 readlink 原始目标；成功时打印 versions/<名>，失败返回 1
+  local rest seg name=""
   case "$1" in
-    versions/*) rel="$1" ;;
-    "$LIB_DIR"/versions/*) rel="${1#"$LIB_DIR"/}" ;;
+    versions/*) rest="${1#versions/}" ;;
+    "$LIB_DIR"/versions/*) rest="${1#"$LIB_DIR"/versions/}" ;;
     *) return 1 ;;
   esac
-  case "/$rel/" in
-    */../*) return 1 ;;
-  esac
-  printf '%s\n' "$rel"
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      */*) seg="${rest%%/*}"; rest="${rest#*/}" ;;
+      *) seg="$rest"; rest="" ;;
+    esac
+    case "$seg" in
+      ''|.) continue ;;
+      ..) return 1 ;;
+    esac
+    # 版本目录只有一层：versions/x/y 不是版本目录布局，拒绝
+    [ -z "$name" ] || return 1
+    name="$seg"
+  done
+  [ -n "$name" ] || return 1
+  printf 'versions/%s\n' "$name"
 }
 
 # 版本目录名 -> 版本号（修复/备份目录带后缀，剥掉后缀才是版本号）。
@@ -465,8 +479,14 @@ verify_tree() {
     echo "校验失败：缺少 bin/vpsdazi，没有切换现有版本。" >&2
     return 1
   fi
-  version_out=$(bash "$vdir/bin/vpsdazi" --version 2>/dev/null) || {
-    echo "校验失败：bin/vpsdazi --version 运行失败，没有切换现有版本。" >&2
+  # 内容验过后恢复执行权限并直接执行自检：用 bash 绕过 +x 会
+  # 让丢了执行权限的入口假装自检通过、用户敲命令才 Permission denied
+  chmod +x "$vdir/bin/vpsdazi" || {
+    echo "校验失败：无法恢复 bin/vpsdazi 执行权限，没有切换现有版本。" >&2
+    return 1
+  }
+  version_out=$("$vdir/bin/vpsdazi" --version 2>/dev/null) || {
+    echo "校验失败：bin/vpsdazi --version 直接运行失败（执行权限/解释器问题），没有切换现有版本。" >&2
     return 1
   }
   case "$version_out" in
@@ -505,15 +525,15 @@ tree_matches_manifest() {
 self_check_dir() {
   # $1 版本目录 $2 期望版本号；失败时把原因打到 stderr 并返回 1
   local dir="$1" expect_ver="$2" version_out doctor_out doctor_rc
-  version_out=$(bash "$dir/bin/vpsdazi" --version 2>/dev/null) || {
-    echo "自检失败：$dir/bin/vpsdazi --version 运行失败。" >&2
+  version_out=$("$dir/bin/vpsdazi" --version 2>/dev/null) || {
+    echo "自检失败：$dir/bin/vpsdazi --version 直接运行失败（执行权限/解释器问题）。" >&2
     return 1
   }
   case "$version_out" in
     *"$expect_ver"*) ;;
     *) echo "自检失败：--version 输出「$version_out」不含 $expect_ver。" >&2; return 1 ;;
   esac
-  doctor_out=$(bash "$dir/bin/vpsdazi" doctor 2>&1)
+  doctor_out=$("$dir/bin/vpsdazi" doctor 2>&1)
   doctor_rc=$?
   if [ "$doctor_rc" -ne 0 ]; then
     echo "自检失败：doctor 退出码 $doctor_rc。doctor 输出：" >&2
@@ -569,8 +589,19 @@ restore_links() {
 # 打开菜单前释放（菜单不是安装）。
 acquire_install_lock() {
   command -v flock >/dev/null || die "缺少 flock，停止安装"
+  # 抢锁前先拒绝已存在的软链接目录链（含 --rollback 路径）：
+  # mkdir -p / 打开锁文件都会跟随软链接写穿到别处，必须先查
+  for _lock_d in "$PREFIX" "$PREFIX/lib" "$LIB_DIR"; do
+    if [ -L "$_lock_d" ]; then
+      die "安装目录链含软链接：$_lock_d，拒绝抢锁/安装，没有改动现有安装。先人工核对链接目标。"
+    fi
+    if [ -e "$_lock_d" ] && [ ! -d "$_lock_d" ]; then
+      die "安装目录路径不是目录：$_lock_d，停止安装，没有改动现有安装。"
+    fi
+  done
   (umask 022; mkdir -p "$LIB_DIR") || die "无法创建安装目录"
-  [ ! -L "$LIB_DIR/.install.lock" ] || die "安装锁路径异常"
+  [ ! -L "$LIB_DIR" ] || die "安装目录是软链接：$LIB_DIR，停止安装"
+  [ ! -L "$LIB_DIR/.install.lock" ] || die "安装锁路径异常（锁文件是软链接）"
   exec 9>"$LIB_DIR/.install.lock"
   flock -n 9 || die "另一安装正在进行，请等它完成再重跑"
 }
@@ -726,9 +757,12 @@ check_root_install_dirs() {
 }
 # 安装锁全程持有：先建最小 LIB_DIR 抢锁，再做目录检查/下载/切换，
 # 防两个安装器并发改 current/previous；打开菜单前释放（菜单不是安装）。
+if [ "$TEST_MODE" -eq 0 ] && [ "$(id -u)" -eq 0 ]; then
+  # existing 检查提前到抢锁前：目录链不安全时不先 mkdir/建锁写穿
+  check_root_install_dirs existing
+fi
 acquire_install_lock
 if [ "$TEST_MODE" -eq 0 ] && [ "$(id -u)" -eq 0 ]; then
-  check_root_install_dirs existing
   (umask 022; mkdir -p "$LIB_DIR/versions" "$BIN_DIR") || die "无法创建安装目录"
   check_root_install_dirs all
 else
@@ -897,6 +931,9 @@ if [ -e "$VERSION_DIR" ] || [ -L "$VERSION_DIR" ]; then
   fi
 fi
 if [ -d "$TARGET_DIR" ] && tree_matches_manifest "$TARGET_DIR" "$MANIFEST_FILE"; then
+  # 内容与清单一致后恢复入口执行权限（可能被外部 chmod -x），
+  # 之后自检直接执行验证，不用 bash 绕过
+  chmod +x "$TARGET_DIR/bin/vpsdazi" || die "无法恢复 $TARGET_DIR/bin/vpsdazi 执行权限，停止安装，现有安装未改动。"
   # 目标目录已就绪且校验一致，staging 不需要了
   rm -rf "$STAGING"
   STAGING=""
@@ -963,15 +1000,30 @@ fi
 # 成功后清理既不是 current 也不是 previous 的历史修复/备份目录，
 # 保留的回滚点（previous）绝不删。
 if [ "$ALREADY_CURRENT" -eq 0 ]; then
-  _cur_now=$(readlink "$LIB_DIR/current" 2>/dev/null || echo "")
-  _prev_now=$(readlink "$LIB_DIR/previous" 2>/dev/null || echo "")
-  for _old_dir in "$LIB_DIR"/versions/*.bak-* "$LIB_DIR"/versions/*.repair-*; do
-    [ -d "$_old_dir" ] || continue
-    _old_rel="versions/$(basename "$_old_dir")"
-    [ "$_old_rel" = "$_cur_now" ] && continue
-    [ "$_old_rel" = "$_prev_now" ] && continue
-    rm -rf "$_old_dir"
-  done
+  # current/previous 先规范化再比：绝对路径等写法与相对写法指向
+  # 同一目录时不能误判成历史目录删掉；规范化失败跳过全部删除
+  _cur_raw=$(readlink "$LIB_DIR/current" 2>/dev/null || echo "")
+  _prev_raw=$(readlink "$LIB_DIR/previous" 2>/dev/null || echo "")
+  _cur_now=""; _prev_now=""; _cleanup_ok=1
+  if [ -n "$_cur_raw" ]; then
+    _cur_now=$(normalize_version_target "$_cur_raw") || _cleanup_ok=0
+  else
+    _cleanup_ok=0
+  fi
+  if [ -n "$_prev_raw" ]; then
+    _prev_now=$(normalize_version_target "$_prev_raw") || _cleanup_ok=0
+  fi
+  if [ "$_cleanup_ok" -eq 1 ]; then
+    for _old_dir in "$LIB_DIR"/versions/*.bak-* "$LIB_DIR"/versions/*.repair-*; do
+      [ -d "$_old_dir" ] && [ ! -L "$_old_dir" ] || continue
+      _old_rel="versions/$(basename "$_old_dir")"
+      [ "$_old_rel" = "$_cur_now" ] && continue
+      [ "$_old_rel" = "$_prev_now" ] && continue
+      rm -rf "$_old_dir"
+    done
+  else
+    echo "提醒：current/previous 链接无法规范化核对，跳过历史目录清理（不冒险误删当前/上一版本）。" >&2
+  fi
 fi
 
 if [ "$REPAIRED" -eq 1 ] && [ "$ALREADY_CURRENT" -eq 0 ]; then
