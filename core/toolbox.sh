@@ -3226,6 +3226,7 @@ tool_unit_is_ours() { # svc cmd_name [unit_file]
   _argv=$(tool_unit_execstart_argv "$1" "${3:-}")
   [ -n "$_argv" ] || return 1
   # 带引号/转义的 argv 简单分词会误判，解析不出按自管
+  # shellcheck disable=SC1003 # 匹配字面反斜杠
   case "$_argv" in *'"'*|*"'"*|*'\\'*) return 1 ;; esac
   local _first=1
   for _tok in $_argv; do

@@ -1526,7 +1526,12 @@ printf 'cert\n' > "$V701_TMP/c15-sysroot/etc/x-ui/cert.pem"
 out=$(
   export VPSDAZI_SYSROOT="$V701_TMP/c15-sysroot" VPSDAZI_STATE_DIR="$V701_TMP/c15-state"
   unset VPSDAZI_TEST_XUI_STATE
-  cp() { case "$*" in *cert.pem*) return 1 ;; *) command cp "$@" ;; esac; }
+  cp() {
+    case "$*" in
+      *cert.pem*) return 1 ;;
+      *) command cp "$@" ;;
+    esac
+  }
   tool_history() { :; }
   tool_xui_backup_internal 2>&1; echo "rc=$?"
 )
@@ -1546,7 +1551,12 @@ printf 'cert\n' > "$V701_TMP/c15b-sysroot/etc/x-ui/cert.pem"
 out=$(
   export VPSDAZI_SYSROOT="$V701_TMP/c15b-sysroot" VPSDAZI_STATE_DIR="$V701_TMP/c15b-state"
   unset VPSDAZI_TEST_XUI_STATE
-  cp() { case "$*" in *cert.pem*) return 1 ;; *) command cp "$@" ;; esac; }
+  cp() {
+    case "$*" in
+      *cert.pem*) return 1 ;;
+      *) command cp "$@" ;;
+    esac
+  }
   _tool_xui_backup_cleanup() { echo "拒绝清理（测试模拟清理失败）：$1" >&2; return 1; }
   tool_history() { :; }
   tool_xui_backup_internal 2>&1; echo "rc=$?"

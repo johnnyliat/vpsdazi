@@ -6120,7 +6120,7 @@ _exec_ufw_timed_disable() {
   if ! _exec_has_systemd_run; then return 2; fi
   unit="vpsdazi-ufw-restore-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')-$$"
   hist="$(state_dir)/history.log"
-  local _fired="$(state_dir)/ufw-disable.state.${unit}.fired"
+  local _fired; _fired="$(state_dir)/ufw-disable.state.${unit}.fired"
   rm -f "$(state_dir)/ufw-disable.state".*.fired 2>/dev/null || true
   # D2：原已启用/unknown 不 disable；确证原未启用才自动关闭。
   # B3：触发先落 fired 标记，取消/核查能分辨已触发与未触发。

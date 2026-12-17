@@ -591,6 +591,7 @@ VER=$("$V701_PREFIX/bin/vpsdazi" --version 2>/dev/null); RC=$?
 assert_eq "F1 装好命令可直接执行" "0" "$RC"
 assert_contains "F1 直接执行报版本" "$VER" "1.0.0"
 # 自检不用 bash 绕执行权限（静态断言：self_check/verify 无 bash 入口）
+# shellcheck disable=SC2016,SC2154 # 字面匹配源码
 if sed -n '/^verify_tree()/,/^self_check_dir()/p' "$REPO_DIR/install.sh" | grep -q 'bash "$vdir/bin/vpsdazi"' \
    || sed -n '/^self_check_dir()/,/^switch_current()/p' "$REPO_DIR/install.sh" | grep -q 'bash "$dir/bin/vpsdazi"'; then
   bad "F1 自检直接执行不绕+x"

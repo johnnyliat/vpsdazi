@@ -4957,6 +4957,7 @@ _exec_ssh_listen_check 22 both; rc=$?
 assert_eq "2" "$rc" "7.0.1 C2 both缺v6失败"
 _exec_ssh_listen_check 22 any; rc=$?
 assert_eq "0" "$rc" "7.0.1 C2 any单族通过"
+# shellcheck disable=SC2016,SC2154 # 字面匹配源码
 if grep -q 'listen_mode="${6:-auto}"' core/exec.sh && grep -q 'restart both' core/exec.sh; then ok "7.0.1 C2 restore_verify第六参同口径"; else not_ok "7.0.1 C2 restore_verify第六参同口径"; fi
 # C11 journal小写单位
 reset_case; set_d_defaults
