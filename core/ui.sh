@@ -526,7 +526,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-7.0.2}"
+  echo "${VPSDAZI_VERSION:-7.0.3}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -1355,6 +1355,9 @@ ui_history() {
             echo "清理备份需要管理员权限：先 sudo -i 再运行。没有删除任何备份。"
           elif declare -F state_mutation_lock >/dev/null 2>&1 && [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ] && ! state_mutation_lock; then
             echo "另一个 vpsdazi 正在改系统，没有删除任何备份。"
+          elif [ -z "${_hist_lock_preheld:-}" ] && declare -F _exec_safety_net_gate >/dev/null 2>&1 && ! _exec_safety_net_gate block; then
+            echo "安全网待恢复期间不清理旧备份（可能正是待恢复事务的备份）。没有删除任何备份。"
+            if declare -F state_mutation_unlock >/dev/null 2>&1; then state_mutation_unlock; fi
           else
             # 只释放自己本次取得的锁：进入前已持有则不是自己的
             local _lock_owned=0
@@ -1634,6 +1637,31 @@ ui_hist_target() {
   printf '%s\n' "$path"
 }
 
+# 历史单文件恢复高风险分类（预览与执行共用同一名单，防两处漂移）：
+# 敏感系统文件 + SSH/UFW 入口文件。入口文件直接覆盖只验 sha、不走
+# 安全网，写错就失联；必须走受保护路径（一条龙对应步/快照恢复，
+# 挂安全网+新连接验证）。返回 0=禁止普通覆盖。
+ui_hist_restore_blocked_path() { # orig
+  case "$1" in
+    /etc/shadow|/etc/gshadow|/etc/passwd|/etc/sudoers|/etc/sudoers.d/*|*/authorized_keys|/var/lib/vpsdazi/*|/usr/local/bin/vpsdazi) return 0 ;;
+    /etc/ssh|/etc/ssh/*) return 0 ;;
+    /etc/systemd/system/ssh.socket|/etc/systemd/system/sshd.socket|/etc/systemd/system/ssh.service|/etc/systemd/system/sshd.service) return 0 ;;
+    /etc/systemd/system/ssh.socket.d/*|/etc/systemd/system/sshd.socket.d/*|/etc/systemd/system/ssh.service.d/*|/etc/systemd/system/sshd.service.d/*) return 0 ;;
+    /etc/ufw|/etc/ufw/*|/etc/default/ufw) return 0 ;;
+    /etc/fail2ban|/etc/fail2ban/*|/etc/fstab) return 0 ;;
+  esac
+  return 1
+}
+ui_hist_restore_entry_path() { # orig：SSH/UFW/Fail2ban 入口类（文案区分）
+  case "$1" in
+    /etc/ssh|/etc/ssh/*|/etc/ufw|/etc/ufw/*|/etc/default/ufw) return 0 ;;
+    /etc/fail2ban|/etc/fail2ban/*) return 0 ;;
+    /etc/systemd/system/ssh.socket|/etc/systemd/system/sshd.socket|/etc/systemd/system/ssh.service|/etc/systemd/system/sshd.service) return 0 ;;
+    /etc/systemd/system/ssh.socket.d/*|/etc/systemd/system/sshd.socket.d/*|/etc/systemd/system/ssh.service.d/*|/etc/systemd/system/sshd.service.d/*) return 0 ;;
+  esac
+  return 1
+}
+
 # 预览一份配置备份将覆盖什么，并验证备份文件完整性；不完整返回 1 禁止恢复
 ui_hist_preview_config() {
   local dir="$1" manifest="$1/manifest.tsv"
@@ -1652,10 +1680,14 @@ ui_hist_preview_config() {
     case "$orig" in
       */../*|*/..|/|*//*|*/./*) echo "  清单路径不安全 $orig，已禁止恢复。" >&2; ok=0; continue ;;
     esac
-    case "$orig" in
-      /etc/shadow|/etc/gshadow|/etc/passwd|/etc/sudoers|/etc/sudoers.d/*|*/authorized_keys|/var/lib/vpsdazi/*|/usr/local/bin/vpsdazi)
-        echo "  清单目标是敏感系统文件 $orig，已禁止自动恢复，请人工处理。" >&2; ok=0; continue ;;
-    esac
+    if ui_hist_restore_blocked_path "$orig"; then
+      if ui_hist_restore_entry_path "$orig"; then
+        echo "  清单目标是 SSH/UFW/Fail2ban 高风险入口文件 $orig，禁止普通覆盖（不走安全网写错会失联），已禁止恢复；请走受保护路径：一条龙对应步或快照恢复（挂安全网+新连接验证）。" >&2
+      else
+        echo "  清单目标是敏感系统文件 $orig，已禁止自动恢复，请人工处理。" >&2
+      fi
+      ok=0; continue
+    fi
     # 不信任 manifest 的 dest 列（可被篡改指向任意文件）：源固定推导
     backup_file="$dir$orig"
     if [ -L "$backup_file" ]; then
@@ -1697,11 +1729,16 @@ ui_hist_preview_config() {
 }
 
 ui_hist_restore_config() {
-  # 恢复覆盖系统配置：与一条龙/工具箱同一把修改锁，防并发写冲突
+  # 恢复覆盖系统配置：与一条龙/工具箱同一把修改锁，防并发写冲突；
+  # 安全网待恢复时阻断叠加（只读阻断版，不在此取消）。
   local _owned=0 _rc
   if declare -F state_mutation_lock >/dev/null 2>&1 && [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ]; then
     state_mutation_lock || return 1
     _owned=1
+    if declare -F _exec_safety_net_gate >/dev/null 2>&1 && ! _exec_safety_net_gate block; then
+      state_mutation_unlock
+      return 2
+    fi
   fi
   _ui_hist_restore_config_locked "$@"; _rc=$?
   [ "$_owned" -eq 0 ] || state_mutation_unlock
@@ -1737,9 +1774,17 @@ _ui_hist_restore_config_locked() {
       *) echo "清单里有非绝对路径 $orig，已停止恢复。" >&2; return 1 ;;
     esac
     case "$orig" in
-      */../*|*/..|/|*//*|*/./*|/etc/shadow|/etc/gshadow|/etc/passwd|/etc/sudoers|/etc/sudoers.d/*|*/authorized_keys|/var/lib/vpsdazi/*|/usr/local/bin/vpsdazi)
-        echo "清单路径不安全或敏感 $orig，已停止恢复。" >&2; return 1 ;;
+      */../*|*/..|/|*//*|*/./*)
+        echo "清单路径不安全 $orig，已停止恢复。" >&2; return 1 ;;
     esac
+    if ui_hist_restore_blocked_path "$orig"; then
+      if ui_hist_restore_entry_path "$orig"; then
+        echo "清单目标是 SSH/UFW/Fail2ban 高风险入口文件 $orig，禁止普通覆盖，已停止恢复；请走受保护路径（一条龙对应步/快照恢复）。" >&2
+      else
+        echo "清单目标是敏感系统文件 $orig，已停止恢复。" >&2
+      fi
+      return 1
+    fi
     printf '%s' "${sha:-}" | grep -Eq '^[0-9a-f]{64}$' || { echo "清单校验和不合法 $orig，已停止恢复。" >&2; return 1; }
     backup_file="$dir$orig"
     [ -L "$backup_file" ] && { echo "备份源是符号链接 $orig，已停止恢复。" >&2; return 1; }
@@ -1892,7 +1937,7 @@ ui_hist_export_report() {
 ui_hist_ssh_restore() {
   echo "== 限时自动恢复状态（SSH 与 UFW 安全网）=="
   local f unit module armed deadline now remain any=0 ans="" rc label
-  for f in "$(state_dir)"/ssh-restore*.state "$(state_dir)/ufw-disable.state"; do
+  for f in "$(state_dir)"/ssh-restore*.state "$(state_dir)/ufw-disable.state" "$(state_dir)/ufw-ipv6-guard.state"; do
     [ -f "$f" ] || [ -L "$f" ] || continue
     any=1
     unit=$(sed -n 's/^unit=//p' "$f" 2>/dev/null | head -n1)
@@ -1904,7 +1949,11 @@ ui_hist_ssh_restore() {
       if [ "$now" -ge "$deadline" ]; then remain="已过恢复时刻，可能已自动恢复或正在恢复"
       else remain="待自动恢复"; fi ;;
     esac
-    case "$f" in */ufw-disable.state) label="UFW 自动关闭" ;; *) label="SSH 自动恢复" ;; esac
+    case "$f" in
+      */ufw-disable.state) label="UFW 自动关闭" ;;
+      */ufw-ipv6-guard.state) label="UFW IPV6 切换保护" ;;
+      *) label="SSH 自动恢复" ;;
+    esac
     echo "$label｜模块：${module:-无法确认}｜启动：${armed:-无法确认}｜状态：$remain｜定时器：${unit:-无法确认}.timer（状态文件 $f）"
     if [ -n "$unit" ] && command -v systemctl >/dev/null 2>&1; then
       echo "定时器实际状态：$(ui_zh_value "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)")；恢复 service 状态：$(ui_zh_value "$(systemctl is-active "${unit}.service" 2>/dev/null | head -n1)")"
@@ -1917,6 +1966,10 @@ ui_hist_ssh_restore() {
     fi
     # Legacy state stores the rollback ports, not the intended committed target.
     # A fresh login to the OLD port cannot authorize committing a pending migration.
+    if [ "$module" = ufw-ipv6 ]; then
+      echo "这是 IPV6 切换保护：到点自动把 UFW 恢复到切换前状态，不能凭登录证据提前取消。等它自动恢复完成后再继续；不要单独停止 timer。"
+      continue
+    fi
     if [ "$module" = ssh-port ] || [ "$module" = ssh-port-close ]; then
       echo "端口迁移事务尚未结束，当前记录不能证明最终目标入口。自动恢复完成复检未通过（${_EXEC_SAFETY_STALE_REASON:-原因无法确认}），保留自动恢复；等恢复完成并复检通过后重新迁移。"
       continue

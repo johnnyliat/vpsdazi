@@ -1,4 +1,4 @@
-<h1 align="center">VPS搭子 · vpsdazi</h1>
+<h1 align="center">VPS搭子 · VPSDAZI</h1>
 
 <p align="center">
   <a href="https://github.com/johnnyliat/vpsdazi/actions/workflows/ci.yml"><img src="https://github.com/johnnyliat/vpsdazi/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
@@ -11,8 +11,11 @@
   面向 Debian / Ubuntu 的开源中文工具箱，按需配置，随用随开。
 </p>
 
-<p align="center">
-  <a href="docs/beginner-guide.md">新手指南</a> · <a href="docs/recovery-guide.md">备份与恢复</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/johnnyliat/vpsdazi/issues">问题反馈</a>
+<p align="center"><img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="460"><br>
+  <a href="docs/beginner-guide.md"><img src="https://img.shields.io/badge/%E6%96%B0%E6%89%8B%E6%8C%87%E5%8D%97-1f2430?style=flat&logo=bookstack&logoColor=38bdf8" alt="新手指南" width="106" /></a>&nbsp;
+  <a href="docs/recovery-guide.md"><img src="https://img.shields.io/badge/%E5%A4%87%E4%BB%BD%E4%B8%8E%E6%81%A2%E5%A4%8D-1f2430?style=flat&logo=icloud&logoColor=818cf8" alt="备份与恢复" width="120" /></a>&nbsp;
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/%E6%9B%B4%E6%96%B0%E8%AE%B0%E5%BD%95-1f2430?style=flat&logo=git&logoColor=fb923c" alt="更新记录" width="106" /></a>&nbsp;
+  <a href="https://github.com/johnnyliat/vpsdazi/issues"><img src="https://img.shields.io/badge/%E9%97%AE%E9%A2%98%E5%8F%8D%E9%A6%88-1f2430?style=flat&logo=github&logoColor=facc15" alt="问题反馈" width="106" /></a>
 </p>
 
 ---
@@ -26,14 +29,6 @@ bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/inst
 ```
 
 安装完成后进入主菜单，以后直接输入 `vpsdazi` 就能打开。
-
-```text
-[1] VPS 新机一条龙优化
-[2] VPS 常用脚本大合集
-[3] VPS 日常运维命令集
-
-[0] 退出    [U] 卸载
-```
 
 刚买的 VPS，建议从 `[1]` 开始。普通选择回车即可，不想改的项目可以跳过；SSH 等重要改动会单独确认。
 

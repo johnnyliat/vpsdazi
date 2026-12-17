@@ -10,7 +10,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT BASH_ENV ENV CDPATH GLOBIGNORE IFS TMPDIR
 
-VPSDAZI_VERSION="7.0.2"
+VPSDAZI_VERSION="7.0.3"
 # 找到程序所在目录，支持从仓库直接运行和安装后运行
 # 一行安装后命令是软链接，先解析真实路径再找程序目录
 SELF="$0"
@@ -318,6 +318,12 @@ cmd_doctor() {
   else
     echo "UFW 自动关闭：无待触发"
   fi
+  if [ -f "$(state_dir)/ufw-ipv6-guard.state" ]; then
+    _unit=$(sed -n 's/^unit=//p' "$(state_dir)/ufw-ipv6-guard.state" | head -n1)
+    echo "UFW IPV6 切换保护待恢复（5 分钟保护 timer ${_unit:-未知}；到点自动把 UFW 恢复到切换前状态，不能凭登录证据提前取消，不要只停 timer。等它自动恢复完成后再叠加改动）"
+  else
+    echo "UFW IPV6 切换保护：无待触发"
+  fi
   if ! command -v ss >/dev/null 2>&1 || ! _ss_out=$(ss -nlt 2>/dev/null); then
     echo "iperf3 5201：无法确认（ss 不可用或失败），不要当成未监听；手动 ss -nltp | grep 5201 复核"
   elif printf '%s\n' "$_ss_out" | grep -Eq ':5201[[:space:]]'; then
@@ -378,7 +384,7 @@ cmd_doctor() {
 # 安全网倒计时检查：输出正在倒计时的 unit 名，无则输出空。
 _uninstall_safety_unit() { # $1=状态目录；有任一安全网状态即输出标识
   local _sf _unit
-  for _sf in "$1"/ssh-restore-*.state "$1/ufw-disable.state"; do
+  for _sf in "$1"/ssh-restore-*.state "$1/ufw-disable.state" "$1/ufw-ipv6-guard.state"; do
     [ -f "$_sf" ] || [ -L "$_sf" ] || continue
     _unit=$(sed -n 's/^unit=//p' "$_sf" 2>/dev/null | head -n1)
     # state 存在即待恢复：timer inactive/查不到/deadline 过期都

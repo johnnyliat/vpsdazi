@@ -1060,9 +1060,10 @@ out=$(
 case "$out" in *"rc=2"*) ok "C3 磁盘98%vnstat未记账需写盘仍拦" ;; *) bad "C3 磁盘98%vnstat未记账需写盘仍拦（$out）" ;; esac
 D_DISK_USED_PCT="20"; D_DISK_FREE_GB="20"
 
-# C4 acme 普通/泛域名分目录（含根域的泛域名也进 wildcard 目录）
+# C4 acme 普通/泛域名分目录（泛域名用 _. 目录，与普通域名
+# wildcard.example.com 不撞；含根域的泛域名也进 _. 目录）
 out=$(tool_acme_certdir_name example.com); [ "$out" = "example.com" ] && ok "C4 普通域名目录" || bad "C4 普通域名目录（$out）"
-out=$(tool_acme_certdir_name '*.example.com'); [ "$out" = "wildcard.example.com" ] && ok "C4 泛域名wildcard目录" || bad "C4 泛域名wildcard目录（$out）"
+out=$(tool_acme_certdir_name '*.example.com'); [ "$out" = "_.example.com" ] && ok "C4 泛域名下划线目录" || bad "C4 泛域名下划线目录（$out）"
 if grep -q 'wildcard\.' "$ROOT/core/toolbox.sh" && grep -q '覆盖.*已有证书\|已有证书.*覆盖' "$ROOT/core/toolbox.sh"; then ok "C4 同目录覆盖前确认文案"; else bad "C4 同目录覆盖前确认文案"; fi
 
 # C5 参数引号感知解析：单双引号/转义/未闭合拒绝/%q回显/删除词逐词

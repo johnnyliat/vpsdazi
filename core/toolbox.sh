@@ -80,9 +80,10 @@ tool_history() {
   fi
 }
 
-# iperf3 守护：tcpfit 会装 iperf3，apt 可能询问/启用守护服务，5201 无鉴权
-# 谁都能连上刷流量。tcpfit 前记录原状态，跑后只停本次新启的服务，
-# 用户原有在跑/已启用的不动。测试模式用 fixture 注入状态并记录动作。
+# iperf3 守护：tcpfit/netquality/iperf3 独立入口都会装 iperf3，
+# apt 可能询问/启用守护服务，5201 无鉴权谁都能连上刷流量。
+# 运行前记录原状态，跑后只停本次新启的服务，用户原有在跑/
+# 已启用的不动。测试模式用 fixture 注入状态并记录动作。
 TOOL_IPERF3_BEFORE_ENABLED=""; TOOL_IPERF3_BEFORE_ACTIVE=""; TOOL_IPERF3_BEFORE_LISTEN=""
 tool_iperf3_state() { # enabled|active|listen -> yes/no/unknown
   if [ "${VPSDAZI_TEST_MODE:-}" = 1 ]; then
@@ -129,6 +130,37 @@ _tool_iperf3_depth_set() { # <新计数>
     printf '%s\n' "$1" > "$TOOL_IPERF3_GUARD_DEPTH_FILE" 2>/dev/null || true
   fi
 }
+# iperf3 包状态：installed|not-installed|unknown。包未装时 systemctl
+# 查不到 unit、状态是 unknown，与「装了但状态查不清」必须分开：
+# 前者运行前 enabled/active 记 no（本次新启的守护才停得掉），
+# 后者保持 unknown（分不清原有还是新启，不自动停）。
+# dpkg-query 明确报无此包、或只有配置文件残留（config-files，
+# 程序与 unit 已不在）算 not-installed；其它失败一律 unknown。
+tool_iperf3_pkg_state() {
+  if [ "${VPSDAZI_TEST_MODE:-}" = 1 ]; then
+    case "${VPSDAZI_TEST_IPERF3_PKG:-}" in
+      installed|not-installed|unknown) printf '%s' "$VPSDAZI_TEST_IPERF3_PKG"; return 0 ;;
+      auto) ;; # 测试里走真实（假）dpkg-query 解析
+      *) printf 'unknown'; return 0 ;;
+    esac
+  fi
+  command -v dpkg-query >/dev/null 2>&1 || { printf 'unknown'; return 0; }
+  local _out _err _rc
+  _err=$(mktemp 2>/dev/null) || { printf 'unknown'; return 0; }
+  _out=$(LC_ALL=C dpkg-query -W -f='${Status}' -- iperf3 2>"$_err"); _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    if grep -q 'no packages found' "$_err" 2>/dev/null; then
+      rm -f "$_err"; printf 'not-installed'; return 0
+    fi
+    rm -f "$_err"; printf 'unknown'; return 0
+  fi
+  rm -f "$_err"
+  case "$_out" in
+    "install ok installed") printf 'installed' ;;
+    *"config-files"*) printf 'not-installed' ;;
+    *) printf 'unknown' ;;
+  esac
+}
 tool_iperf3_guard_begin() {
   local _depth
   _depth=$(_tool_iperf3_depth_get)
@@ -145,6 +177,14 @@ tool_iperf3_guard_begin() {
   TOOL_IPERF3_BEFORE_ACTIVE=$(tool_iperf3_state active)
   # shellcheck disable=SC2034 # 记录原监听状态供结果说明/断言
   TOOL_IPERF3_BEFORE_LISTEN=$(tool_iperf3_state listen)
+  # 包确认未安装时 unit 不存在，unknown 不是「原有服务查不清」：
+  # enabled/active 记 no，本次安装新启的守护收尾时能停掉。
+  # 已明确 yes/no 的不覆盖（手工 unit 等原有状态照实保留）；
+  # listen 不动（5201 已被别的程序占着时仍按原有监听处理）。
+  if [ "$(tool_iperf3_pkg_state)" = "not-installed" ]; then
+    [ "$TOOL_IPERF3_BEFORE_ENABLED" = "unknown" ] && TOOL_IPERF3_BEFORE_ENABLED=no
+    [ "$TOOL_IPERF3_BEFORE_ACTIVE" = "unknown" ] && TOOL_IPERF3_BEFORE_ACTIVE=no
+  fi
   # 预设 debconf 不启守护 + 非交互，tcpfit 装 iperf3 时不弹问、不自启
   if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v debconf-set-selections >/dev/null 2>&1; then
     echo "iperf3 iperf3/start_daemon boolean false" | debconf-set-selections 2>/dev/null || true
@@ -164,15 +204,18 @@ tool_iperf3_guard_end() {
   TOOL_IPERF3_GUARD_ACTIVE=""
   local now_e now_a now_l
   now_e=$(tool_iperf3_state enabled); now_a=$(tool_iperf3_state active); now_l=$(tool_iperf3_state listen)
-  if [ "$TOOL_IPERF3_BEFORE_ACTIVE" = yes ] || [ "$TOOL_IPERF3_BEFORE_ENABLED" = yes ] \
-     || [ "$TOOL_IPERF3_BEFORE_LISTEN" = yes ]; then
+  # 运行前服务已启用/在跑才是原有服务不动；只是 5201 被别的
+  # 程序占着（listen=yes 但 enabled/active=no）不等于 iperf3
+  # 原有，本次新启的服务仍须 disable，不能借占用放行常驻。
+  if [ "$TOOL_IPERF3_BEFORE_ACTIVE" = yes ] || [ "$TOOL_IPERF3_BEFORE_ENABLED" = yes ]; then
     echo "iperf3：运行前已存在（enabled=$TOOL_IPERF3_BEFORE_ENABLED active=$TOOL_IPERF3_BEFORE_ACTIVE listen=$TOOL_IPERF3_BEFORE_LISTEN），是你原有的服务，没有动它。5201 无鉴权，不用时建议 systemctl disable --now iperf3 关闭。"
     return 0
   fi
-  # 运行前三态有 unknown：分不清现在的是原有还是本次新启，不自动停
-  # （停错原有服务比留警告更糟）；只有现在三态全 no 才能报未监听。
-  if [ "$TOOL_IPERF3_BEFORE_ENABLED" != no ] || [ "$TOOL_IPERF3_BEFORE_ACTIVE" != no ] \
-     || [ "$TOOL_IPERF3_BEFORE_LISTEN" != no ]; then
+  # 运行前 enabled/active 有 unknown：分不清现在的是原有还是本次
+  # 新启，不自动停（停错原有服务比留警告更糟）；只有现在三态
+  # 全 no 才能报未监听。listen unknown 不单独阻断：服务两态
+  # 确证 no->yes 已能判定本次新启。
+  if [ "$TOOL_IPERF3_BEFORE_ENABLED" != no ] || [ "$TOOL_IPERF3_BEFORE_ACTIVE" != no ]; then
     if [ "$now_e" = no ] && [ "$now_a" = no ] && [ "$now_l" = no ]; then
       echo "iperf3 测速服务：已检查，5201 未监听、不常驻。"
       return 0
@@ -181,22 +224,35 @@ tool_iperf3_guard_end() {
     tool_history iperf3-guard "运行前状态无法确认，未自动停 iperf3"
     return 1
   fi
-  if [ "$now_e" = yes ] || [ "$now_a" = yes ] || [ "$now_l" = yes ]; then
+  # 运行前服务确证未启用未运行：现在启用/在跑即本次新启，停掉；
+  # 只有 listen 新出现而服务没启，可能是别的程序，警告不乱停。
+  if [ "$now_e" = yes ] || [ "$now_a" = yes ]; then
     if [ "${VPSDAZI_TEST_MODE:-}" = 1 ]; then
       local _stop_result="${VPSDAZI_TEST_IPERF3_STOP_RESULT:-no}"
-      VPSDAZI_TEST_IPERF3_ENABLED="$_stop_result"; VPSDAZI_TEST_IPERF3_ACTIVE="$_stop_result"; VPSDAZI_TEST_IPERF3_LISTEN="$_stop_result"
+      VPSDAZI_TEST_IPERF3_ENABLED="$_stop_result"; VPSDAZI_TEST_IPERF3_ACTIVE="$_stop_result"
+      # 运行前 5201 已被占用时停 iperf3 服务不影响占用者，listen 保持
+      [ "$TOOL_IPERF3_BEFORE_LISTEN" = yes ] || VPSDAZI_TEST_IPERF3_LISTEN="$_stop_result"
       export VPSDAZI_TEST_IPERF3_ENABLED VPSDAZI_TEST_IPERF3_ACTIVE VPSDAZI_TEST_IPERF3_LISTEN
     else
       systemctl disable --now iperf3 >/dev/null 2>&1 || true
     fi
-    # 成功只认停后三态全 no；任一 yes 是仍在，任一 unknown 是无法确认
     now_e=$(tool_iperf3_state enabled); now_a=$(tool_iperf3_state active); now_l=$(tool_iperf3_state listen)
-    if [ "$now_e" = no ] && [ "$now_a" = no ] && [ "$now_l" = no ]; then
-      tool_history iperf3-guard "stop+disable 本次新启 iperf3，5201 已关闭"
-      echo "iperf3 测速服务：已检查，本次新启的已关闭，5201 未监听、不常驻。"
-      return 0
+    if [ "$now_e" = no ] && [ "$now_a" = no ]; then
+      if [ "$now_l" = no ]; then
+        tool_history iperf3-guard "stop+disable 本次新启 iperf3，5201 已关闭"
+        echo "iperf3 测速服务：已检查，本次新启的已关闭，5201 未监听、不常驻。"
+        return 0
+      fi
+      if [ "$now_l" = yes ] && [ "$TOOL_IPERF3_BEFORE_LISTEN" = yes ]; then
+        tool_history iperf3-guard "stop+disable 本次新启 iperf3，5201 仍为运行前已有监听"
+        echo "iperf3 测速服务：本次新启的已关闭、不常驻；5201 仍被运行前已有的监听占用（不是本次 iperf3 服务），没有动它，确认不用后手动核对占用进程。"
+        return 0
+      fi
+      echo "警告：iperf3 本次新启的服务已关闭，但 5201 监听状态为 $now_l（运行前 listen=$TOOL_IPERF3_BEFORE_LISTEN），不要当成 5201 未监听；手动 ss -nltp | grep 5201 复核占用进程。"
+      tool_history iperf3-guard "关闭本次新启 iperf3 后 5201 监听仍在/无法确认"
+      return 1
     fi
-    if [ "$now_e" = yes ] || [ "$now_a" = yes ] || [ "$now_l" = yes ]; then
+    if [ "$now_e" = yes ] || [ "$now_a" = yes ]; then
       echo "警告：iperf3 本次新启后自动关闭未完全成功（enabled=$now_e active=$now_a listen=$now_l），5201 可能仍在监听（无鉴权，谁都能刷流量）。请手动执行 systemctl disable --now iperf3 后用 ss -nltp | grep 5201 复核。"
       tool_history iperf3-guard "关闭本次新启 iperf3 失败，5201 仍监听"
       return 1
@@ -205,9 +261,18 @@ tool_iperf3_guard_end() {
     tool_history iperf3-guard "关闭本次新启 iperf3 后状态无法确认"
     return 1
   fi
-  if [ "$now_e" = no ] && [ "$now_a" = no ] && [ "$now_l" = no ]; then
-    echo "iperf3 测速服务：已检查，5201 未监听、不常驻。"
-    return 0
+  if [ "$now_e" = no ] && [ "$now_a" = no ]; then
+    if [ "$now_l" = no ]; then
+      echo "iperf3 测速服务：已检查，5201 未监听、不常驻。"
+      return 0
+    fi
+    if [ "$now_l" = yes ] && [ "$TOOL_IPERF3_BEFORE_LISTEN" = yes ]; then
+      echo "iperf3 测速服务：本次没有新启 iperf3 服务；5201 是运行前已有的监听占用，没有动它，确认不用后手动核对占用进程。"
+      return 0
+    fi
+    echo "警告：5201 现在有监听（运行前 listen=$TOOL_IPERF3_BEFORE_LISTEN）但 iperf3 服务未启用未运行，可能是别的程序在占，不要当成 iperf3 已关闭；手动 ss -nltp | grep 5201 复核。"
+    tool_history iperf3-guard "5201 监听来源无法确认，未自动停"
+    return 1
   fi
   echo "iperf3 测速服务：状态无法确认（enabled=$now_e active=$now_a listen=$now_l），不要当成 5201 未监听；手动 ss -nltp | grep 5201 复核。"
   return 1
@@ -869,7 +934,7 @@ tool_pkg_for() {
   esac
 }
 
-tool_run_pkg_tool() {
+_tool_run_pkg_tool_inner() {
   local id="$1"; shift
   if ! tool_is_tty; then
     echo "$id 是交互式工具，需要在终端里运行；当前不是交互终端，已拒绝执行。" >&2
@@ -1053,6 +1118,24 @@ tool_run_pkg_tool() {
   local rc=$?
   tool_history run "$id exit=$rc"
   return "$rc"
+}
+
+# 发行版包工具入口：iperf3 独立入口同样走守护（装包可能启用
+# 5201 守护服务，与 tcpfit 入口同一口径）：begin 在装包之前，
+# 内层任何返回路径（装包失败/参数拒绝/运行结束）都 end 收尾；
+# 客户端本身成功但守护清理未确认时整体返回失败，不假成功。
+tool_run_pkg_tool() {
+  # 非交互终端内层直接拒绝、不会装包，不需要 guard 收尾输出
+  if [ "${1:-}" != "iperf3" ] || ! tool_is_tty; then
+    _tool_run_pkg_tool_inner "$@"
+    return $?
+  fi
+  tool_iperf3_guard_begin
+  _tool_run_pkg_tool_inner "$@"
+  local _rc=$? _guard_rc=0
+  tool_iperf3_guard_end; _guard_rc=$?
+  if [ "$_rc" -eq 0 ] && [ "$_guard_rc" -ne 0 ]; then return 1; fi
+  return "$_rc"
 }
 
 # ---------- 官方入口登记表 ----------
@@ -1488,18 +1571,35 @@ tool_xui_ensure_sqlite3() {
 # 备份内部实现：$1=ask 时先确认。成功后 TOOL_XUI_LAST_BACKUP 为备份目录。
 TOOL_XUI_LAST_BACKUP=""
 # 恢复文件原子安装：源/目标软链接拒绝，临时文件+chmod+mv+cmp 验证。
+# P1-05：覆盖前记目标 UID:GID（新建文件跟随目标目录属主，如
+# wal/shm/cert），mv 前 chown、mv 后核验属主；属主读不到/设不上
+# 一律失败不覆盖，不把服务用户的文件悄悄变成 root 属主。
 tool_xui_install_file() { # src dst mode
-  local src="$1" dst="$2" mode="${3:-600}" tmp
+  local src="$1" dst="$2" mode="${3:-600}" tmp owner cur_owner
   if [ -L "$src" ] || [ ! -f "$src" ]; then echo "拒绝：源文件是软链接或不存在：$src" >&2; return 1; fi
   if [ -L "$dst" ] || [ -L "$(dirname "$dst")" ]; then echo "拒绝：目标或其目录是软链接，不写穿：$dst" >&2; return 1; fi
   mkdir -p "$(dirname "$dst")" || return 1
   [ -L "$(dirname "$dst")" ] && { echo "拒绝：目标目录是软链接：$(dirname "$dst")" >&2; return 1; }
+  if [ -e "$dst" ]; then
+    owner=$(stat -c '%u:%g' "$dst" 2>/dev/null || stat -f '%u:%g' "$dst" 2>/dev/null)
+  else
+    owner=$(stat -c '%u:%g' "$(dirname "$dst")" 2>/dev/null || stat -f '%u:%g' "$(dirname "$dst")" 2>/dev/null)
+  fi
+  case "$owner" in
+    [0-9]*:[0-9]*) ;;
+    *) echo "拒绝：目标属主读不到（$dst），不覆盖以免丢属主。" >&2; return 1 ;;
+  esac
   tmp=$(mktemp "$(dirname "$dst")/.vpsdazi-xui.XXXXXX") || return 1
-  if ! cp "$src" "$tmp" || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$dst"; then
+  if ! cp "$src" "$tmp" || ! chmod "$mode" "$tmp" || ! chown "$owner" "$tmp"; then
+    rm -f "$tmp"; echo "恢复失败：$dst 复制/权限/属主（应 $owner）设置失败，未覆盖。" >&2; return 1
+  fi
+  if ! mv -f "$tmp" "$dst"; then
     rm -f "$tmp"; return 1
   fi
   cmp -s "$src" "$dst" || return 1
   [ "$(stat -c '%a' "$dst" 2>/dev/null)" = "$mode" ] || return 1
+  cur_owner=$(stat -c '%u:%g' "$dst" 2>/dev/null || stat -f '%u:%g' "$dst" 2>/dev/null)
+  [ "$cur_owner" = "$owner" ] || { echo "恢复验证失败：$dst 属主应 $owner 实际 ${cur_owner:-读不到}。" >&2; return 1; }
   return 0
 }
 # 数据库整组恢复（db+wal+shm）：有 WAL 且 sqlite3 在场先在临时目录
@@ -1933,8 +2033,36 @@ _tool_xui_restart_if_was_active() { # $1=was_active(1/0)
   echo "警告：尝试按原状态拉回 x-ui 未验证运行，请手动 systemctl start x-ui 后 systemctl status x-ui 核对。" >&2
   return 1
 }
-tool_xui_restore_dir() {
+# P1-10：事务锁下沉到恢复入口本身，历史选备份直达也不绕锁；
+# 已持锁（一条龙/工具箱内层）重入沿用外层锁，不重复取/放。
+tool_xui_restore_dir() { # dir
+  local _owned=0 _rc=0
+  if declare -F state_mutation_lock >/dev/null 2>&1 \
+     && [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ]; then
+    state_mutation_lock || return 1
+    _owned=1
+    # 取锁后查安全网阻断（与 tool_run 同口径）；已持锁=外层入口已 gate
+    if declare -F _exec_safety_net_gate >/dev/null 2>&1 \
+       && ! _exec_safety_net_gate block; then
+      state_mutation_unlock
+      echo "安全网待恢复，未恢复 3x-ui 备份。" >&2
+      return 2
+    fi
+  fi
+  _tool_xui_restore_dir_locked "$@"; _rc=$?
+  [ "$_owned" -eq 0 ] || state_mutation_unlock
+  return "$_rc"
+}
+_tool_xui_restore_dir_locked() {
   local dir="$1"
+  # 历史选备份可直达本函数（绕过 tool_run）：安全网待恢复时阻断
+  # 叠加恢复。锁已持有（一条龙/工具箱内层）不重复查，入口已 gate。
+  if [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ] \
+     && declare -F _exec_safety_net_gate >/dev/null 2>&1 \
+     && ! _exec_safety_net_gate block; then
+    echo "安全网待恢复，未恢复 3x-ui 备份。" >&2
+    return 2
+  fi
   # 软链接先拒绝（确认/备份现状/停服之前）：源 cfg/cert/db 与目标
   # etc/cfg/cert 任一是链接都不恢复，不写穿到别处。
   local _src_db="$dir/etc-x-ui/x-ui.db" _f
@@ -2036,7 +2164,12 @@ tool_xui_restore_dir() {
   if [ "$restore_ok" -eq 1 ] && [ "$was_active" -eq 0 ]; then
     echo "x-ui 原来已确认停止，恢复后保持停止，没有擅自启动；需要时手动 systemctl start x-ui。"
   fi
-  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$was_active" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+  # P1-04：部分恢复（数据库/cfg/cert 任一没装好）绝不启动，
+  # 不在残缺文件上跑服务；直接走下面退回现状备份。
+  if [ "$restore_ok" -ne 1 ] && [ "$was_active" -eq 1 ]; then
+    echo "恢复未完整（部分恢复），不启动 x-ui，避免在残缺数据库/配置上运行。" >&2
+  fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$restore_ok" -eq 1 ] && [ "$was_active" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
     systemctl start x-ui || restore_ok=0
     # 有界轮询等 active（慢机 2 秒不够会误判回滚），最多 15 秒
     local _xw=0
@@ -2069,9 +2202,21 @@ tool_xui_restore_dir() {
           probe_host="[$panel_listen]" ;;
         *) probe_host="$panel_listen" ;;
       esac
-      if [ -n "$xpid" ] && command -v ss >/dev/null 2>&1; then
-        owned=$(ss -tlnp 2>/dev/null | grep -F "pid=$xpid," || true)
-      fi
+      # x-ui 进程 active 后还要数秒才绑面板端口（慢机更久），有界轮询
+      # 最多 30 秒等主进程自己的监听出现，只查一次会误判验收失败回滚。
+      local _xwait=0
+      while [ "$_xwait" -lt 30 ]; do
+        if [ -z "$xpid" ]; then
+          xpid=$(systemctl show -p MainPID --value x-ui 2>/dev/null | tr -d ' ')
+          case "$xpid" in ''|*[!0-9]*|0) xpid="" ;; esac
+        fi
+        if [ -n "$xpid" ] && command -v ss >/dev/null 2>&1; then
+          owned=$(ss -tlnp 2>/dev/null | grep -F "pid=$xpid," || true)
+        fi
+        [ -n "$owned" ] && break
+        [ "$(systemctl is-active x-ui 2>/dev/null)" = "active" ] || break
+        sleep 1; _xwait=$((_xwait + 1))
+      done
       if [ -z "$xpid" ] || [ -z "$owned" ]; then
         echo "验收未通过：没核对到 x-ui 主进程（PID ${xpid:-未知}）拥有的监听端口（别人的监听不算）。" >&2
         restore_ok=0
@@ -2147,7 +2292,13 @@ tool_xui_restore_dir() {
         [ -f "$f" ] || continue
         tool_xui_install_file "$f" "$etc_dst/$(basename "$f")" 600 2>/dev/null || rb_state="failed-rollback-incomplete"
       done
-      if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$was_active" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+      # 同 P1-04：回滚文件未完整退回也不启动，不在残缺文件上跑
+      if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$was_active" -eq 1 ] \
+         && [ "$rb_state" != "failed-rolled-back-verified" ]; then
+        echo "回滚未完整，不启动 x-ui；现状备份在 $pre_restore，请人工核对文件后再手动 systemctl start x-ui。" >&2
+      fi
+      if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$was_active" -eq 1 ] \
+         && [ "$rb_state" = "failed-rolled-back-verified" ] && command -v systemctl >/dev/null 2>&1; then
         systemctl start x-ui || rb_state="failed-rollback-incomplete"
         local _rw=0
         while [ "$_rw" -lt 15 ] && [ "$(systemctl is-active x-ui 2>/dev/null)" != "active" ]; do
@@ -2621,15 +2772,25 @@ tool_run_external() {
   # tool_run_tty 里的规范化会被 env -i 的 TERM=dumb 覆盖，
   # whiptail/clear 直接失败退出（真机实证 HardwareQuality 静默退出码 1）。
   case "${TERM:-}" in ''|unknown|dumb) TERM=xterm-256color; export TERM ;; esac
+  # iperf3 守护：tcpfit 会装 iperf3、netquality 依赖含 iperf3，
+  # 补依赖/运行前先记录原状态，任何失败返回路径都收尾清理。
+  local _iperf_guard=0
+  case "$id" in tcpfit|netquality) tool_iperf3_guard_begin; _iperf_guard=1 ;; esac
   # 先静默补必要依赖（含 curl），不卡在缺命令上
-  tool_ensure_deps "$id" || return 1
+  if ! tool_ensure_deps "$id"; then
+    [ "$_iperf_guard" -eq 1 ] && tool_iperf3_guard_end
+    return 1
+  fi
   if ! command -v curl >/dev/null 2>&1; then
     echo "没有 curl，无法下载官方脚本，未执行。" >&2
+    [ "$_iperf_guard" -eq 1 ] && tool_iperf3_guard_end
     return 1
   fi
   local tmpdir script rc script_name
   tmpdir=$(mktemp -d "$(tool_tmp_base "$id")/vpsdazi-tool.XXXXXX") || {
-    echo "无法创建临时目录，未执行。" >&2; return 1; }
+    echo "无法创建临时目录，未执行。" >&2
+    [ "$_iperf_guard" -eq 1 ] && tool_iperf3_guard_end
+    return 1; }
   script_name=$(basename "$url")
   case "$script_name" in *.sh) ;; *) script_name="entry.sh" ;; esac
   script="$tmpdir/$script_name"
@@ -2637,10 +2798,10 @@ tool_run_external() {
     echo "下载失败：$url，未执行任何第三方代码。" >&2
     rm -rf "$tmpdir"
     tool_history run "$id download-failed"
+    [ "$_iperf_guard" -eq 1 ] && tool_iperf3_guard_end
     return 1
   fi
   chmod 700 "$tmpdir" 2>/dev/null || true
-  [ "$id" = tcpfit ] && tool_iperf3_guard_begin
   # args_str 只含官方交互选择符（如 -I），按空格拆分
   local IFS=$' \t\n'
   local -a run_args=()
@@ -2701,9 +2862,11 @@ tool_run_external() {
     rc=$?
   fi
   rm -rf "$tmpdir"
-  [ "$id" = tcpfit ] && tool_iperf3_guard_end
+  local _guard_rc=0
+  if [ "$_iperf_guard" -eq 1 ]; then tool_iperf3_guard_end; _guard_rc=$?; fi
   tool_history run "$id exit=$rc"
   echo "$id 已结束，退出码 $rc。"
+  if [ "$rc" -eq 0 ] && [ "$_guard_rc" -ne 0 ]; then return 1; fi
   return "$rc"
 }
 
@@ -3973,7 +4136,7 @@ tool_docker() {
   mkdir -p "$log_dir" 2>/dev/null || log_dir="${TMPDIR:-/tmp}"
   docker_log=$(mktemp "$log_dir/apt-install-docker.XXXXXX.log") && chmod 600 "$docker_log"
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
-  if ! apt-get -o DPkg::Lock::Timeout=60 update >"$docker_log" 2>&1; then echo "刷新软件源失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 刷新软件源，日志 $docker_log"; return 1; fi
+  if ! apt-get -o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update >"$docker_log" 2>&1; then echo "刷新软件源失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 刷新软件源，日志 $docker_log"; return 1; fi
   # 装前先模拟：发现要卸载已有包立即中止，搭子不自动卸载任何包
   local _sim_out _sim_rc=0
   _sim_out=$(tool_apt_sim_removals ca-certificates curl gnupg 2>>"$docker_log") || _sim_rc=$?
@@ -4028,7 +4191,7 @@ tool_docker() {
     tool_history docker "install-failed 写源文件，已回滚源"
     return 1
   fi
-  if ! apt-get -o DPkg::Lock::Timeout=60 update >>"$docker_log" 2>&1; then
+  if ! apt-get -o DPkg::Lock::Timeout=60 -o APT::Update::Error-Mode=any update >>"$docker_log" 2>&1; then
     echo "刷新 Docker 软件源失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2
     if _tool_docker_rollback_sources "$list_file" "$list_bak" "$key_file" "$key_bak"; then
       echo "已回滚 Docker 源文件到写前状态；已装的前置包不自动卸载。" >&2
@@ -4245,12 +4408,16 @@ tool_acme_perm_cmd() {
     printf 'chmod 700 %s && chmod 600 %s && chmod 644 %s' "$qd" "$qk" "$qf"
   fi
 }
-# 证书部署目录名：普通域名用域名本身，泛域名用 wildcard.<根域>，
-# 两者分目录互不覆盖；含根域的泛域名证书同样进 wildcard 目录
-# （它签的是泛域名那张，根域只是附带名字）。
+# 证书部署目录名：普通域名用域名本身，泛域名用 _.<根域>（与
+# acme.sh 内部目录同一写法）。不能用 wildcard.<根域>：那本身是
+# 合法普通域名，*.example.com 与 wildcard.example.com 两张证书
+# 会撞同一部署目录互相覆盖；下划线不是合法域名标签，不会撞。
+# 含根域的泛域名证书同样进 _.<根域> 目录（它签的是泛域名那张，
+# 根域只是附带名字）。旧 wildcard.<根域> 目录已有证书不迁移、
+# 不动，部署时明说（见 tool_acme 旧目录提示）。
 tool_acme_certdir_name() { # $1=域名
   case "$1" in
-    '*.'*) printf 'wildcard.%s\n' "${1#\*.}" ;;
+    '*.'*) printf '_.%s\n' "${1#\*.}" ;;
     *) printf '%s\n' "$1" ;;
   esac
 }
@@ -4264,14 +4431,27 @@ tool_acme_cert_key_pair_ok() { # $1=fullchain/cert $2=key
   _kpub=$(openssl pkey -in "$2" -pubout 2>/dev/null) || return 1
   [ -n "$_cpub" ] && [ "$_cpub" = "$_kpub" ]
 }
-# acme 内部证书路径（与 verify_existing 同候选口径）：找不到输出空
+# acme 内部证书目录候选（internal_cert 与 verify_existing 共用
+# 同一口径）：泛域名才加 _.<根域> 等候选，普通域名不去认泛域名
+# 那张证书的目录，避免指纹/SAN 核对认错对象。
+tool_acme_internal_dirs() { # $1=acme home $2=主域名
+  printf '%s\n' "$1/${2}_ecc" "$1/$2"
+  case "$2" in
+    '*.'*) printf '%s\n' "$1/_.${2#\*.}_ecc" "$1/_.${2#\*.}" \
+             "$1/wildcard.${2#\*.}_ecc" "$1/${2#\*.}_ecc" ;;
+  esac
+}
+# acme 内部证书路径：找不到输出空、返回 1
 tool_acme_internal_cert() { # $1=acme home $2=主域名
-  local _home="$1" _domain="$2" _d
-  for _d in "$_home/${_domain}_ecc" "$_home/$_domain" \
-            "$_home/wildcard.${_domain#\*.}_ecc" "$_home/${_domain#\*.}_ecc"; do
+  local _home="$1" _domain="$2" _d _f
+  while IFS= read -r _d; do
     if [ -s "$_d/fullchain.cer" ]; then printf '%s\n' "$_d/fullchain.cer"; return 0; fi
-    if [ -s "$_d/$_domain.cer" ]; then printf '%s\n' "$_d/$_domain.cer"; return 0; fi
-  done
+    for _f in "$_domain.cer" "_.${_domain#\*.}.cer"; do
+      if [ -s "$_d/$_f" ]; then printf '%s\n' "$_d/$_f"; return 0; fi
+    done
+  done <<EOF
+$(tool_acme_internal_dirs "$_home" "$_domain")
+EOF
   return 1
 }
 tool_acme_cert_fingerprint() { # $1=cert file -> sha256 指纹，读不到返回1
@@ -4294,16 +4474,20 @@ tool_acme_deploy_fingerprint_ok() { # $1=home $2=domain $3=certdir
 # 重新部署；任一不过返回 1，调用方停手、不自动 --force 重签。
 tool_acme_verify_existing() { # $1=acme home $2=主域名 $3..=期望 SAN 全部域名
   local _home="$1" _domain="$2"; shift 2
-  local _cer="" _key="" _d
-  for _d in "$_home/${_domain}_ecc" "$_home/$_domain" \
-            "$_home/wildcard.${_domain#\*.}_ecc" "$_home/${_domain#\*.}_ecc"; do
-    if [ -s "$_d/$_domain.cer" ] && [ -s "$_d/$_domain.key" ]; then
-      _cer="$_d/$_domain.cer"; _key="$_d/$_domain.key"; break
-    fi
-    if [ -s "$_d/fullchain.cer" ] && [ -s "$_d/$_domain.key" ]; then
-      _cer="$_d/fullchain.cer"; _key="$_d/$_domain.key"; break
-    fi
-  done
+  local _cer="" _key="" _d _f
+  while IFS= read -r _d; do
+    [ -n "$_cer" ] && break
+    for _f in "$_domain" "_.${_domain#\*.}"; do
+      if [ -s "$_d/$_f.cer" ] && [ -s "$_d/$_f.key" ]; then
+        _cer="$_d/$_f.cer"; _key="$_d/$_f.key"; break
+      fi
+      if [ -s "$_d/fullchain.cer" ] && [ -s "$_d/$_f.key" ]; then
+        _cer="$_d/fullchain.cer"; _key="$_d/$_f.key"; break
+      fi
+    done
+  done <<EOF
+$(tool_acme_internal_dirs "$_home" "$_domain")
+EOF
   if [ -z "$_cer" ]; then
     echo "acme 目录里没找到 $_domain 的已有证书/私钥（$_home/${_domain}_ecc 或 $_home/$_domain），无法确认已有证书。" >&2
     return 1
@@ -4313,8 +4497,10 @@ tool_acme_verify_existing() { # $1=acme home $2=主域名 $3..=期望 SAN 全部
     echo "已有证书 $_cer 已过期或无法解析。" >&2; return 1
   fi
   local _sans _expect
+  # 只删空格/制表/回车，不能删全部空白：换行是 SAN 分隔，删掉
+  # 会把多个 SAN 拼成一个，泛域名+根域的已有证书永远验不过。
   _sans=$(openssl x509 -in "$_cer" -noout -ext subjectAltName 2>/dev/null \
-    | tr ',' '\n' | sed -n 's/.*DNS://p' | tr -d '[:space:]' | LC_ALL=C sort)
+    | tr ',' '\n' | sed -n 's/.*DNS://p' | tr -d ' \t\r' | LC_ALL=C sort)
   if [ -z "$_sans" ]; then
     _sans=$(openssl x509 -in "$_cer" -noout -text 2>/dev/null \
       | grep -o 'DNS:[^,[:space:]]*' | sed 's/^DNS://' | LC_ALL=C sort)
@@ -4527,10 +4713,13 @@ tool_acme() {
             local _deploy_ok=1
             case "$domain" in
               \*.*)
-                local _legacy_dir; _legacy_dir=$(tool_sysroot_path "/etc/ssl/${domain#\*.}")
-                if [ -s "$_legacy_dir/fullchain.pem" ]; then
-                  echo "注意：旧目录 $_legacy_dir 里已有证书（旧版泛域名与根域共用目录）。新证书部署到 $certdir，旧目录不动；服务配置若还指向 $_legacy_dir，要改成 $certdir 才会用上新证书，改完重载服务。"
-                fi ;;
+                local _legacy_dir
+                for _legacy_dir in "$(tool_sysroot_path "/etc/ssl/${domain#\*.}")" \
+                                   "$(tool_sysroot_path "/etc/ssl/wildcard.${domain#\*.}")"; do
+                  if [ "$_legacy_dir" != "$certdir" ] && [ -s "$_legacy_dir/fullchain.pem" ]; then
+                    echo "注意：旧目录 $_legacy_dir 里已有证书（旧版泛域名部署目录）。新证书部署到 $certdir，旧目录不迁移、不动；服务配置若还指向 $_legacy_dir，要改成 $certdir 才会用上新证书，改完重载服务。"
+                  fi
+                done ;;
             esac
             if [ -s "$certdir/fullchain.pem" ] || [ -s "$certdir/key.pem" ]; then
               echo "目录 $certdir 里已有证书，继续会覆盖已有证书文件（续期部署也会更新这里）。"
@@ -4758,7 +4947,22 @@ tool_pause_after_run() {
 
 tool_run() {
   case "${1:-}" in
+    # 只读工具不阻断、不取锁
     overview|firewall-check|listeners|failed-services|apt-diagnose|dns-cert|backup-local|nat-ipv6)
+      _tool_run_inner "$@" ;;
+    ssh-key)
+      # ssh-key 只加公钥、是恢复助力，保留免安全网 gate（阻断会
+      # 妨碍自救）；但它写 authorized_keys，必须恢复 mutation
+      # 锁与并发写事务互斥，不能与只读工具一起裸跑。
+      if declare -F state_mutation_lock >/dev/null 2>&1 \
+         && [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ]; then
+        local _owned=0 _rc
+        state_mutation_lock || return 1
+        _owned=1
+        _tool_run_inner "$@"; _rc=$?
+        [ "$_owned" -eq 0 ] || state_mutation_unlock
+        return "$_rc"
+      fi
       _tool_run_inner "$@" ;;
     *)
       if declare -F state_mutation_lock >/dev/null 2>&1; then
@@ -4766,6 +4970,13 @@ tool_run() {
         if [ -z "${_MUTATION_LOCK_FD:-}${_MUTATION_LOCK_DIR:-}" ]; then
           state_mutation_lock || return 1
           _owned=1
+          # 安全网待恢复阻断写入类工具叠加（只读阻断版，不在此取消）；
+          # 锁已持有=一条龙内层调用，入口已 gate，不重复查。
+          if declare -F _exec_safety_net_gate >/dev/null 2>&1 \
+             && ! _exec_safety_net_gate block; then
+            state_mutation_unlock
+            return 2
+          fi
         fi
         _tool_run_inner "$@"; _rc=$?
         [ "$_owned" -eq 0 ] || state_mutation_unlock

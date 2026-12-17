@@ -1311,7 +1311,7 @@ assert_not_contains "双失败不拿本机地址冒充" "$OUT" '公网 IPv4：19
 reset_state
 run_case '' vpscmd_pkg_update_list
 assert_contains "更新软件包列表成功" "$OUT" '操作成功'
-assert_log_contains "更新列表调用 apt-get update" 'apt-get update'
+assert_log_contains "更新列表调用 apt-get update 带 Error-Mode=any" 'apt-get -o APT::Update::Error-Mode=any update'
 put "$FAKE_STATE/apt_update_rc" '100\n'
 run_case '' vpscmd_pkg_update_list
 assert_contains "更新软件包列表失败" "$OUT" '操作失败'

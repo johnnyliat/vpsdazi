@@ -824,11 +824,18 @@ set_d_defaults() {
   D_IPV6_GLOBAL=no; D_IPV6_ROUTE=no; D_SWAP_DETAIL=none
   D_CLOUD_INIT=no; D_CLOUD_INIT_RUNNING=no; D_APT_BUSY=no
   D_CONFIG_SOURCE=unknown; D_NAT_STATE=none; D_ROOT_FS=ext4
-  D_FSTAB_SWAP=no; D_PROTECT_REASONS=none; D_LISTENER_DETAIL="tcp 0.0.0.0:22 sshd"
+  # 默认 fixture 机器 fstab 有重启自动启用的 Swap 行；无持久化
+  # 场景由 test-v703-group3 显式设 no/unknown 覆盖
+  D_FSTAB_SWAP=yes; D_PROTECT_REASONS=none; D_LISTENER_DETAIL="tcp 0.0.0.0:22 sshd"
   D_SSH_SESSION_PORT=unknown; D_SSH_SOCKET=no; D_IPV6_GLOBAL=no; D_IPV6_ROUTE=no
   D_CLOUD_PROVIDER=unknown; D_SSH_MATCH=no
 }
 
+seed_swap_ok() { # 当前设备 /swapfile 2048MB 且 fstab 有对应自动行
+  mkdir -p "$VPSDAZI_SYSROOT/etc" "$VPSDAZI_SYSROOT/proc"
+  printf 'Filename\tType\tSize\tUsed\tPriority\n/swapfile file 2097152 0 -2\n' > "$VPSDAZI_SYSROOT/proc/swaps"
+  printf '/swapfile none swap sw 0 0\n' > "$VPSDAZI_SYSROOT/etc/fstab"
+}
 seed_close_deadline() { # 关旧用例：安全网已挂、deadline 充足（真实流程状态）
   mkdir -p "$VPSDAZI_STATE_DIR"
   printf 'unit=vpsdazi-test-close\ndeadline_epoch=%s\nrestore_cmd=true\n' "$(( $(date +%s) + 600 ))" > "$VPSDAZI_STATE_DIR/ssh-restore-port.state"
@@ -890,6 +897,8 @@ reset_case() {
   _EXEC_SSH_PEERS_BEFORE=""
   _EXEC_SSH_SNAPSHOT_EPOCH=""
   _EXEC_SSH_TIMER_UNIT=""; _EXEC_SSH_TIMER_UNIT_PORT=""; _EXEC_SSH_TIMER_UNIT_PASSWORD=""
+  _EXEC_SSH_ENTRY_UNIT=""; _EXEC_SSH_ENTRY_ENABLED=""; _EXEC_SSH_ENTRY_ACTIVE=""
+  _EXEC_UFW_IPV6_GUARD_UNIT=""
   _EXEC_SSH_TIMER_VERIFIED="unknown"; _EXEC_SSH_TIMER_CANCELLED="unknown"
   _EXEC_SSH_SECOND_CONN="unknown"; _EXEC_KEY_PREVERIFIED=""
   _EXEC_SSH_FW_TYPE=ufw; _EXEC_SSH_FW_PERSIST=""; _EXEC_SSH_NFT_CHAINS=""
@@ -1263,7 +1272,7 @@ out=$(step_swap 2>&1); rc=$?
 assert_eq "0" "$rc" "Swap 默认建1G"
 assert_eq "1073741824" "$(stat -c %s "$VPSDAZI_SYSROOT/swapfile")" "Swap 默认大小1G"
 reset_case
-D_MEM_MB=1024; D_SWAP_MB=1024
+D_MEM_MB=1024; D_SWAP_MB=1024; seed_swap_ok
 step_swap >/dev/null 2>&1; rc=$?
 assert_eq "0" "$rc" "Swap 已有合理大小跳过已符合"
 reset_case
@@ -1406,6 +1415,8 @@ assert_file_contains "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.con
 assert_contains "$out" "自动关闭旧端口" "改端口验证后自动关旧说明"
 reset_case
 D_SSH_SOCKET=yes
+# socket 模式真实状态：socket 实际 active（capture 优先实际 active unit）
+echo active > "$FAKE_STATE/ssh-socket-state"; echo enabled > "$FAKE_STATE/ssh-socket-enabled"
 out=$(printf 'y\ny\n' | step_ssh_port 2>&1); rc=$?
 assert_eq "0" "$rc" "ssh.socket 自有drop-in 改端口成功"
 assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdazi.conf" "ListenStream=" "socket 自有drop-in 先清默认"
@@ -1881,7 +1892,7 @@ seed_pubkey
 touch "$FAKE_STATE/fail-timer-verify"
 out=$(printf 'y\n1\n' | step_ssh_password_off 2>&1); rc=$?
 assert_contains "$out" "验证不存在" "SSH timer 验证失败明说无安全网"
-assert_contains "$out" "拒绝修改 SSH" "SSH timer 验证失败中止修改"
+assert_contains "$out" "拒绝继续修改 SSH" "SSH timer 验证失败中止修改"
 reset_case
 D_FW=ufw-active; D_SSH_SOCKET=no
 out=$(printf '2222\ny\n\n' | step_ssh_port 2>&1); rc=$?
@@ -1891,10 +1902,11 @@ assert_file_contains "$FAKE_LOG" "ufw status numbered" "超时恢复范围含防
 # AWS 实测顺序；这里直接验 timed restore 构造）
 reset_case
 D_SSH_SOCKET=yes
+echo active > "$FAKE_STATE/ssh-socket-state"; echo enabled > "$FAKE_STATE/ssh-socket-enabled"
 out=$(printf 'verified\n' | _exec_ssh_timed_restore "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" none ssh-port "ufw delete allow 2222/tcp" 2>&1)
 assert_file_contains "$FAKE_LOG" "systemctl stop ssh.service" "超时恢复范围含停service"
 # shellcheck disable=SC2016 # 字面匹配恢复片段源码
-assert_file_contains "$FAKE_LOG" 'systemctl restart "$_sock"' "超时恢复范围含 restart socket"
+assert_file_contains "$FAKE_LOG" 'systemctl restart ssh.socket' "超时恢复范围含 restart 记录的 socket unit"
 reset_case
 D_FW=ufw-active; D_SSH_SOCKET=yes
 out=$(printf '2222\ny\n\n' | step_ssh_port 2>&1); rc=$?
@@ -2609,7 +2621,7 @@ out=$(
   tool_run() { return 0; }
   # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
-  detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=cubic; D_BBR_AVAILABLE=yes; }
+  detect_collect() { set_d_defaults; seed_swap_ok; D_SWAP_MB=2048; D_BBR=cubic; D_BBR_AVAILABLE=yes; }
   # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   step_bbr() { _EXEC_STEP_DETAIL="BBR启用失败模拟"; return 1; }
@@ -2628,7 +2640,7 @@ out=$(
   tool_run() { return 0; }
   # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
-  detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
+  detect_collect() { set_d_defaults; seed_swap_ok; D_SWAP_MB=2048; D_BBR=bbr; }
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE DETAIL:$_EXEC_STEP_DETAIL"
 )
 assert_contains "$out" "RC:1" "A4 nofile失败返回非零"
@@ -2653,7 +2665,7 @@ reset_case
 out=$(
   # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
-  detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
+  detect_collect() { set_d_defaults; seed_swap_ok; D_SWAP_MB=2048; D_BBR=bbr; }
   PATH="$IDBIN:$PATH"; export PATH
   printf '\n2\n1\n4\n2\n2\n2\n3\n4\n2\n\n' | run_oneclick 2>&1
 )
@@ -2756,7 +2768,7 @@ printf '%s\n' "$VALID_KEY" > "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"
 out=$(
   # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
-  detect_collect() { set_d_defaults; D_PROTECT_MODE=yes; D_TIMEZONE=Asia/Shanghai; D_TIMESYNC=yes; D_JOURNAL_LIMIT=100M; D_SWAP_MB=2048; D_BBR=bbr; D_SSH_PASSWORD=no; D_FW=ufw-active; D_FAIL2BAN=active; }
+  detect_collect() { set_d_defaults; D_PROTECT_MODE=yes; D_TIMEZONE=Asia/Shanghai; D_TIMESYNC=yes; D_JOURNAL_LIMIT=100M; seed_swap_ok; D_SWAP_MB=2048; D_BBR=bbr; D_SSH_PASSWORD=no; D_FW=ufw-active; D_FAIL2BAN=active; }
   PATH="$IDBIN:$PATH"; export PATH
   printf '\n1\n1\n4\n1\n2\n1\n3\n1\n1\n\n' | run_oneclick 2>&1
 )
@@ -4555,7 +4567,7 @@ out=$(
   tool_run() { tool_iperf3_guard_begin; tool_iperf3_guard_end; return 2; }
   # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
-  detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
+  detect_collect() { set_d_defaults; seed_swap_ok; D_SWAP_MB=2048; D_BBR=bbr; }
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE DETAIL:$_EXEC_STEP_DETAIL DEPTH:$_guard_depth"
 )
 assert_contains "$out" "DETAIL:tcpfit 已跳过；iperf3 测速服务：已检查，5201 未监听" "C 七#1 iperf平安句进结果单含跳过分支"
@@ -4577,7 +4589,7 @@ out=$(
   tool_run() { tool_iperf3_guard_begin; tool_iperf3_guard_end; return 0; }
   # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
-  detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
+  detect_collect() { set_d_defaults; seed_swap_ok; D_SWAP_MB=2048; D_BBR=bbr; }
   mkdir -p "$VPSDAZI_SYSROOT/etc/sysctl.d"; printf 'x\n' > "$VPSDAZI_SYSROOT/etc/sysctl.d/99-tcpfit.conf"
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE DETAIL:$_EXEC_STEP_DETAIL"
 )
@@ -5327,7 +5339,8 @@ out=$(
 ); rc=$?
 assert_eq "1" "$rc" "对抗2 安全网已触发恢复不算完成"
 assert_contains "$out" "停手不删旧放行" "对抗2 已触发明说停手不删"
-assert_contains "$out" "已自动回滚" "对抗2 已触发明说已自动回滚"
+assert_contains "$out" "入口已回滚" "对抗2 已触发明说入口已回滚"
+assert_contains "$out" "部分回滚" "对抗2 已触发明说部分回滚"
 assert_file_contains "$FAKE_STATE/ufw-rules" "2222/tcp ALLOW" "对抗2 已触发旧放行未删"
 # 3 B8 全局输出+存量 sudoers fixture（@includedir 已扫目录豁免）
 reset_case; set_d_defaults
@@ -5394,7 +5407,7 @@ assert_file_contains "$(state_dir)/ufw-disable.state" "ufw disable" "对抗7 显
 # 8 快照定时回滚
 reset_case; set_d_defaults
 _pre="$WORK/pre-snap"; mkdir -p "$_pre/files/etc/ssh/sshd_config.d"
-printf 'ufw_enabled=no\n' > "$_pre/meta.txt"
+printf 'ufw_enabled=no\nufw_boot_enabled=disabled\n' > "$_pre/meta.txt"
 printf '/etc/ssh/sshd_config.d/00-vpsdazi.conf\tweird\t-\t644\t-\t-\n' > "$_pre/manifest.tsv"
 out=$(_exec_snapshot_safety_arm "$_pre" 22 2>&1); rc=$?
 assert_eq "1" "$rc" "对抗8 未知type拒绝挂网"
@@ -6245,7 +6258,7 @@ _exec_snapshot_safety_arm "$WORK/snap-pre2" 22 >/dev/null 2>&1; rc=$?
 assert_eq "0" "$rc" "复审P2 快照安全网可挂（首片段场景）"
 _state_cmd=$(sed -n 's/^restore_cmd=//p' "$(_exec_ssh_state_file snapshot)" 2>/dev/null)
 ( eval "$_state_cmd" ) >/dev/null 2>&1
-assert_file_contains "$(state_dir)/history.log" "快照恢复安全网自动回滚核验：verified" "复审P2 快照enable后通过恢复verified"
+assert_file_contains "$(state_dir)/history.log" "入口已回滚（部分回滚：仅 SSH/UFW 入口文件、放行、启用与自启，其余已恢复文件未自动退回）核验：verified" "复审P2 快照enable后通过恢复verified"
 assert_absent "$(_exec_ssh_state_file snapshot)" "复审P2 快照verified后清状态文件"
 
 # ---------- 真机新抓（7.0.2 候选复验）：iptables lo / nft icmpv6 / 观察项 ----------

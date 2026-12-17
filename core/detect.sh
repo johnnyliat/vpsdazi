@@ -35,7 +35,8 @@
 # - D_CLOUD_PROVIDER 为云厂商 token 或 unknown（只读 DMI/本地元数据，
 #   不联网查元数据服务）；指引文案见 detect_cloud_security_group_guide。
 # - D_ROOT_FS 为根文件系统类型（如 ext4/btrfs）或 unknown；
-#   D_FSTAB_SWAP 为 yes/no/unknown，表示 fstab 是否已有 Swap 持久化行。
+#   D_FSTAB_SWAP 为 yes/no/unknown，表示 fstab 是否已有重启会自动
+#   启用的 Swap 行（类型 swap 且选项无 noauto；只有 noauto 行算 no）。
 
 # 读取 fixture 文件第一行；不存在则返回失败
 fixture_get() {
@@ -227,6 +228,25 @@ detect_ports_intersect() {
     case ",$b," in *",$p,"*) return 0 ;; esac
   done
   return 1
+}
+
+# fstab Swap 持久化语义（检测与执行共用同一判断）：存在类型为 swap
+# 且选项不含 noauto 的行才算重启会自动启用；只有 noauto 行、注释行
+# 都不算。$1=fstab 路径，$2=可选设备名（只认该设备的行，如 /swapfile）。
+# 返回 0=有自动启用行，1=读到了但没有，2=读不到（unknown，不猜）。
+detect_fstab_swap_persistent() {
+  [ -r "$1" ] || return 2
+  awk -v dev="${2:-}" '
+    $1 ~ /^#/ { next }
+    NF >= 3 && $3 == "swap" && (dev == "" || $1 == dev) {
+      opts = (NF >= 4 ? $4 : "")
+      n = split(opts, a, ",")
+      noauto = 0
+      for (i = 1; i <= n; i++) if (a[i] == "noauto") noauto = 1
+      if (!noauto) found = 1
+    }
+    END { exit(found ? 0 : 1) }' "$1" 2>/dev/null
+  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
 }
 
 detect_collect() {
@@ -583,17 +603,14 @@ detect_basic() {
   # 根文件系统类型：Swap 文件兼容性判断要用（btrfs 有额外限制）
   v=$(LC_ALL=C df -PT "$p" | awk 'NR==2{print $2}')
   case "$v" in ''|*[!a-zA-Z0-9_.-]*) ;; *) D_ROOT_FS="$v" ;; esac
-  # fstab 里是否已有 Swap 持久化行（重启后自动启用靠它；grep 不能套 ro，ro 恒返回 0）
+  # fstab 里是否已有重启会自动启用的 Swap 行（noauto 行不算持久化）
   p=$(detect_sys_path /etc/fstab)
-  if [ -r "$p" ]; then
-    if grep -Eq '^[^#[:space:]][^[:space:]]*[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)' "$p"; then
-      D_FSTAB_SWAP="yes"
-    else
-      D_FSTAB_SWAP="no"
-    fi
-  else
-    D_FSTAB_SWAP="unknown"
-  fi
+  detect_fstab_swap_persistent "$p"
+  case $? in
+    0) D_FSTAB_SWAP="yes" ;;
+    1) D_FSTAB_SWAP="no" ;;
+    *) D_FSTAB_SWAP="unknown" ;;
+  esac
   p=$(detect_sys_path /proc/loadavg)
   v=$(ro cut -d' ' -f1-3 "$p"); [ -n "$v" ] && D_LOAD="$v"
 
