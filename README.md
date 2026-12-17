@@ -11,10 +11,8 @@
   面向 Debian / Ubuntu 的开源中文工具箱，按需配置，随用随开。
 </p>
 
-<p align="center"><img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="460"></p>
-
-<p align="center">
-  <a href="docs/beginner-guide.md">新手指南</a>&#8195;·&#8195;<a href="docs/recovery-guide.md">备份与恢复</a>&#8195;·&#8195;<a href="CHANGELOG.md">更新记录</a>&#8195;·&#8195;<a href="https://github.com/johnnyliat/vpsdazi/issues">问题反馈</a>
+<p align="center"><img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="460"><br>
+  <a href="docs/beginner-guide.md">新手指南</a>&#8195;&#8194;·&#8194;&#8195;<a href="docs/recovery-guide.md">备份与恢复</a>&#8195;&#8194;·&#8194;&#8195;<a href="CHANGELOG.md">更新记录</a>&#8195;&#8194;·&#8194;&#8195;<a href="https://github.com/johnnyliat/vpsdazi/issues">问题反馈</a>
 </p>
 
 ---
