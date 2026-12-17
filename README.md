@@ -27,11 +27,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/inst
 
 安装完成后进入主菜单，以后直接输入 `vpsdazi` 就能打开。
 
-```Script interface
+
 
 [![GzsVDlFByG](https://yourimageshare.com/ib/GzsVDlFByG.png)](https://yourimageshare.com/ib/GzsVDlFByG)
 
-```
+
 
 刚买的 VPS，建议从 `[1]` 开始。普通选择回车即可，不想改的项目可以跳过；SSH 等重要改动会单独确认。
 
