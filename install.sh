@@ -29,7 +29,7 @@ set -eu
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
 VPSDAZI_RELEASE_VERSION="7.0.1"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="f0b29db279f8ae76b58b9346d47e186f12abad60"
+VPSDAZI_PIN_COMMIT="8d9b708b023ad203fe7284ebe4cc503b75cb884e"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
@@ -43,10 +43,10 @@ catalog/tools.tsv cb6d26382d9a8f30c3dc9e4d74347a0ee7a1ee7b7729f69aa5070ba5d3b9ec
 core/commands.sh 493b59e511385a5ae02e43b260c8e0b8adde73e347883165458787f70e2cff29
 core/detect.sh c21346bcb2962f2ae241fccc15861c2ba05b6b0cb7bf442c88cd2a5e78d232e4
 core/diagnostics.sh 935fca1299124d5272c91fa734224235f0f71871be9ad828130c7623008aeb28
-core/exec.sh 8bbe9b7d06655ee63e1c6550f131fb8fd9fb6d35a327b85e23decaee4052113e
+core/exec.sh 79387595b2ed68f50b57c20bfb60cf4c8b2ba0b44fd88a795615097ffbe6964e
 core/rules.sh 13c8cf847e57e63de11fba68b393b84268dfe667a65526bb29005d096955c18b
 core/state.sh fe82e54378a07a835fcd17ab5147984fe92d1d1fd1c9ae4b770d042693788833
-core/toolbox.sh 737339d0a389630fde3f2fd4edb23ca75bbcba01a79a6104785dbad77581ea37
+core/toolbox.sh 95360ba1c80a3edefbf22df16c381aafc285183db2a8fa26a36294c0515a874b
 core/ui.sh 931cfcc5f28e632cf110abdb59463c9add9c2f8ee558d02f6431958603c6def0
 docs/ONECLICK_DESIGN.md 14bc6fc5fe77f6cedbfea2ca2cf47ee51d892b6c4c06044cf9a55620315dbcbb
 docs/TEST_MATRIX.md 7fafdd1900298079ea8529f60950912a9175cd5af398dd1339c063408b383230
@@ -1015,7 +1015,7 @@ if [ "$ALREADY_CURRENT" -eq 0 ]; then
   fi
   if [ "$_cleanup_ok" -eq 1 ]; then
     for _old_dir in "$LIB_DIR"/versions/*.bak-* "$LIB_DIR"/versions/*.repair-*; do
-      [ -d "$_old_dir" ] && [ ! -L "$_old_dir" ] || continue
+      if [ ! -d "$_old_dir" ] || [ -L "$_old_dir" ]; then continue; fi
       _old_rel="versions/$(basename "$_old_dir")"
       [ "$_old_rel" = "$_cur_now" ] && continue
       [ "$_old_rel" = "$_prev_now" ] && continue
