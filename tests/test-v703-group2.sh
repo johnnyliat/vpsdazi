@@ -329,6 +329,13 @@ run_xui_restore_case() { # $1=install_db_rc
     printf 'src-db\n' > "$WORK/xui-src/etc-x-ui/x-ui.db"
     echo 0 > "$WORK/xui-stop-count"; : > "$WORK/xui-sysctl.log"
     id() { echo 0; }
+    # 上面 unset 测试模式是为了走「完整恢复后 start」分支，但
+    # tool_sysroot_path 只在测试模式认 VPSDAZI_SYSROOT；不桩它，
+    # 目标路径会落到真实 /etc/x-ui、/usr/local/x-ui：root 环境
+    # 误过且污染宿主机，非 root（CI）建目录被拒、误判恢复失败。
+    # 桩成 sysroot 前缀保持隔离；ensure_sqlite3 同理不真补装。
+    tool_sysroot_path() { printf '%s%s\n' "$WORK/xui-sysroot" "$1"; }
+    tool_xui_ensure_sqlite3() { return 0; }
     tool_xui_verify_backup() { return 0; }
     tool_require_fn() { return 0; }
     confirm_danger() { return 0; }
