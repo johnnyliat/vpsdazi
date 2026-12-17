@@ -12,7 +12,7 @@
 </p>
 
 <p align="center"><img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="460"><br>
-  <a href="docs/beginner-guide.md"><img src="assets/link-guide.svg" alt="新手指南" height="24"></a><img src="assets/link-dot.svg" alt="" height="24"><a href="docs/recovery-guide.md"><img src="assets/link-recovery.svg" alt="备份与恢复" height="24"></a><img src="assets/link-dot.svg" alt="" height="24"><a href="CHANGELOG.md"><img src="assets/link-changelog.svg" alt="更新记录" height="24"></a><img src="assets/link-dot.svg" alt="" height="24"><a href="https://github.com/johnnyliat/vpsdazi/issues"><img src="assets/link-issues.svg" alt="问题反馈" height="24"></a>
+  <a href="docs/beginner-guide.md"><img src="assets/link-guide.svg" alt="新手指南" height="24"></a><img src="assets/link-sep.svg" alt="" height="24"><a href="docs/recovery-guide.md"><img src="assets/link-recovery.svg" alt="备份与恢复" height="24"></a><img src="assets/link-sep.svg" alt="" height="24"><a href="CHANGELOG.md"><img src="assets/link-changelog.svg" alt="更新记录" height="24"></a><img src="assets/link-sep.svg" alt="" height="24"><a href="https://github.com/johnnyliat/vpsdazi/issues"><img src="assets/link-issues.svg" alt="问题反馈" height="24"></a>
 </p>
 
 ---
