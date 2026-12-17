@@ -29,7 +29,7 @@ set -eu
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
 VPSDAZI_RELEASE_VERSION="7.0.3"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="UNPUBLISHED"
+VPSDAZI_PIN_COMMIT="fd9734aff81eda1572eff2aa113f893096c8b270"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
