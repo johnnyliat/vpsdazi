@@ -268,6 +268,7 @@ export CATALOG_FILE="$CATALOG"
 export PATH="$TMP/bin:\$PATH"
 . "$ROOT/core/toolbox.sh"
 confirm_yes() { return 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 confirm_danger() { return 0; }
 tool_run ipquality
 echo "ADAPTER_RC=\$?"
@@ -308,6 +309,7 @@ export VPSDAZI_TEST_MODE=1
 export VPSDAZI_SYSROOT="$TMP/sysroot"
 export VPSDAZI_STATE_DIR="$TMP/state"
 . "$ROOT/core/toolbox.sh"
+# shellcheck disable=SC2329 # 测试桩间接调用
 confirm_danger() { echo SHOULD-NOT-CONFIRM-INSTALL; return 0; }
 tool_run xui
 echo "XUI_RC=\$?"
@@ -341,6 +343,7 @@ export VPSDAZI_SYSROOT="$TMP/sysroot"
 export VPSDAZI_STATE_DIR="$TMP/state"
 . "$ROOT/core/toolbox.sh"
 confirm_yes() { return 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 confirm_danger() { return 0; }
 tool_run xui
 echo "XUI_MENU_RC=\$?"
@@ -556,8 +559,10 @@ out=$(tool_capability_check bbr 2>&1); rc=$?
 if [ "$rc" -eq 0 ]; then ok "已有业务冲突只提示不重复确认"; else bad "已有业务冲突只提示不重复确认（实际 $rc）"; fi
 case "$out" in *"已有业务"*) ok "已有业务冲突说明" ;; *) bad "已有业务冲突说明" ;; esac
 D_PROTECT_MODE="no"
+# shellcheck disable=SC2329 # 测试桩间接调用
 tool_is_tty() { [ -t 0 ] && [ -t 1 ]; }
 confirm_yes() { echo "confirm_yes:$1"; return 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 confirm_danger() { echo "confirm_danger:$1"; return 0; }
 
 # ---------- 任务向导 25-27 与 NodeQuality 卡片 ----------
@@ -743,6 +748,7 @@ export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" LOCKS_FILE="$TMP/locks-fake.
 export PATH="$TMP/okbin:\$PATH"
 . "$ROOT/core/toolbox.sh"
 confirm_yes() { return 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 confirm_danger() { return 0; }
 tool_run ipquality
 echo "UPSTREAM_RC=\$?"
@@ -812,6 +818,7 @@ export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" LOCKS_FILE="$TMP/locks-start
 export PATH="$TMP/startbin:\$PATH"
 . "$ROOT/core/toolbox.sh"
 confirm_yes() { return 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 confirm_danger() { return 0; }
 tool_cap_uid() { echo 0; }
 D_ARCH="x86_64"; D_MEM_AVAIL_MB="8192"; D_DISK_FREE_GB="50"; D_DISK_USED_PCT="10"
@@ -834,6 +841,7 @@ export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" LOCKS_FILE="$TMP/locks-start
 export PATH="$TMP/startbin:\$PATH"
 . "$ROOT/core/toolbox.sh"
 confirm_yes() { return 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 confirm_danger() { echo "DANGER-CONFIRM:\$1"; return 1; }
 tool_cap_uid() { echo 0; }
 D_ARCH="x86_64"; D_MEM_AVAIL_MB="8192"; D_DISK_FREE_GB="50"; D_DISK_USED_PCT="10"
@@ -865,6 +873,7 @@ set -u
 export VPSDAZI_HOME="$ROOT" CATALOG_FILE="$CATALOG" LOCKS_FILE="$TMP/locks-bin.tsv" VPSDAZI_TEST_MODE=1
 export PATH="$TMP/binbin:\$PATH"
 . "$ROOT/core/toolbox.sh"
+# shellcheck disable=SC2329 # 测试桩间接调用
 confirm_danger() { return 0; }
 tool_cap_uid() { echo 0; }
 D_ARCH="x86_64"; D_MEM_AVAIL_MB="8192"; D_DISK_FREE_GB="50"; D_DISK_USED_PCT="10"
@@ -1670,7 +1679,9 @@ if command -v sqlite3 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; t
     tool_xui_version() { echo v9.9.9; }
     # shellcheck disable=SC2329 # 测试桩间接调用
     tool_history() { :; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     tool_require_fn() { return 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     confirm_danger() { return 0; }
     tool_xui_restore_dir "$V701_TMP/d11-backup" 2>&1; echo "rc=$?"
   )
@@ -1828,7 +1839,9 @@ exit 0
 FAKEF3
   chmod +x "$V701_TMP/f3-sysroot/root/.acme.sh/acme.sh"
   out=$(
+    # shellcheck disable=SC2329 # 测试桩间接调用
     tool_is_tty() { return 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     id() { echo 0; }
     # shellcheck disable=SC2329 # 测试桩间接调用
     systemctl() { return 1; }
@@ -1870,7 +1883,9 @@ exit 0
 FAKEF4
   chmod +x "$V701_TMP/f4-sysroot/root/.acme.sh/acme.sh"
   out=$(
+    # shellcheck disable=SC2329 # 测试桩间接调用
     tool_is_tty() { return 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     id() { echo 0; }
     # shellcheck disable=SC2329 # 测试桩间接调用
     systemctl() {
@@ -1927,7 +1942,9 @@ exit 0
 FAKEF3B
   chmod +x "$V701_TMP/f3b-sysroot/root/.acme.sh/acme.sh"
   out=$(
+    # shellcheck disable=SC2329 # 测试桩间接调用
     tool_is_tty() { return 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     id() { echo 0; }
     # shellcheck disable=SC2329 # 测试桩间接调用
     systemctl() { return 1; }
