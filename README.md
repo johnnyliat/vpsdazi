@@ -12,7 +12,7 @@
 </p>
 
 <p align="center"><img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="460"><br>
-  <a href="docs/beginner-guide.md"><img src="assets/badge-guide.svg" alt="新手指南" height="28"></a> <a href="docs/recovery-guide.md"><img src="assets/badge-recovery.svg" alt="备份与恢复" height="28"></a> <a href="CHANGELOG.md"><img src="assets/badge-changelog.svg" alt="更新记录" height="28"></a> <a href="https://github.com/johnnyliat/vpsdazi/issues"><img src="assets/badge-issues.svg" alt="问题反馈" height="28"></a>
+  <a href="docs/beginner-guide.md"><img src="assets/badge2-guide.svg" alt="新手指南" height="32"></a> <a href="docs/recovery-guide.md"><img src="assets/badge2-recovery.svg" alt="备份与恢复" height="32"></a> <a href="CHANGELOG.md"><img src="assets/badge2-changelog.svg" alt="更新记录" height="32"></a> <a href="https://github.com/johnnyliat/vpsdazi/issues"><img src="assets/badge2-issues.svg" alt="问题反馈" height="32"></a>
 </p>
 
 ---
