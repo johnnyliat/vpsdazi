@@ -15,6 +15,8 @@
   <a href="docs/beginner-guide.md">新手指南</a> · <a href="docs/recovery-guide.md">备份与恢复</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/johnnyliat/vpsdazi/issues">问题反馈</a>
 </p>
 
+<p align="center"><img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="380"></p>
+
 ---
 
 ## 快速开始
@@ -26,8 +28,6 @@ bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/inst
 ```
 
 安装完成后进入主菜单，以后直接输入 `vpsdazi` 就能打开。
-
-<img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="760">
 
 刚买的 VPS，建议从 `[1]` 开始。普通选择回车即可，不想改的项目可以跳过；SSH 等重要改动会单独确认。
 
