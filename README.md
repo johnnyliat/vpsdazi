@@ -12,10 +12,10 @@
 </p>
 
 <p align="center"><img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="460"><br>
-  <a href="docs/beginner-guide.md"><img src="https://img.shields.io/badge/%E6%96%B0%E6%89%8B%E6%8C%87%E5%8D%97-1f2430?style=flat&logo=bookstack&logoColor=38bdf8" alt="新手指南" width="106" height="26" /></a>
-  <a href="docs/recovery-guide.md"><img src="https://img.shields.io/badge/%E5%A4%87%E4%BB%BD%E4%B8%8E%E6%81%A2%E5%A4%8D-1f2430?style=flat&logo=icloud&logoColor=818cf8" alt="备份与恢复" width="132" height="26" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/%E6%9B%B4%E6%96%B0%E8%AE%B0%E5%BD%95-1f2430?style=flat&logo=git&logoColor=fb923c" alt="更新记录" width="106" height="26" /></a>
-  <a href="https://github.com/johnnyliat/vpsdazi/issues"><img src="https://img.shields.io/badge/%E9%97%AE%E9%A2%98%E5%8F%8D%E9%A6%88-1f2430?style=flat&logo=github&logoColor=facc15" alt="问题反馈" width="106" height="26" /></a>
+  <a href="docs/beginner-guide.md"><img src="https://img.shields.io/badge/%E6%96%B0%E6%89%8B%E6%8C%87%E5%8D%97-1f2430?style=flat&logo=bookstack&logoColor=38bdf8" alt="新手指南" width="106" /></a>
+  <a href="docs/recovery-guide.md"><img src="https://img.shields.io/badge/%E5%A4%87%E4%BB%BD%E4%B8%8E%E6%81%A2%E5%A4%8D-1f2430?style=flat&logo=icloud&logoColor=818cf8" alt="备份与恢复" width="132" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/%E6%9B%B4%E6%96%B0%E8%AE%B0%E5%BD%95-1f2430?style=flat&logo=git&logoColor=fb923c" alt="更新记录" width="106" /></a>
+  <a href="https://github.com/johnnyliat/vpsdazi/issues"><img src="https://img.shields.io/badge/%E9%97%AE%E9%A2%98%E5%8F%8D%E9%A6%88-1f2430?style=flat&logo=github&logoColor=facc15" alt="问题反馈" width="106" /></a>
 </p>
 
 ---
