@@ -29,7 +29,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/inst
 
 
 
-[![mja3SDVKtb](https://yourimageshare.com/ib/mja3SDVKtb.png)](https://yourimageshare.com/ib/mja3SDVKtb)
+![image - 界面预览图片](https://cdn.nodeimage.com/i/Pi5Sw0ydtSSaqfNth7pSm16lUn918x8c.png)
+
+
 
 
 刚买的 VPS，建议从 `[1]` 开始。普通选择回车即可，不想改的项目可以跳过；SSH 等重要改动会单独确认。
