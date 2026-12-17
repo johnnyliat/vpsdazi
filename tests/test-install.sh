@@ -597,6 +597,7 @@ if sed -n '/^verify_tree()/,/^self_check_dir()/p' "$REPO_DIR/install.sh" | grep 
   bad "F1 自检直接执行不绕+x"
 else ok "F1 自检直接执行不绕+x"; fi
 # C9：清理前规范化 current/previous，失败跳过删除（静态断言）
+# shellcheck disable=SC2016 # 字面匹配源码
 if sed -n '/成功后清理既不是 current/,/^if \[ "$REPAIRED"/p' "$REPO_DIR/install.sh" | grep -q 'normalize_version_target' \
    && sed -n '/成功后清理既不是 current/,/^if \[ "$REPAIRED"/p' "$REPO_DIR/install.sh" | grep -q '_cleanup_ok'; then
   ok "C9 清理规范化后比失败跳过"

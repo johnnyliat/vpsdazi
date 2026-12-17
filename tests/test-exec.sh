@@ -5227,6 +5227,7 @@ assert_exists "$(_exec_ssh_state_file snapshot)" "对抗8 放行分类不过不�
 # 单引号转义行为
 _q=$(_exec_sh_sq "a'b; rm -rf /")
 eval "_w=$_q"
+# shellcheck disable=SC2154 # _w由eval赋值
 assert_eq "a'b; rm -rf /" "$_w" "对抗8 POSIX单引号转义往返"
 # 9 安全网片段 FWD+covering
 reset_case; set_d_defaults; echo 1 > "$FAKE_STATE/ufw-active"

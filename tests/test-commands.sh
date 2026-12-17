@@ -2116,6 +2116,7 @@ assert_log_not_contains "A2 含换行未调用 systemd-run" 'systemd-run --colle
 # D2 锁内复查：确认期间 UFW 被启用 / 遗留 state 出现，都不挂网不叠加
 reset_state
 _orig_confirm=$(declare -f vpscmd_confirm)
+# shellcheck disable=SC2317 # 测试桩间接调用
 vpscmd_confirm() { printf 'active\n' > "$FAKE_STATE/ufw_state"; return 0; }
 run_case '' vpscmd_fw_ufw_enable
 eval "$_orig_confirm"
@@ -2200,11 +2201,13 @@ assert_file_not_contains "审阅6 多端口v6行未补" "$FAKE_STATE/ufw_rules" 
 reset_state
 put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n27182/tcp (v6) ALLOW Anywhere (v6)\n'
 _EXEC_UFW_WAS_ACTIVE=yes
+# shellcheck disable=SC2317 # 测试桩间接调用
 _exec_ufw_timed_disable() {
   printf '%s\n' "${_EXEC_UFW_WAS_ACTIVE:-unset}" > "$FAKE_STATE/arm_was_active"
   _EXEC_UFW_TIMER_UNIT="vpsdazi-ufw-restore-test"
   return 0
 }
+# shellcheck disable=SC2317 # 测试桩间接调用
 _exec_ufw_timer_cancel() { return 0; }
 run_case 'y\n1\n' vpscmd_fw_ufw_enable
 unset -f _exec_ufw_timed_disable _exec_ufw_timer_cancel
