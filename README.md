@@ -1,5 +1,7 @@
 <h1 align="center">VPS搭子 · vpsdazi</h1>
 
+<p align="center"><img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="380"></p>
+
 <p align="center">
   <a href="https://github.com/johnnyliat/vpsdazi/actions/workflows/ci.yml"><img src="https://github.com/johnnyliat/vpsdazi/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/johnnyliat/vpsdazi/actions/workflows/integration.yml"><img src="https://github.com/johnnyliat/vpsdazi/actions/workflows/integration.yml/badge.svg?branch=main" alt="Integration"></a>
@@ -14,8 +16,6 @@
 <p align="center">
   <a href="docs/beginner-guide.md">新手指南</a> · <a href="docs/recovery-guide.md">备份与恢复</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/johnnyliat/vpsdazi/issues">问题反馈</a>
 </p>
-
-<p align="center"><img src="assets/terminal-preview.svg" alt="VPS搭子主菜单" width="380"></p>
 
 ---
 
