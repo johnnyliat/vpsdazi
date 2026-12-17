@@ -161,11 +161,14 @@ for id in tcpquality nodequality tcpfit xui sui yabs; do
 done
 
 # ---------- tool_run 分发（桩函数，不真执行） ----------
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_yes() { echo "confirm_yes:$1"; return 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { echo "confirm_danger:$1"; return 0; }
 step_apt_base() { echo "STEP apt-base"; return 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2034,SC2329  # 测试桩：D_* 由 toolbox.sh 只读函数消费，函数间接调用
 detect_collect() {
   D_OS_PRETTY="Debian GNU/Linux 13"; D_OS_ID="debian"; D_OS_VERSION="13"
@@ -485,8 +488,10 @@ kill "$_fake_iperf_pid" 2>/dev/null || true
 check "speedtest 解包 --no-same-owner" grep -q 'tar --no-same-owner' "$ROOT/core/toolbox.sh"
 check "上游运行父进程捕获 INT" grep -q "trap ':' INT" "$ROOT/core/toolbox.sh"
 # 桩：root、资源充足、同类未在跑；逐项改字段测禁止路径
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 tool_cap_uid() { echo 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 tool_cap_running() { return 1; }
 D_ARCH="x86_64"; D_MEM_AVAIL_MB="4096"; D_DISK_FREE_GB="20"; D_DISK_USED_PCT="20"
@@ -501,6 +506,7 @@ if [ "$rc" -eq 0 ]; then ok "能力检查架构未测提示继续"; else bad "�
 case "$out" in *"未实测继续尝试"*) ok "架构提示说明原因" ;; *) bad "架构提示说明原因" ;; esac
 D_ARCH="x86_64"
 
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 tool_cap_uid() { echo 1000; }
 out=$(tool_capability_check tcpquality </dev/null 2>&1); rc=$?
@@ -518,6 +524,7 @@ D_DISK_FREE_GB="20"; D_APT_BUSY="yes"
 out=$(tool_capability_check apt-base </dev/null 2>&1); rc=$?
 if [ "$rc" -eq 2 ]; then ok "能力检查 apt 占用禁止"; else bad "能力检查 apt 占用禁止（实际 $rc）"; fi
 D_APT_BUSY="no"
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 tool_cap_running() { return 0; }
 out=$(tool_capability_check nodequality </dev/null 2>&1); rc=$?
@@ -525,20 +532,24 @@ if [ "$rc" -eq 2 ]; then ok "能力检查同类在跑禁止"; else bad "能力�
 tool_cap_running() { return 1; }
 
 # NodeQuality 降级标签 + 单独危险确认：拒绝则取消，放行才继续
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 tool_is_tty() { return 0; }
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { echo "DANGER-CONFIRM:$1"; return 1; }
 out=$(tool_capability_check nodequality 2>&1); rc=$?
 if [ "$rc" -eq 0 ]; then ok "NodeQuality 能力检查只提示不重复确认（危险确认在执行层）"; else bad "NodeQuality 能力检查（实际 $rc）"; fi
 case "$out" in *"会下载后续内容"*) ok "NodeQuality 提醒文案" ;; *) bad "NodeQuality 提醒文案" ;; esac
 if grep -q '重要业务机先快照' "$ROOT/core/toolbox.sh"; then ok "NodeQuality 执行层单独危险确认文案"; else bad "NodeQuality 单独危险确认"; fi
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { return 0; }
 out=$(tool_capability_check nodequality 2>&1); rc=$?
 if [ "$rc" -eq 0 ]; then ok "NodeQuality 能力检查放行到执行层确认"; else bad "NodeQuality 能力检查放行（实际 $rc）"; fi
 # 已有业务冲突只提示不重复确认（确认只在执行层一次）
 D_PROTECT_MODE="yes"
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329  # 测试桩：覆盖同名函数供 toolbox.sh 间接调用，静态分析看不到调用点
 confirm_danger() { return 1; }
 out=$(tool_capability_check bbr 2>&1); rc=$?
@@ -910,10 +921,13 @@ exit 0
 FAKEACME
 chmod +x "$ACME_TMP/sysroot/root/.acme.sh/acme.sh"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   id() { echo 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   systemctl() { return 1; }
   VPSDAZI_SYSROOT="$ACME_TMP/sysroot" tool_acme 2>&1 <<'INPUT'
 3
@@ -930,10 +944,13 @@ case "$out" in *"证书已签发并部署"*) bad "P1 acme 部署失败不报已�
 rm -rf "$ACME_TMP"
 # 只读缺 ss：先显示、回车不装
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_cap_uid() { echo 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_ensure_deps() { echo "DEPS_INSTALL_CALLED"; return 0; }
   # shellcheck disable=SC2123 # 子 shell 里故意清空 PATH 模拟缺 ss
@@ -949,6 +966,7 @@ if grep -q -- '-s install' "$ROOT/core/toolbox.sh" && grep -q '断开 SSH 就会
 if grep -q '首次使用 acme.sh' "$ROOT/core/toolbox.sh" && grep -q '泛域名必须选 Cloudflare DNS' "$ROOT/core/toolbox.sh"; then ok "acme首次确认与泛域名提示"; else bad "acme首次确认与泛域名提示"; fi
 
 
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2015,SC2181,SC2329 # 子 shell 内定义的桩函数由 tool_args_confirm 间接调用
 # --- 3.0.1 回归 ---
 out=$(printf 'y\n' | { confirm_yes() { return 0; }; confirm_danger() { return 0; }; tool_require_fn() { return 0; }; tool_args_confirm restic "$(printf 'forget\t--keep-daily 7 *')" forget prune; printf '%s|' "${TOOL_USER_ARGS[@]}"; })
@@ -982,18 +1000,21 @@ if grep -q -- '-o Dpkg::Options::=--force-confold install -y --no-remove ca-cert
    && grep -q -- '-o Dpkg::Options::=--force-confold install -y --no-remove docker-ce' "$ROOT/core/toolbox.sh" \
    && grep -q -- '-s install --no-remove -o Dpkg::Options::=--force-confold' "$ROOT/core/toolbox.sh"; then ok "B四#3 Docker三处--no-remove+force-confold"; else bad "B四#3 Docker三处--no-remove+force-confold"; fi
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   apt-get() { echo "Inst docker-ce (1.0)"; echo "Remv containerd [1.0]"; echo "Remv runc [1.0]"; }
   tool_apt_sim_removals docker-ce docker-ce-cli; echo "rc=$?"
 )
 case "$out" in *"containerd"*"runc"*"rc=1"*) ok "C1 模拟Remv列出并返回1" ;; *) bad "C1 模拟Remv列出并返回1（$out）" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   apt-get() { echo "Inst docker-ce (1.0)"; }
   tool_apt_sim_removals docker-ce; echo "rc=$?"
 )
 case "$out" in *"rc=0"*) ok "C1 模拟无Remv返回0" ;; *) bad "C1 模拟无Remv返回0（$out）" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   apt-get() { echo "E: Packages need to be removed but Remove is disabled." >&2; return 100; }
   tool_apt_sim_removals docker-ce; echo "rc=$?"
@@ -1004,6 +1025,7 @@ if grep -q '不自动卸载已有' "$ROOT/core/toolbox.sh"; then ok "C1 Remv中�
 # C3 磁盘>=97%：已装只读 ncdu/htop 警告可进；未装需安装仍拦；vnstat 写盘按实际
 D_DISK_USED_PCT="98"; D_DISK_FREE_GB="1"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   command() { if [ "$*" = "-v ncdu" ]; then echo /usr/bin/ncdu; elif [ "$*" = "-v htop" ]; then echo /usr/bin/htop; else builtin command "$@"; fi; }
   tool_capability_check ncdu </dev/null 2>&1; echo "rc=$?"
@@ -1011,14 +1033,17 @@ out=$(
 case "$out" in *"rc=0"*) ok "C3 磁盘98%已装ncdu可进" ;; *) bad "C3 磁盘98%已装ncdu可进（$out）" ;; esac
 case "$out" in *"只读查看"*|*"只看不写"*) ok "C3 已装只读放行带警告说明" ;; *) bad "C3 已装只读放行带警告说明" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   command() { if [ "$*" = "-v ncdu" ] || [ "$*" = "-v htop" ]; then return 1; else builtin command "$@"; fi; }
   tool_capability_check ncdu </dev/null 2>&1; echo "rc=$?"
 )
 case "$out" in *"rc=2"*) ok "C3 磁盘98%未装ncdu需安装仍拦" ;; *) bad "C3 磁盘98%未装ncdu需安装仍拦（$out）" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   command() { if [ "$*" = "-v vnstat" ]; then echo /usr/bin/vnstat; else builtin command "$@"; fi; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   systemctl() { echo inactive; }
   tool_capability_check vnstat </dev/null 2>&1; echo "rc=$?"
@@ -1033,10 +1058,13 @@ if grep -q 'wildcard\.' "$ROOT/core/toolbox.sh" && grep -q '覆盖.*已有证书
 
 # C5 参数引号感知解析：单双引号/转义/未闭合拒绝/%q回显/删除词逐词
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   confirm_yes() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   confirm_danger() { echo DANGER; return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   tool_require_fn() { return 0; }
   tool_args_confirm rclone "copy '/tmp/my dir' \"remote:a b\" --exclude \\*.tmp" sync purge
@@ -1045,30 +1073,39 @@ out=$(
 case "$out" in *"/tmp/my dir|remote:a b|--exclude|*.tmp|"*) ok "C5 引号与转义正确分词" ;; *) bad "C5 引号与转义正确分词（$out）" ;; esac
 case "$out" in *"DANGER"*) bad "C5 引号内无删除词不误报" ;; *) ok "C5 引号内无删除词不误报" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   confirm_yes() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   confirm_danger() { echo DANGER; return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   tool_require_fn() { return 0; }
   tool_args_confirm rclone "sync 'a b' remote:x" sync purge; printf 'rc=%s' "$?"
 )
 case "$out" in *"DANGER"*) ok "C5 解析后删除词逐词判定" ;; *) bad "C5 解析后删除词逐词判定（$out）" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   confirm_yes() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   confirm_danger() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   tool_require_fn() { return 0; }
   tool_args_confirm restic "backup '/tmp/unclosed" forget 2>&1; printf 'rc=%s' "$?"
 )
 case "$out" in *"引号没有闭合"*"rc=2"*) ok "C5 未闭合引号拒绝" ;; *) bad "C5 未闭合引号拒绝（$out）" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   confirm_yes() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   confirm_danger() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   tool_require_fn() { return 0; }
   tool_args_confirm caddy "run --config '/tmp/a b/Caddyfile'" stop
@@ -1080,10 +1117,13 @@ if sed -n '/^tool_args_parse()/,/^}/p;/^tool_args_confirm()/,/^}/p' "$ROOT/core/
 
 # C6 工具箱显式选 Fail2ban 须传 confirmed 真复核（密码已关不自动跳过）
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   tool_capability_check() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   tool_write_gate() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   step_fail2ban() { echo "confirmed=${_EXEC_STEP_CONFIRMED:-}"; return 0; }
   _EXEC_STEP_CONFIRMED=""
@@ -1192,6 +1232,7 @@ if command -v sqlite3 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; t
   (cd "$C2_TMP/backup" && sha256sum etc-x-ui/* > manifest.sha256)
   _c2_before=$(cd "$C2_TMP/backup" && sha256sum etc-x-ui/*)
   out=$(
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     tool_xui_version() { echo v9.9.9; }
     tool_xui_verify_backup "$C2_TMP/backup" 2>&1; echo "rc=$?"
@@ -1211,16 +1252,22 @@ if command -v sqlite3 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; t
   (cd "$C2_TMP/backup2" && sha256sum etc-x-ui/x-ui.db > manifest.sha256)
   out=$(
     unset VPSDAZI_TEST_MODE
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     command() { if [ "$*" = "-v sqlite3" ] && [ ! -f "$C2_TMP/sqlite-installed" ]; then return 1; else builtin command "$@"; fi; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     tool_apt_install_silent() { echo "APT_INSTALL:$*"; : > "$C2_TMP/sqlite-installed"; return 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     tool_xui_version() { echo v9.9.9; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     tool_history() { :; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     tool_require_fn() { return 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     confirm_danger() { return 1; }
     tool_xui_restore_dir "$C2_TMP/backup2" 2>&1; echo "rc=$?"
@@ -1256,10 +1303,13 @@ printf 'old-chain\n' > "$C2_TMP/sysroot/etc/ssl/example.com/fullchain.pem"
 printf 'old-key\n' > "$C2_TMP/sysroot/etc/ssl/example.com/key.pem"
 chmod 755 "$C2_TMP/sysroot/etc/ssl/example.com"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   id() { echo 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   systemctl() { return 1; }
   VPSDAZI_SYSROOT="$C2_TMP/sysroot" tool_acme <<'INPUT'
@@ -1279,10 +1329,13 @@ else
 fi
 case "$out" in *"不覆盖"*) ok "P1-06 拒绝覆盖有说明" ;; *) bad "P1-06 拒绝覆盖有说明" ;; esac
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   id() { echo 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   systemctl() { return 1; }
   VPSDAZI_SYSROOT="$C2_TMP/sysroot" tool_acme <<'INPUT'
@@ -1304,8 +1357,10 @@ fi
 # P1-08：Docker 仅客户端（无服务单元）落入完整安装确认，不再死循环提示重跑
 out=$(
   unset VPSDAZI_TEST_MODE
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   docker() {
     case "${1:-}" in
@@ -1313,18 +1368,25 @@ out=$(
       ps) return 1 ;;
     esac
   }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_systemctl() { return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   service() { return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   systemctl() { return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   id() { echo 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_history() { :; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_require_fn() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   confirm_danger() { echo "DOCKER_INSTALL_CONFIRM"; return 1; }
   tool_docker 2>&1; echo "rc=$?"
@@ -1332,22 +1394,31 @@ out=$(
 case "$out" in *"只装了"*"客户端"*"DOCKER_INSTALL_CONFIRM"*"rc=2"*) ok "P1-08 Docker仅客户端补装完整版" ;; *) bad "P1-08 Docker仅客户端补装完整版（$out）" ;; esac
 out=$(
   unset VPSDAZI_TEST_MODE
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_is_tty() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   docker() { case "${1:-}" in (--version) echo "Docker version fake" ;; (ps) return 1 ;; esac; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_systemctl() { return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   service() { return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   systemctl() { [ "${1:-}" = "cat" ] && return 0; return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   id() { echo 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_history() { :; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_require_fn() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   confirm_danger() { echo "DOCKER_INSTALL_CONFIRM"; return 1; }
   tool_docker 2>&1; echo "rc=$?"
@@ -1406,11 +1477,14 @@ _b_menu() { # $1=id $2=unit(yes/no)；systemctl 等为测试桩，由被测菜�
   (
     export VPSDAZI_SYSROOT="$_B_TMP/sysroot"
     if [ "$2" = yes ]; then
+      # shellcheck disable=SC2329 # 测试桩间接调用
       # shellcheck disable=SC2329 # 测试桩，由被测代码间接调用
       systemctl() { case "$1" in cat) return 0 ;; is-active) echo active ;; is-enabled) echo enabled ;; *) return 0 ;; esac; }
+      # shellcheck disable=SC2329 # 测试桩间接调用
       # shellcheck disable=SC2329 # 测试桩，由被测代码间接调用
       tool_unit_is_ours() { return 0; }
     else
+      # shellcheck disable=SC2329 # 测试桩间接调用
       # shellcheck disable=SC2329 # 测试桩，由被测代码间接调用
       systemctl() { case "$1" in cat) return 1 ;; is-active) echo inactive ;; is-enabled) echo disabled ;; *) return 0 ;; esac; }
     fi
@@ -1501,21 +1575,25 @@ if command -v sqlite3 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; t
   sqlite3 "$V701_TMP/b6/etc-x-ui/x-ui.db" 'CREATE TABLE t(x); INSERT INTO t VALUES(1);'
   printf 'xui_version=v9.9.9\n' > "$V701_TMP/b6/backup-info.txt"
   : > "$V701_TMP/b6/manifest.sha256"
+  # shellcheck disable=SC2329 # 测试桩间接调用
   out=$(tool_xui_version() { echo v9.9.9; }; tool_xui_verify_backup "$V701_TMP/b6" 2>&1; echo "rc=$?")
   case "$out" in *"备份不完整"*"rc=1"*) ok "B6 空清单旧备份拒绝" ;; *) bad "B6 空清单旧备份拒绝（$out）" ;; esac
   printf 'extra\n' > "$V701_TMP/b6/etc-x-ui/extra.pem"
   (cd "$V701_TMP/b6" && sha256sum etc-x-ui/x-ui.db > manifest.sha256)
+  # shellcheck disable=SC2329 # 测试桩间接调用
   out=$(tool_xui_version() { echo v9.9.9; }; tool_xui_verify_backup "$V701_TMP/b6" 2>&1; echo "rc=$?")
   case "$out" in *"集合不一致"*"rc=1"*) ok "B6 清单与实际集合不一致拒绝" ;; *) bad "B6 清单与实际集合不一致拒绝（$out）" ;; esac
   rm "$V701_TMP/b6/etc-x-ui/extra.pem"
   # 审阅16 清单外软链接额外文件：find -type f 看不见也不能标完整
   (cd "$V701_TMP/b6" && sha256sum etc-x-ui/x-ui.db > manifest.sha256)
   ln -s /etc/passwd "$V701_TMP/b6/etc-x-ui/evil-link"
+  # shellcheck disable=SC2329 # 测试桩间接调用
   out=$(tool_xui_version() { echo v9.9.9; }; tool_xui_verify_backup "$V701_TMP/b6" 2>&1; echo "rc=$?")
   case "$out" in *"软链接"*"rc=1"*) ok "审阅16 xui清单外软链接额外文件拒绝" ;; *) bad "审阅16 xui清单外软链接额外文件拒绝（$out）" ;; esac
   case "$out" in *"集合一致"*) bad "审阅16 软链接额外不报集合一致" ;; *) ok "审阅16 软链接额外不报集合一致" ;; esac
   rm "$V701_TMP/b6/etc-x-ui/evil-link"
   (cd "$V701_TMP/b6" && sha256sum backup-info.txt > manifest.sha256)
+  # shellcheck disable=SC2329 # 测试桩间接调用
   out=$(tool_xui_version() { echo v9.9.9; }; tool_xui_verify_backup "$V701_TMP/b6" 2>&1; echo "rc=$?")
   case "$out" in *"不含数据库"*"rc=1"*) ok "B6 清单不含DB拒绝" ;; *) bad "B6 清单不含DB拒绝（$out）" ;; esac
 fi
@@ -1526,12 +1604,14 @@ printf 'cert\n' > "$V701_TMP/c15-sysroot/etc/x-ui/cert.pem"
 out=$(
   export VPSDAZI_SYSROOT="$V701_TMP/c15-sysroot" VPSDAZI_STATE_DIR="$V701_TMP/c15-state"
   unset VPSDAZI_TEST_XUI_STATE
+  # shellcheck disable=SC2329 # 测试桩间接调用
   cp() {
     case "$*" in
       *cert.pem*) return 1 ;;
       *) command cp "$@" ;;
     esac
   }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   tool_history() { :; }
   tool_xui_backup_internal 2>&1; echo "rc=$?"
 )
@@ -1551,13 +1631,16 @@ printf 'cert\n' > "$V701_TMP/c15b-sysroot/etc/x-ui/cert.pem"
 out=$(
   export VPSDAZI_SYSROOT="$V701_TMP/c15b-sysroot" VPSDAZI_STATE_DIR="$V701_TMP/c15b-state"
   unset VPSDAZI_TEST_XUI_STATE
+  # shellcheck disable=SC2329 # 测试桩间接调用
   cp() {
     case "$*" in
       *cert.pem*) return 1 ;;
       *) command cp "$@" ;;
     esac
   }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   _tool_xui_backup_cleanup() { echo "拒绝清理（测试模拟清理失败）：$1" >&2; return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   tool_history() { :; }
   tool_xui_backup_internal 2>&1; echo "rc=$?"
 )
@@ -1583,7 +1666,9 @@ if command -v sqlite3 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; t
   (cd "$V701_TMP/d11-backup" && sha256sum etc-x-ui/x-ui.db > manifest.sha256)
   out=$(
     export VPSDAZI_SYSROOT="$V701_TMP/d11-sysroot" VPSDAZI_STATE_DIR="$V701_TMP/d11-state" VPSDAZI_TEST_XUI_STATE=unknown
+    # shellcheck disable=SC2329 # 测试桩间接调用
     tool_xui_version() { echo v9.9.9; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     tool_history() { :; }
     tool_require_fn() { return 0; }
     confirm_danger() { return 0; }
@@ -1596,16 +1681,22 @@ if command -v sqlite3 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; t
 fi
 # D12：所有权加 config 路径（caddy/nezha/ddns 横扫）
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   systemctl() { echo "{ path=/usr/local/bin/caddy ; argv[]=/usr/local/bin/caddy run --config /home/u/Caddyfile ; }"; }
   tool_unit_is_ours caddy caddy && echo ours || echo self
+  # shellcheck disable=SC2329 # 测试桩间接调用
   systemctl() { echo "{ path=/usr/local/bin/caddy ; argv[]=/usr/local/bin/caddy run --environ --config /etc/caddy/Caddyfile ; }"; }
   tool_unit_is_ours caddy caddy && echo ours || echo self
+  # shellcheck disable=SC2329 # 测试桩间接调用
   systemctl() { echo "{ path=/usr/local/bin/nezha-agent ; argv[]=/usr/local/bin/nezha-agent -c /opt/nz.yml ; }"; }
   tool_unit_is_ours nezha-agent nezha-agent && echo ours || echo self
+  # shellcheck disable=SC2329 # 测试桩间接调用
   systemctl() { echo "{ path=/usr/local/bin/ddns-go ; argv[]=/usr/local/bin/ddns-go -l 0.0.0.0:9876 ; }"; }
   tool_unit_is_ours ddns-go ddns-go && echo ours || echo self
+  # shellcheck disable=SC2329 # 测试桩间接调用
   systemctl() { echo "{ path=/usr/local/bin/ddns-go ; argv[]=/usr/local/bin/ddns-go -l 127.0.0.1:9876 ; }"; }
   tool_unit_is_ours ddns-go ddns-go && echo ours || echo self
+  # shellcheck disable=SC2329 # 测试桩间接调用
   systemctl() { return 1; }
   tool_unit_is_ours caddy caddy && echo ours || echo self
 )
@@ -1739,6 +1830,7 @@ FAKEF3
   out=$(
     tool_is_tty() { return 0; }
     id() { echo 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     systemctl() { return 1; }
     VPSDAZI_SYSROOT="$V701_TMP/f3-sysroot" tool_acme 2>&1 <<'INPUT'
 1
@@ -1780,6 +1872,7 @@ FAKEF4
   out=$(
     tool_is_tty() { return 0; }
     id() { echo 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     systemctl() {
       case "$*" in
         "is-active nginx"|"is-active caddy") echo active ;;
@@ -1836,6 +1929,7 @@ FAKEF3B
   out=$(
     tool_is_tty() { return 0; }
     id() { echo 0; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     systemctl() { return 1; }
     VPSDAZI_SYSROOT="$V701_TMP/f3b-sysroot" tool_acme 2>&1 <<'INPUT'
 1

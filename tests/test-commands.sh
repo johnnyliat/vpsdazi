@@ -2117,6 +2117,7 @@ assert_log_not_contains "A2 含换行未调用 systemd-run" 'systemd-run --colle
 reset_state
 _orig_confirm=$(declare -f vpscmd_confirm)
 # shellcheck disable=SC2317 # 测试桩间接调用
+# shellcheck disable=SC2329 # 测试桩间接调用
 vpscmd_confirm() { printf 'active\n' > "$FAKE_STATE/ufw_state"; return 0; }
 run_case '' vpscmd_fw_ufw_enable
 eval "$_orig_confirm"
@@ -2125,6 +2126,7 @@ assert_log_not_contains "D2 已启用未挂安全网" 'systemd-run --collect'
 assert_log_not_contains "D2 已启用未重复 enable" '--force enable'
 reset_state
 _orig_confirm=$(declare -f vpscmd_confirm)
+# shellcheck disable=SC2329 # 测试桩间接调用
 vpscmd_confirm() { mkdir -p "$VPSDAZI_STATE_DIR"; printf 'unit=old\n' > "$VPSDAZI_STATE_DIR/ufw-disable.state"; return 0; }
 run_case '' vpscmd_fw_ufw_enable
 eval "$_orig_confirm"
@@ -2202,12 +2204,14 @@ reset_state
 put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n27182/tcp (v6) ALLOW Anywhere (v6)\n'
 _EXEC_UFW_WAS_ACTIVE=yes
 # shellcheck disable=SC2317 # 测试桩间接调用
+# shellcheck disable=SC2329 # 测试桩间接调用
 _exec_ufw_timed_disable() {
   printf '%s\n' "${_EXEC_UFW_WAS_ACTIVE:-unset}" > "$FAKE_STATE/arm_was_active"
   _EXEC_UFW_TIMER_UNIT="vpsdazi-ufw-restore-test"
   return 0
 }
 # shellcheck disable=SC2317 # 测试桩间接调用
+# shellcheck disable=SC2329 # 测试桩间接调用
 _exec_ufw_timer_cancel() { return 0; }
 run_case 'y\n1\n' vpscmd_fw_ufw_enable
 unset -f _exec_ufw_timed_disable _exec_ufw_timer_cancel

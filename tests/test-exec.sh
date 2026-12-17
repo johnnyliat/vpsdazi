@@ -762,6 +762,7 @@ reset_case() {
   # 假命令可能被某个用例删掉（模拟未安装），每轮恢复
   local f
   for f in "$TEMPLATES"/*; do cp "$f" "$FAKEBIN/$(basename "$f")"; chmod +x "$FAKEBIN/$(basename "$f")"; done
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_is_tty() { return 0; }
   _EXEC_APT_UPDATED=""; _EXEC_APT_UPDATE_DEGRADED=""; _EXEC_APT_INSTALL_UNKNOWN=""; _EXEC_SSH_KEY_VERIFIED=""
@@ -845,6 +846,7 @@ wait
 assert_eq "12" "$(wc -l < "$VPSDAZI_STATE_DIR/favorites.txt" | tr -d ' ')" "并发收藏不丢（htop+10+1）"
 assert_eq "1" "$(grep -c '^same-tool$' "$VPSDAZI_STATE_DIR/favorites.txt")" "并发同 ID 只记一次"
 # 无 flock 时 mkdir 锁也能用
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 ( _state_has_flock() { return 1; }; state_add_favorite "mkdir-lock-tool" >/dev/null 2>&1 )
 assert_file_contains "$VPSDAZI_STATE_DIR/favorites.txt" "mkdir-lock-tool" "无 flock 时 mkdir 锁收藏成功"
@@ -886,12 +888,14 @@ assert_eq "/etc/passwd" "$out" "SYSROOT 非绝对路径被忽略"
 out=$( (_EXEC_BANNER_SHOWN=""; exec_banner) )
 assert_contains "$out" "测试模式" "测试模式打印横幅"
 
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { [ -t 0 ]; }
 confirm_yes "继续？" </dev/null >/dev/null 2>&1; rc=$?
 assert_eq "1" "$rc" "confirm_yes 非 tty 拒绝"
 confirm_danger "危险？" </dev/null >/dev/null 2>&1; rc=$?
 assert_eq "1" "$rc" "confirm_danger 非 tty 拒绝"
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { return 0; }
 printf '\n' | confirm_danger "危险？" >/dev/null 2>&1; rc=${PIPESTATUS[1]}
@@ -937,14 +941,17 @@ D_OS_VERSION=20.04
 out=$(PATH="$IDBIN:$PATH" exec_preflight 2>&1); rc=$?
 assert_eq "0" "$rc" "preflight Ubuntu 全版本可用"
 D_OS_ID=debian; D_OS_VERSION=13
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { [ -t 0 ]; }
 out=$(PATH="$IDBIN:$PATH" exec_preflight </dev/null 2>&1); rc=$?
 assert_eq "1" "$rc" "preflight 非 tty 拒绝"
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
 _exec_is_tty() { return 0; }
 out=$(
   D_CLOUD_INIT_RUNNING=yes
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() { D_CLOUD_INIT_RUNNING=yes; D_APT_BUSY=no; }
   VPSDAZI_PREFLIGHT_WAIT_SEC=2 VPSDAZI_PREFLIGHT_INTERVAL_SEC=1 \
@@ -1234,6 +1241,7 @@ assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "关密�
 reset_case
 seed_pubkey
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_has_systemd_run() { return 1; }
   printf 'y\n1\n\n' | step_ssh_password_off 2>&1
@@ -1241,6 +1249,7 @@ out=$(
 assert_eq "2" "$rc" "关密码无自动恢复时再次确认回车取消"
 assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf" "无安全网取消不写配置"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_has_systemd_run() { return 1; }
   printf 'y\n1\ny\n' | step_ssh_password_off 2>&1
@@ -1445,8 +1454,10 @@ ln -sf /bin/bash "$IDBIN/bash"
 mkdir -p "$VPSDAZI_SYSROOT/etc"; printf '/dev/sda1 / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
 touch "$FAKE_STATE/peer-extra"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -1493,6 +1504,7 @@ assert_file_contains "$apt_log" "APT-RAW-OUTPUT" "一条龙 apt 详情进日志"
 # 全部跳过：回车开始后每步选最后跳过，跳过不算未验收
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -1508,8 +1520,10 @@ assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "SSH
 # 模块5 回车运行 tcpfit：跳过搭子 Swap/BBR，tcpfit 原代码经假 curl 运行
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -1521,12 +1535,14 @@ assert_absent "$VPSDAZI_SYSROOT/swapfile" "选 tcpfit 跳过 Swap"
 assert_absent "$VPSDAZI_SYSROOT/etc/sysctl.d/99-vpsdazi-bbr.conf" "选 tcpfit 跳过 BBR"
 
 reset_case
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329
 _exec_is_tty() { [ -t 0 ]; }
 out=$(run_oneclick </dev/null 2>&1); rc=$?
 assert_eq "1" "$rc" "一条龙非 tty 拒绝执行"
 assert_contains "$out" "一条龙方案（9 步）" "非 tty 先给一屏方案表"
 assert_absent "$VPSDAZI_SYSROOT/etc/systemd/journald.conf.d/99-vpsdazi.conf" "一条龙非 tty 不写系统文件"
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329
 _exec_is_tty() { return 0; }
 
@@ -1690,6 +1706,7 @@ assert_contains "${_EXEC_RESULTS[0]}" "失败" "结果记录：配置类失败�
 # 一屏方案表七模块与逐项一致
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -1781,10 +1798,13 @@ assert_file_contains "$VPSDAZI_SYSROOT/etc/systemd/system/ssh.socket.d/zz-vpsdaz
 
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   step_ufw() { _EXEC_STEP_FAIL_CLASS="unconfirmed"; _EXEC_STEP_DETAIL="模拟恢复未确认"; return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   step_fail2ban() { echo "FAIL2BAN-SHOULD-NOT-RUN"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -1797,8 +1817,10 @@ assert_contains "$out" "本次优化结果" "结果单呈现未确认"
 
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   baseline_save() { return 1; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -1980,6 +2002,7 @@ assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "
 reset_case
 history_append "test" "do" "result-sheet" || true
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   _EXEC_RESULTS=("1 更新升级基础包：跳过（跳过不算未验收）"); _EXEC_RESULT_STATES=(skipped)
@@ -2017,6 +2040,7 @@ out=$(printf 'y\n1\n' | step_ufw 2>&1); rc=$?
 assert_eq "2" "$rc" "UFW partial 置信度不启用"
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   _exec_has_systemd_run() { return 1; }
   printf '2222\ny\n' | step_ssh_port 2>&1
@@ -2042,6 +2066,7 @@ assert_eq "unconfirmed" "$_EXEC_LAST_FAIL_CLASS" "通用执行器失败默认恢
 # 跳过第1步仍逐项继续，不整体退出
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -2062,6 +2087,7 @@ mkdir -p "$VPSDAZI_SYSROOT/etc"
 printf '/dev/sda1 / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
 chmod 640 "$VPSDAZI_SYSROOT/etc/fstab"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   backup_file() { return 1; }
   step_swap 2>&1
@@ -2085,6 +2111,7 @@ reset_case
 mkdir -p "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d"
 printf 'Port 2222\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   backup_file() { return 1; }
   printf 'y\ny\n' | step_ssh_port 2>&1
@@ -2126,14 +2153,19 @@ assert_file_contains "$FAKE_LOG" "ufw --force delete" "P0 本次新增规则按�
 reset_case
 seed_base_except
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_UNKNOWN_LISTENERS=8080; D_PROTECT_MODE=yes; D_PROTECT_REASONS='unknown-listeners'; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   exec_test_mode() { return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   sysroot_path() { printf '%s%s\n' "$VPSDAZI_SYSROOT" "$1"; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   exec_preflight() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -2162,6 +2194,7 @@ reset_case
 D_PROTECT_MODE=yes; seed_base_except curl
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   exec_test_mode() { return 1; }
   printf 'y\n' | step_apt_all 2>&1
@@ -2173,6 +2206,7 @@ reset_case
 D_PROTECT_MODE=yes; seed_base_except curl
 printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   exec_test_mode() { return 1; }
   printf '\n' | step_apt_all 2>&1
@@ -2212,8 +2246,10 @@ assert_contains "$(cat "$WORK/f2b-out")" "没有覆盖" "P2 fail2ban 未覆盖�
 # P2 tcpfit 打错字重问不运行
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { echo "TOOL_RUN_CALLED $1"; return 0; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -2279,10 +2315,13 @@ if [ ! -f "$VPSDAZI_STATE_DIR/ssh-restore-port.state" ] && [ -f "$VPSDAZI_STATE_
 # tcpfit 兜底拒绝：实时重采缺失 + n 不补
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   _exec_is_tty() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { D_SWAP_MB=0; D_BBR=cubic; }
   printf '\nn\n' | step_tcpfit 2>&1; echo "DETAIL:$_EXEC_STEP_DETAIL"
@@ -2434,12 +2473,16 @@ assert_contains "$_eff" 'Unattended-Upgrade::Automatic-Reboot "false"' "A3 补�
 # A4 tcpfit 兜底失败如实：Swap 失败、BBR 失败分别记、返回非零、不变 skipped
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SWAP_MB=0; D_BBR=cubic; D_BBR_AVAILABLE=yes; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   step_swap() { _EXEC_STEP_DETAIL="Swap创建失败模拟"; return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   step_bbr() { _EXEC_STEP_DETAIL="BBR启用失败模拟"; return 1; }
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE CLASS:$_EXEC_STEP_FAIL_CLASS DETAIL:$_EXEC_STEP_DETAIL"
@@ -2452,10 +2495,13 @@ assert_contains "$out" "CLASS:partial" "A4 兜底失败记部分完成"
 # A4 只有 BBR 兜底失败、Swap 已好：仍失败不被覆盖
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=cubic; D_BBR_AVAILABLE=yes; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   step_bbr() { _EXEC_STEP_DETAIL="BBR启用失败模拟"; return 1; }
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE DETAIL:$_EXEC_STEP_DETAIL"
@@ -2468,8 +2514,10 @@ mkdir -p "$VPSDAZI_SYSROOT/etc/security" "$VPSDAZI_SYSROOT/etc/systemd"
 printf 'x\n' > "$VPSDAZI_SYSROOT/etc/security/limits.d"
 printf 'x\n' > "$VPSDAZI_SYSROOT/etc/systemd/system.conf.d"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE DETAIL:$_EXEC_STEP_DETAIL"
@@ -2480,8 +2528,10 @@ assert_contains "$out" "文件数上限" "A4 nofile失败写进结果"
 # A4 用户拒绝兜底才 skipped
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SWAP_MB=0; D_BBR=cubic; D_BBR_AVAILABLE=yes; }
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\nn'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE"
@@ -2492,6 +2542,7 @@ assert_contains "$out" "RC:2" "A4 用户拒绝兜底返回跳过码"
 # A5 已符合分支永不改 nofile 只报告（呈现等新口径）
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -2594,6 +2645,7 @@ printf '# vpsdazi\n[sshd]\nport = 22\nmaxretry = 5\nfindtime = 600\nbantime = 36
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf"
 printf '%s\n' "$VALID_KEY" > "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() { set_d_defaults; D_PROTECT_MODE=yes; D_TIMEZONE=Asia/Shanghai; D_TIMESYNC=yes; D_JOURNAL_LIMIT=100M; D_SWAP_MB=2048; D_BBR=bbr; D_SSH_PASSWORD=no; D_FW=ufw-active; D_FAIL2BAN=active; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -2622,8 +2674,10 @@ assert_eq "为安全先停下" "$(_exec_state_label blocked)" "5.0 八分 安全
 # tcpfit 指引屏 + 失败兜底询问
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   tool_run() { echo "TCPFIT-FAKE-EXIT"; return 1; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329 # 测试桩覆盖 core 函数，由被测代码间接调用，静态分析看不到调用点
   detect_collect() { set_d_defaults; D_SWAP_MB=0; D_BBR=cubic; D_BBR_AVAILABLE=yes; }
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n2'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE"
@@ -2974,10 +3028,13 @@ run_generated_key() { # $1=下载确认输入（1=已下载保存，空=回车�
   reset_case
   mkdir -p "$VPSDAZI_SYSROOT/etc/ssh"; touch "$VPSDAZI_SYSROOT/etc/ssh/ssh_host_ed25519_key.pub"
   (
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     _exec_ssh_snapshot_peers() { :; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     _exec_ssh_second_conn_evidence() { echo yes; }
+    # shellcheck disable=SC2329 # 测试桩间接调用
     # shellcheck disable=SC2329
     step_ssh_password_off() { _EXEC_STEP_STATE="success_verified"; _EXEC_SSH_SECOND_CONN="yes"; echo "新连接验证成功（桩）"; return 0; }
     PATH="$KEYBIN:$PATH"; export PATH
@@ -3029,6 +3086,7 @@ mkdir -p "$VPSDAZI_SYSROOT/root/.ssh"
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi.conf"
 printf '%s\n' "$VALID_KEY" > "$VPSDAZI_SYSROOT/root/.ssh/authorized_keys"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SSH_PASSWORD=no; D_SSH_PORTS=30069; D_FAIL2BAN=absent; D_FW=ufw-active; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -3043,6 +3101,7 @@ assert_contains "$out" "封错会把自己挡在门外" "5.1.1 Fail2ban 封错�
 assert_file_contains "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local" "port = 30069" "5.1.1 Fail2ban 盯最终端口"
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SSH_PASSWORD=no; D_SSH_PORTS=30069; D_FAIL2BAN=absent; D_FW=ufw-active; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -3091,10 +3150,12 @@ if grep -q '_full_list.*_EXEC_OPTIONAL_PACKAGES' core/exec.sh; then ok "5.2.0 �
 reset_case
 _exec_choose 2 "建议" 2 "执行校正" "跳过这步，不设置" </dev/null >"$WORK/choose-out" 2>&1
 assert_eq "2" "$_EXEC_CHOICE" "5.2.0 choose EOF 选安全跳过项"
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329
 _exec_is_tty() { return 1; }
 _exec_choose 2 "建议" 2 "执行校正" "跳过这步，不设置" <<<"1" >"$WORK/choose-out" 2>&1
 assert_eq "2" "$_EXEC_CHOICE" "5.2.0 choose 非交互管道选安全跳过项不执行"
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329
 _exec_is_tty() { return 0; }
 _exec_choose 2 "建议" 2 "执行校正" "跳过这步，不设置" <<<"" >"$WORK/choose-out" 2>&1
@@ -3135,6 +3196,7 @@ assert_eq "2" "$rc" "5.2.0 开始 EOF 取消不执行"
 # 九步默认 [1] + 跳过最后 + 每步依据（新机全跳过一遍看选项屏）
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -3157,6 +3219,7 @@ assert_eq "9" "$(printf '%s\n' "$out" | grep -c '^  提醒$')" "5.2.0 每步提�
 # 已有业务默认随模式：第3只补缺失、第2基础调优、第8四选一无回车默认
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_PROTECT_MODE=yes; D_PROTECT_REASONS=non-system-service; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -3171,6 +3234,7 @@ case "$out" in *"[1] 开启防火墙，放行 SSH 22 + 80/443（网站端口）�
 # 模式切换全流程：已有业务按 s 切新机，默认随模式、事实不变
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_PROTECT_MODE=yes; D_PROTECT_REASONS=non-system-service; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -3183,6 +3247,7 @@ assert_contains "$out" "[1] 开启防火墙，放行 SSH 22 + 80/443（网站端
 # EOF 全程：开始后 EOF 每步跳过/保持，不写系统文件
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -3197,6 +3262,7 @@ assert_eq "0" "$(cat "$FAKE_STATE/ufw-active")" "5.2.0 EOF 不启用 UFW"
 # 第 8 步已是非 22：[1] 保持现状不重复改、不加跳过
 reset_case
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SSH_PORTS=30069; D_LISTENERS=30069; D_LISTENERS_TCP=30069; D_LISTENER_DETAIL="tcp 0.0.0.0:30069 sshd"; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -3209,6 +3275,7 @@ assert_absent "$VPSDAZI_SYSROOT/etc/ssh/sshd_config.d/00-vpsdazi-port.conf" "5.2
 # 第 8 步自选一问：合法进执行、EOF 跳过
 reset_case
 _EXEC_RESULTS=(); _EXEC_RESULT_STATES=(); _EXEC_RESULT_KEYS=(); _EXEC_RESULT_PLANNED=(); _EXEC_RESULT_DETAILS=()
+# shellcheck disable=SC2329 # 测试桩间接调用
 # shellcheck disable=SC2329
 fake_step8() { echo "NEWPORT=$_EXEC_SSH_NEW_PORT"; _EXEC_STEP_STATE="success_verified"; return 0; }
 out=$(printf '27182\n' | _exec_step8_custom_port 8 "登录端口安全设置" "ssh-port" fake_step8 22 2>&1); rc=$?
@@ -3345,8 +3412,10 @@ ln -sf /usr/share/zoneinfo/UTC "$VPSDAZI_SYSROOT/etc/localtime"
 printf '[sshd]\nenabled = true\n' > "$VPSDAZI_SYSROOT/etc/fail2ban/jail.d/vpsdazi-sshd.local"
 echo 1 > "$FAKE_STATE/ufw-active"; touch "$FAKE_STATE/fail2ban-active"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   _exec_ssh_second_conn_evidence() { echo yes; }
   printf 'y\n' | exec_snapshot_restore "$snap_dir" 2>&1
@@ -3442,6 +3511,7 @@ step.3.detail=日志上限已合理
 end=1
 EOF
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_TIMEZONE=Asia/Shanghai; D_TIMESYNC=yes; D_JOURNAL_LIMIT=100M; D_JOURNAL_MB=50; }
   PATH="$IDBIN:$PATH"; export PATH
@@ -3465,6 +3535,7 @@ oneclick_progress_save
 _EXEC_PROGRESS_ACTIVE="yes"
 _exec_record_result "更新软件源与组件" "partial" "apt-all" "apply" "装包部分完成"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; }
   printf '\n' | _exec_oneclick_finish 2>&1
@@ -3884,6 +3955,7 @@ printf 'unit=vpsdazi-ssh-restore-y\ndeadline_epoch=%s\n' "$(( $(date +%s) + 600 
 touch "$FAKE_STATE/timer-vpsdazi-ssh-restore-y.timer"
 # fake systemctl 对 vpsdazi-*.service 恒 inactive，临时覆盖成 active
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329  # 测试桩：覆盖 systemctl 供 _exec_safety_cancel_state 间接调用
   systemctl() {
     case "$*" in
@@ -4009,6 +4081,7 @@ _exec_snapshot_capture "oneclick"; snap_dir="$_EXEC_SNAPSHOT_DIR"
 echo 1 > "$FAKE_STATE/ufw-active"; printf '22/tcp ALLOW Anywhere\n' > "$FAKE_STATE/ufw-rules"
 sed -i 's/^ufw_enabled=.*/ufw_enabled=yes/; s/^fail2ban_active=.*/fail2ban_active=no/; s/^apt_daily_timer=.*/apt_daily_timer=disabled/; s/^apt_daily_upgrade_timer=.*/apt_daily_upgrade_timer=disabled/' "$snap_dir/meta.txt"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_FW=ufw-active; }
   printf 'y\n' | exec_snapshot_restore "$snap_dir" 2>&1
@@ -4089,6 +4162,7 @@ assert_contains "$out" "OVERRIDE=[] SWITCHED=[] MODE=已有业务 RESUME=no" "C 
 reset_case
 D_SSH_PORTS=30069; D_LISTENERS_TCP=30069
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   _exec_pick_ssh_port() { return 1; }
   printf '\n' | step_ssh_port 2>&1
@@ -4257,6 +4331,7 @@ printf 'openssl\n' > "$FAKE_STATE/upgrade-list"
 printf '' > "$FAKE_STATE/upgrade-list-after"
 _EXEC_STEP_CONFIRMED="yes"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   _exec_check_base_packages() {
     if [ -f "$FAKE_STATE/upgraded" ]; then _EXEC_PKG_CHECK="unknown"; _EXEC_MISSING_PKGS=(); return 2; fi
@@ -4270,8 +4345,10 @@ case "$out" in *"按你的选择跳过"*) not_ok "C 六#16 unknown不说成用�
 reset_case
 seed_base_except curl
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   _exec_check_base_packages() { _EXEC_PKG_CHECK="ok"; _EXEC_MISSING_PKGS=(curl); return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   _exec_apt_install_missing() { return 0; }
   step_apt_all 2>&1 <<< ""; echo "RC:$? STATE:$_EXEC_STEP_STATE"
@@ -4310,6 +4387,7 @@ ln -sf /usr/share/zoneinfo/Etc/UTC "$VPSDAZI_SYSROOT/etc/localtime"
 printf 'Etc/UTC\n' > "$VPSDAZI_SYSROOT/etc/timezone"
 out=$(
   PATH="$REALBIN"
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_timezone_fallback() { echo Etc/UTC; }
   step_timezone 2>&1; echo "RC:$?"
@@ -4325,6 +4403,7 @@ mkdir -p "$VPSDAZI_SYSROOT/etc"
 printf '127.0.0.1 localhost\n10.0.0.5 keepme\n' > "$VPSDAZI_SYSROOT/etc/hosts"
 out=$(
   # 测试桩用 if 不用 case：bash 5.1（Ubuntu 22.04）解析不了命令替换内的 case 模式括号
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   cat() { if [[ "$1" == *"/etc/hosts" ]]; then return 1; fi; command cat "$@"; }
   _exec_fix_hostname_hosts 2>&1; echo "RC:$?"
@@ -4338,6 +4417,7 @@ mkdir -p "$VPSDAZI_SYSROOT/etc" "$VPSDAZI_SYSROOT/proc"
 printf 'UUID=root / ext4 defaults 0 1\n' > "$VPSDAZI_SYSROOT/etc/fstab"
 printf 'Filename\tType\tSize\tUsed\tPriority\n' > "$VPSDAZI_SYSROOT/proc/swaps"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   awk() { if [[ " $* " == *"etc/fstab"* ]]; then return 1; fi; command awk "$@"; }
   step_swap 1024 2>&1; echo "RC:$?"
@@ -4350,15 +4430,19 @@ assert_absent "$VPSDAZI_SYSROOT/swapfile" "C 六#23 fstab读失败清理swapfile
 reset_case
 out=$(
   _guard_depth=0; _guard_note_text="iperf3 测速服务：已检查，5201 未监听、不常驻。"
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_iperf3_guard_begin() { _guard_depth=$((_guard_depth + 1)); }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_iperf3_guard_end() {
     _guard_depth=$((_guard_depth - 1))
     if [ "$_guard_depth" -eq 0 ]; then printf '%s' "$_guard_note_text"; fi
   }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { tool_iperf3_guard_begin; tool_iperf3_guard_end; return 2; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
   step_tcpfit >"$WORK/tcpfit-out" 2>&1 <<< $'\n'; _rc=$?; cat "$WORK/tcpfit-out"; echo "RC:$_rc STATE:$_EXEC_STEP_STATE DETAIL:$_EXEC_STEP_DETAIL DEPTH:$_guard_depth"
@@ -4368,15 +4452,19 @@ assert_contains "$out" "DEPTH:0" "C 七#1 引用计数外层end归零"
 reset_case
 out=$(
   _guard_depth=0
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_iperf3_guard_begin() { _guard_depth=$((_guard_depth + 1)); }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_iperf3_guard_end() {
     _guard_depth=$((_guard_depth - 1))
     if [ "$_guard_depth" -eq 0 ]; then printf '%s' "警告：iperf3 5201 仍在监听，请手动关闭。"; fi
   }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   tool_run() { tool_iperf3_guard_begin; tool_iperf3_guard_end; return 0; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   detect_collect() { set_d_defaults; D_SWAP_MB=2048; D_BBR=bbr; }
   mkdir -p "$VPSDAZI_SYSROOT/etc/sysctl.d"; printf 'x\n' > "$VPSDAZI_SYSROOT/etc/sysctl.d/99-tcpfit.conf"
@@ -4418,6 +4506,7 @@ reset_case
 echo disabled > "$FAKE_STATE/fail2ban-enabled"
 D_FAIL2BAN=inactive; _EXEC_STEP_CONFIRMED="yes"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   # shellcheck disable=SC2329
   _exec_write_file() { echo enabled > "$FAKE_STATE/fail2ban-enabled"; touch "$FAKE_STATE/fail2ban-active"; return 1; }
   step_fail2ban 2>&1; echo "RC:$?"
@@ -5112,8 +5201,11 @@ sed -i 's/^ufw_enabled=.*/ufw_enabled=yes/' "$snap_dir/meta.txt"
 echo 1 > "$FAKE_STATE/ufw-active"
 printf '22/tcp ALLOW Anywhere\n2222/tcp ALLOW Anywhere\n' > "$FAKE_STATE/ufw-rules"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   detect_collect() { set_d_defaults; D_SSH_PORTS=2222; D_FW=ufw-active; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   _exec_ssh_second_conn_evidence() { echo yes; }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   _exec_snapshot_safety_arm() {
     mkdir -p "$VPSDAZI_STATE_DIR"
     printf 'unit=snapx\ndeadline_epoch=%s\nrestore_cmd=true\n' "$(( $(date +%s) + 600 ))" > "$(_exec_ssh_state_file snapshot)"
@@ -5280,6 +5372,7 @@ assert_file_contains "$FAKE_LOG" "systemctl restart fail2ban" "对抗13 第三�
 # 14 C1 片段只取第一个 active socket
 reset_case; set_d_defaults; : > "$WORK/sock.log"
 (
+  # shellcheck disable=SC2329 # 测试桩间接调用
   systemctl() {
     echo "systemctl $*" >> "$WORK/sock.log"
     case "$1 ${2:-}" in
@@ -5307,6 +5400,7 @@ mkdir -p "$VPSDAZI_SYSROOT/etc/apt/apt.conf.d"
 printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN/unattended-upgrade"; chmod +x "$FAKEBIN/unattended-upgrade"
 touch "$FAKE_STATE/fail-apt-config"
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   _exec_restore_file() { _EXEC_RESTORE_VERIFIED=no; return 1; }
   step_unattended_optional 2>&1
 ); rc=$?
@@ -5314,6 +5408,7 @@ assert_contains "$out" "原配置恢复未验证" "对抗15 D10恢复未验证�
 case "$out" in *"已恢复原配置并验证"*) not_ok "对抗15 D10未验证不冒充已恢复" ;; *) ok "对抗15 D10未验证不冒充已恢复" ;; esac
 reset_case; set_d_defaults
 out=$(
+  # shellcheck disable=SC2329 # 测试桩间接调用
   systemctl() {
     case "$1 ${2:-}" in
       "is-enabled ufw") echo masked; return 1 ;;
@@ -5321,6 +5416,7 @@ out=$(
     esac
     "$FAKEBIN/systemctl" "$@"
   }
+  # shellcheck disable=SC2329 # 测试桩间接调用
   _exec_ufw_timer_cancel() { return 1; }
   printf '2\n' | step_ufw 2>&1
 ); rc=$?
