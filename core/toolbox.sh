@@ -164,34 +164,53 @@ tool_iperf3_guard_end() {
   TOOL_IPERF3_GUARD_ACTIVE=""
   local now_e now_a now_l
   now_e=$(tool_iperf3_state enabled); now_a=$(tool_iperf3_state active); now_l=$(tool_iperf3_state listen)
-  if [ "$TOOL_IPERF3_BEFORE_ACTIVE" = yes ] || [ "$TOOL_IPERF3_BEFORE_ENABLED" = yes ]; then
-    echo "iperf3：运行前已存在（enabled=$TOOL_IPERF3_BEFORE_ENABLED active=$TOOL_IPERF3_BEFORE_ACTIVE），是你原有的服务，没有动它。5201 无鉴权，不用时建议 systemctl disable --now iperf3 关闭。"
+  if [ "$TOOL_IPERF3_BEFORE_ACTIVE" = yes ] || [ "$TOOL_IPERF3_BEFORE_ENABLED" = yes ] \
+     || [ "$TOOL_IPERF3_BEFORE_LISTEN" = yes ]; then
+    echo "iperf3：运行前已存在（enabled=$TOOL_IPERF3_BEFORE_ENABLED active=$TOOL_IPERF3_BEFORE_ACTIVE listen=$TOOL_IPERF3_BEFORE_LISTEN），是你原有的服务，没有动它。5201 无鉴权，不用时建议 systemctl disable --now iperf3 关闭。"
     return 0
+  fi
+  # 运行前三态有 unknown：分不清现在的是原有还是本次新启，不自动停
+  # （停错原有服务比留警告更糟）；只有现在三态全 no 才能报未监听。
+  if [ "$TOOL_IPERF3_BEFORE_ENABLED" != no ] || [ "$TOOL_IPERF3_BEFORE_ACTIVE" != no ] \
+     || [ "$TOOL_IPERF3_BEFORE_LISTEN" != no ]; then
+    if [ "$now_e" = no ] && [ "$now_a" = no ] && [ "$now_l" = no ]; then
+      echo "iperf3 测速服务：已检查，5201 未监听、不常驻。"
+      return 0
+    fi
+    echo "警告：iperf3 运行前状态无法确认（enabled=$TOOL_IPERF3_BEFORE_ENABLED active=$TOOL_IPERF3_BEFORE_ACTIVE listen=$TOOL_IPERF3_BEFORE_LISTEN），分不清现在（enabled=$now_e active=$now_a listen=$now_l）是原有还是本次新启，没有自动停止它，不要当成 5201 未监听。确认不用后手动执行 systemctl disable --now iperf3，再用 ss -nltp | grep 5201 复核。"
+    tool_history iperf3-guard "运行前状态无法确认，未自动停 iperf3"
+    return 1
   fi
   if [ "$now_e" = yes ] || [ "$now_a" = yes ] || [ "$now_l" = yes ]; then
     if [ "${VPSDAZI_TEST_MODE:-}" = 1 ]; then
-      VPSDAZI_TEST_IPERF3_ENABLED=no; VPSDAZI_TEST_IPERF3_ACTIVE=no; VPSDAZI_TEST_IPERF3_LISTEN=no
+      local _stop_result="${VPSDAZI_TEST_IPERF3_STOP_RESULT:-no}"
+      VPSDAZI_TEST_IPERF3_ENABLED="$_stop_result"; VPSDAZI_TEST_IPERF3_ACTIVE="$_stop_result"; VPSDAZI_TEST_IPERF3_LISTEN="$_stop_result"
       export VPSDAZI_TEST_IPERF3_ENABLED VPSDAZI_TEST_IPERF3_ACTIVE VPSDAZI_TEST_IPERF3_LISTEN
+    else
+      systemctl disable --now iperf3 >/dev/null 2>&1 || true
+    fi
+    # 成功只认停后三态全 no；任一 yes 是仍在，任一 unknown 是无法确认
+    now_e=$(tool_iperf3_state enabled); now_a=$(tool_iperf3_state active); now_l=$(tool_iperf3_state listen)
+    if [ "$now_e" = no ] && [ "$now_a" = no ] && [ "$now_l" = no ]; then
       tool_history iperf3-guard "stop+disable 本次新启 iperf3，5201 已关闭"
       echo "iperf3 测速服务：已检查，本次新启的已关闭，5201 未监听、不常驻。"
       return 0
     fi
-    systemctl disable --now iperf3 >/dev/null 2>&1 || true
-    if [ "$(tool_iperf3_state listen)" = yes ] || [ "$(tool_iperf3_state active)" = yes ] || [ "$(tool_iperf3_state enabled)" = yes ]; then
-      echo "警告：iperf3 本次新启后自动关闭未完全成功，5201 仍在监听（无鉴权，谁都能刷流量）。请手动执行 systemctl disable --now iperf3 后用 ss -nltp | grep 5201 复核。"
+    if [ "$now_e" = yes ] || [ "$now_a" = yes ] || [ "$now_l" = yes ]; then
+      echo "警告：iperf3 本次新启后自动关闭未完全成功（enabled=$now_e active=$now_a listen=$now_l），5201 可能仍在监听（无鉴权，谁都能刷流量）。请手动执行 systemctl disable --now iperf3 后用 ss -nltp | grep 5201 复核。"
       tool_history iperf3-guard "关闭本次新启 iperf3 失败，5201 仍监听"
       return 1
     fi
-    tool_history iperf3-guard "stop+disable 本次新启 iperf3，5201 已关闭"
-    echo "iperf3 测速服务：已检查，本次新启的已关闭，5201 未监听、不常驻。"
-    return 0
-  fi
-  if [ "$now_l" = unknown ] || [ "$now_e" = unknown ] || [ "$now_a" = unknown ]; then
-    echo "iperf3 测速服务：状态无法确认（enabled=$now_e active=$now_a listen=$now_l），不要当成 5201 未监听；手动 ss -nltp | grep 5201 复核。"
+    echo "警告：iperf3 本次新启后已尝试关闭，但停后状态无法确认（enabled=$now_e active=$now_a listen=$now_l），不要当成 5201 未监听；手动 ss -nltp | grep 5201 复核，确认不用后 systemctl disable --now iperf3。"
+    tool_history iperf3-guard "关闭本次新启 iperf3 后状态无法确认"
     return 1
   fi
-  echo "iperf3 测速服务：已检查，5201 未监听、不常驻。"
-  return 0
+  if [ "$now_e" = no ] && [ "$now_a" = no ] && [ "$now_l" = no ]; then
+    echo "iperf3 测速服务：已检查，5201 未监听、不常驻。"
+    return 0
+  fi
+  echo "iperf3 测速服务：状态无法确认（enabled=$now_e active=$now_a listen=$now_l），不要当成 5201 未监听；手动 ss -nltp | grep 5201 复核。"
+  return 1
 }
 
 tool_require_fn() {
@@ -1527,6 +1546,65 @@ tool_xui_install_db() { # src_db dst_db
   fi
   return 0
 }
+# 残缺备份统一清理：只删 backups/xui-* 形态且非软链接的目录，
+# 路径对不上宁可留着明说，也不 rm -rf 一个没核对过的路径。
+_tool_xui_backup_cleanup() { # $1=dest_dir
+  local _d="$1"
+  case "$_d" in */backups/xui-*) ;; *) echo "拒绝清理形态不对的备份目录：$_d（请人工核对后删除）" >&2; return 1 ;; esac
+  case "$(basename "$_d")" in xui-?*) ;; *) echo "拒绝清理形态不对的备份目录：$_d（请人工核对后删除）" >&2; return 1 ;; esac
+  [ -L "$_d" ] && { echo "拒绝清理软链接备份目录：$_d（请人工核对后删除）" >&2; return 1; }
+  [ -e "$_d" ] || return 0
+  rm -rf "$_d" && [ ! -e "$_d" ]
+}
+# 备份失败收尾：先真清理再报结果，清理失败绝不报已清理，
+# 明说残缺目录保留在哪里、不要当完整备份。恒返回 1。
+_tool_xui_backup_abort() { # $1=dest_dir $2=失败原因
+  if _tool_xui_backup_cleanup "$1"; then
+    echo "$2，残缺备份已清理。" >&2
+  else
+    echo "$2；残缺备份清理失败，残缺目录保留在 $1，请人工核对后删除，不要当完整备份。" >&2
+  fi
+  return 1
+}
+# 清单与实际文件集合精确匹配：清单非空、含数据库、无重复条目，
+# 且清单路径集合与 etc-x-ui/、usr-local-x-ui-bin/ 下实际文件集合
+# 完全相等（多一个少一个都不算完整备份）。软链接/非常规文件/
+# 额外子目录 find -type f 看不见，单独查到就拒绝，不标完整。
+# 失败原因打到 stderr。
+_tool_xui_manifest_sets_match() { # $1=备份目录
+  local _dir="$1" _mf="$1/manifest.sha256" _listed _actual _dup _f _extra _sub
+  if [ ! -s "$_mf" ]; then echo "清单 manifest.sha256 为空或缺失" >&2; return 1; fi
+  _listed=$(sed -n 's/^[^ ]*  //p' "$_mf" | LC_ALL=C sort)
+  if [ -z "$_listed" ]; then echo "清单 manifest.sha256 没有可解析的条目" >&2; return 1; fi
+  case "
+$_listed
+" in *"
+etc-x-ui/x-ui.db
+"*) ;; *) echo "清单不含数据库 etc-x-ui/x-ui.db" >&2; return 1 ;; esac
+  _dup=$(printf '%s\n' "$_listed" | uniq -d)
+  if [ -n "$_dup" ]; then echo "清单有重复条目：$(printf '%s' "$_dup" | tr '\n' ' ')" >&2; return 1; fi
+  for _sub in etc-x-ui usr-local-x-ui-bin; do
+    if [ -L "$_dir/$_sub" ]; then
+      echo "备份子目录是软链接：$_sub（不跟随，拒绝标完整备份）" >&2; return 1
+    fi
+  done
+  _extra=$(cd "$_dir" 2>/dev/null && find etc-x-ui usr-local-x-ui-bin \( ! -type f ! -type d \) -print 2>/dev/null | LC_ALL=C sort)
+  if [ -n "$_extra" ]; then
+    echo "备份含软链接或非常规额外文件：$(printf '%s' "$_extra" | tr '\n' ' ')（清单集合核对不跟随软链接，拒绝标完整备份）" >&2
+    return 1
+  fi
+  _extra=$(cd "$_dir" 2>/dev/null && find etc-x-ui usr-local-x-ui-bin -mindepth 1 -type d -print 2>/dev/null | LC_ALL=C sort)
+  if [ -n "$_extra" ]; then
+    echo "备份含额外子目录：$(printf '%s' "$_extra" | tr '\n' ' ')（备份布局只有平铺文件，拒绝标完整备份）" >&2
+    return 1
+  fi
+  _actual=$(cd "$_dir" 2>/dev/null && find etc-x-ui usr-local-x-ui-bin -type f 2>/dev/null | LC_ALL=C sort)
+  if [ "$_listed" != "$_actual" ]; then
+    echo "清单与实际文件集合不一致（清单：$(printf '%s' "$_listed" | tr '\n' ' ')；实际：$(printf '%s' "$_actual" | tr '\n' ' ')）" >&2
+    return 1
+  fi
+  return 0
+}
 tool_xui_backup_internal() {
   local ask="${1:-}"
   local db cfg etc_dir dest_dir stamp
@@ -1567,16 +1645,17 @@ tool_xui_backup_internal() {
   mkdir -p "$backups_base" || { echo "建备份目录失败：$backups_base" >&2; return 1; }
   [ ! -L "$backups_base" ] || { echo "备份目录是软链接，拒绝写入：$backups_base" >&2; return 1; }
   dest_dir=$(mktemp -d "$backups_base/xui-$stamp.XXXXXX") || { echo "建备份目录失败：$backups_base" >&2; return 1; }
-  chmod 700 "$dest_dir" || { echo "备份目录权限设置失败：$dest_dir" >&2; rm -rf "$dest_dir"; return 1; }
-  mkdir -p "$dest_dir/etc-x-ui" || { echo "建备份目录失败：$dest_dir" >&2; rm -rf "$dest_dir"; return 1; }
+  chmod 700 "$dest_dir" || { _tool_xui_backup_abort "$dest_dir" "备份目录权限设置失败：$dest_dir"; return 1; }
+  mkdir -p "$dest_dir/etc-x-ui" || { _tool_xui_backup_abort "$dest_dir" "建备份目录失败：$dest_dir"; return 1; }
   local copied=0 f base rel
   # 数据库一致性：sqlite3 在线备份；失败绝不复制运行中库冒充备份。
   # 无 sqlite3 时仅当服务已停止才复制；测试模式用复制（隔离假数据）。
   if [ "${VPSDAZI_TEST_MODE:-}" = "1" ] && [ -z "${VPSDAZI_TEST_XUI_STATE:-}" ]; then
-    cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { echo "数据库复制失败。" >&2; return 1; }
+    cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { _tool_xui_backup_abort "$dest_dir" "数据库复制失败"; return 1; }
     for _w in "$db-wal" "$db-shm"; do
       if [ -f "$_w" ]; then
-        cp "$_w" "$dest_dir/etc-x-ui/$(basename "$_w")" || { echo "WAL/SHM 复制失败：$_w（备份不完整，已中止）" >&2; rm -rf "$dest_dir"; return 1; }
+        cp "$_w" "$dest_dir/etc-x-ui/$(basename "$_w")" || { _tool_xui_backup_abort "$dest_dir" "WAL/SHM 复制失败：$_w（备份不完整，已中止）"; return 1; }
+        copied=$((copied + 1))
       fi
     done
   elif command -v sqlite3 >/dev/null 2>&1 && [ "${VPSDAZI_TEST_NO_SQLITE3:-}" != "1" ]; then
@@ -1585,45 +1664,44 @@ tool_xui_backup_internal() {
        && [ "$(sqlite3 "$dest_dir/etc-x-ui/x-ui.db" 'PRAGMA integrity_check;' 2>/dev/null | head -n 1)" = "ok" ]; then
       echo "数据库已用 sqlite3 在线备份并通过完整性检查。"
     else
-      echo "sqlite3 在线备份或完整性检查失败，已中止备份，不复制运行中的数据库冒充一致备份。" >&2
-      rm -rf "$dest_dir"
+      _tool_xui_backup_abort "$dest_dir" "sqlite3 在线备份或完整性检查失败，已中止备份，不复制运行中的数据库冒充一致备份"
       return 1
     fi
   elif [ "$(tool_xui_service_state)" = "inactive" ]; then
-    cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { echo "数据库复制失败。" >&2; return 1; }
+    cp "$db" "$dest_dir/etc-x-ui/x-ui.db" || { _tool_xui_backup_abort "$dest_dir" "数据库复制失败"; return 1; }
     for _w in "$db-wal" "$db-shm"; do
       if [ -f "$_w" ]; then
-        cp "$_w" "$dest_dir/etc-x-ui/$(basename "$_w")" || { echo "WAL/SHM 复制失败：$_w（备份不完整，已中止）" >&2; rm -rf "$dest_dir"; return 1; }
+        cp "$_w" "$dest_dir/etc-x-ui/$(basename "$_w")" || { _tool_xui_backup_abort "$dest_dir" "WAL/SHM 复制失败：$_w（备份不完整，已中止）"; return 1; }
+        copied=$((copied + 1))
       fi
     done
     echo "无 sqlite3 且服务明确已停止（inactive），已复制数据库；内部完整性无法确认，恢复前需装 sqlite3 验证。"
   else
-    echo "自动补装后仍没有 sqlite3 且服务状态不是明确停止（当前：$(tool_xui_service_state)），无法确认数据库一致性，已中止备份。看上面补装报错，或确认停服（inactive）后再备份。" >&2
-    rm -rf "$dest_dir"
+    _tool_xui_backup_abort "$dest_dir" "自动补装后仍没有 sqlite3 且服务状态不是明确停止（当前：$(tool_xui_service_state)），无法确认数据库一致性，已中止备份。看上面补装报错，或确认停服（inactive）后再备份"
     return 1
   fi
   copied=$((copied + 1))
   if [ -f "$cfg" ]; then
-    mkdir -p "$dest_dir/usr-local-x-ui-bin"
+    if ! mkdir -p "$dest_dir/usr-local-x-ui-bin"; then
+      _tool_xui_backup_abort "$dest_dir" "建备份子目录失败（备份不完整）"; return 1
+    fi
     if cp "$cfg" "$dest_dir/usr-local-x-ui-bin/config.json"; then
       copied=$((copied + 1))
     else
-      echo "Xray 配置复制失败：$cfg（备份不完整）" >&2
-      return 1
+      _tool_xui_backup_abort "$dest_dir" "Xray 配置复制失败：$cfg（备份不完整）"; return 1
     fi
   else
     echo "没找到 Xray 配置 $cfg，本次只备数据库和证书（如有）；恢复时配置由面板按数据库重新生成，无法确认完全一致。"
   fi
   if [ -d "$etc_dir" ]; then
     for f in "$etc_dir"/*.pem "$etc_dir"/*.crt "$etc_dir"/*.key "$etc_dir"/*.cer; do
-      if [ -L "$f" ]; then echo "拒绝备份：证书/密钥是软链接：$f（不跟随，备份中止）" >&2; rm -rf "$dest_dir"; return 1; fi
+      if [ -L "$f" ]; then _tool_xui_backup_abort "$dest_dir" "拒绝备份：证书/密钥是软链接：$f（不跟随，备份中止）"; return 1; fi
       [ -f "$f" ] || continue
       base=$(basename "$f")
       if cp "$f" "$dest_dir/etc-x-ui/$base"; then
         copied=$((copied + 1))
       else
-        echo "证书/密钥复制失败：$f（备份不完整）" >&2
-        return 1
+        _tool_xui_backup_abort "$dest_dir" "证书/密钥复制失败：$f（备份不完整）"; return 1
       fi
     done
   fi
@@ -1631,33 +1709,36 @@ tool_xui_backup_internal() {
     echo "created=$(date '+%Y-%m-%d %H:%M:%S')"
     echo "xui_version=$(tool_xui_version)"
     echo "install_source=official-latest"
-  } > "$dest_dir/backup-info.txt"
-  # 清单校验和：恢复验证时逐文件核对
-  : > "$dest_dir/manifest.sha256"
+  } > "$dest_dir/backup-info.txt" || { _tool_xui_backup_abort "$dest_dir" "写 backup-info.txt 失败"; return 1; }
+  # 清单校验和：恢复验证时逐文件核对；写入失败绝不留空清单冒充完整
+  : > "$dest_dir/manifest.sha256" || { _tool_xui_backup_abort "$dest_dir" "写 manifest.sha256 失败"; return 1; }
   local entry
   for entry in "$dest_dir/etc-x-ui"/* "$dest_dir/usr-local-x-ui-bin"/*; do
     [ -f "$entry" ] || continue
     rel=${entry#"$dest_dir"/}
     local _h; _h=$(tool_sha256_of "$entry")
-    if [ -z "$_h" ]; then echo "无 sha256 校验工具（sha256sum/shasum 都没有），备份不生成空校验冒充，已中止。先装 coreutils 再备份。" >&2; rm -rf "$dest_dir"; return 1; fi
-    printf '%s  %s\n' "$_h" "$rel" >> "$dest_dir/manifest.sha256"
+    if [ -z "$_h" ]; then _tool_xui_backup_abort "$dest_dir" "无 sha256 校验工具（sha256sum/shasum 都没有），备份不生成空校验冒充，已中止。先装 coreutils 再备份"; return 1; fi
+    printf '%s  %s\n' "$_h" "$rel" >> "$dest_dir/manifest.sha256" || { _tool_xui_backup_abort "$dest_dir" "写 manifest.sha256 条目失败（$rel）"; return 1; }
   done
-  chmod 600 "$dest_dir"/etc-x-ui/* "$dest_dir/backup-info.txt" "$dest_dir/manifest.sha256" 2>/dev/null || true
-  if [ -d "$dest_dir/usr-local-x-ui-bin" ]; then
-    chmod 600 "$dest_dir"/usr-local-x-ui-bin/* 2>/dev/null || true
+  chmod 600 "$dest_dir"/etc-x-ui/* "$dest_dir/backup-info.txt" "$dest_dir/manifest.sha256" \
+    || { _tool_xui_backup_abort "$dest_dir" "备份文件权限设置失败"; return 1; }
+  if [ -d "$dest_dir/usr-local-x-ui-bin" ] && [ -n "$(ls -A "$dest_dir/usr-local-x-ui-bin" 2>/dev/null)" ]; then
+    chmod 600 "$dest_dir"/usr-local-x-ui-bin/* \
+      || { _tool_xui_backup_abort "$dest_dir" "备份文件权限设置失败"; return 1; }
+  fi
+  if ! _tool_xui_manifest_sets_match "$dest_dir"; then
+    _tool_xui_backup_abort "$dest_dir" "备份清单不完整（见上），已中止，不留空清单/缺数据库的备份"; return 1
   fi
   # 校验：清单里每个文件都存在且非空、校验和对得上
   local hash path actual
   while IFS=' ' read -r hash path; do
     [ -n "${hash:-}" ] || continue
     if [ ! -s "$dest_dir/$path" ]; then
-      echo "备份校验失败：$path 缺失或为空，备份不可靠：$dest_dir" >&2
-      return 1
+      _tool_xui_backup_abort "$dest_dir" "备份校验失败：$path 缺失或为空"; return 1
     fi
     actual=$(tool_sha256_of "$dest_dir/$path")
-    if [ -n "$actual" ] && [ "$actual" != "$hash" ]; then
-      echo "备份校验失败：$path 校验和对不上，备份不可靠：$dest_dir" >&2
-      return 1
+    if [ -z "$actual" ] || [ "$actual" != "$hash" ]; then
+      _tool_xui_backup_abort "$dest_dir" "备份校验失败：$path 校验和对不上或无法确认"; return 1
     fi
   done < "$dest_dir/manifest.sha256"
   TOOL_XUI_LAST_BACKUP="$dest_dir"
@@ -1722,9 +1803,13 @@ tool_xui_verify_backup() {
         ok=0
       fi
     done < "$dir/manifest.sha256"
-    [ "$ok" -eq 1 ] && echo "  清单校验和全部对上。"
+    if ! _tool_xui_manifest_sets_match "$dir"; then
+      echo "  备份不完整（见上）：旧备份清单为空/不含数据库/与实际文件对不上，拒绝标可恢复；请重新备份，不要拿这份恢复。" >&2
+      ok=0
+    fi
+    [ "$ok" -eq 1 ] && echo "  清单校验和全部对上，清单与实际文件集合一致。"
   else
-    echo "  没有 manifest.sha256 或它是软链接，文件完整性无法逐项确认（旧版备份）。" >&2
+    echo "  没有 manifest.sha256 或它是软链接，文件完整性无法逐项确认（旧版备份不完整），拒绝标可恢复；请重新备份。" >&2
     ok=0
   fi
   if [ -s "$db" ] && command -v sqlite3 >/dev/null 2>&1; then
@@ -1810,6 +1895,44 @@ tool_xui_restore() {
 
 # 恢复指定一份 3x-ui 备份（变更与恢复菜单数字选择后也走这里）：
 # 先验证完整性，危险确认后先备份现状，恢复后验证，失败退回现状备份。
+# 确认停服判定（恢复覆盖与回滚覆盖共用）：只有 inactive/failed
+# 且 MainPID=0 才算确认停服；active/activating/deactivating/
+# unknown/读不到一律不放行覆盖数据库。成功时打印状态。
+tool_xui_confirmed_stopped() {
+  local _st _pid
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+    _st="${VPSDAZI_TEST_XUI_STATE:-inactive}"
+    _pid="${VPSDAZI_TEST_XUI_MAINPID:-0}"
+  else
+    command -v systemctl >/dev/null 2>&1 || return 1
+    _st=$(systemctl is-active x-ui 2>/dev/null)
+    _pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null | tr -d '[:space:]')
+  fi
+  case "$_st" in inactive|failed) ;; *) return 1 ;; esac
+  [ "$_pid" = "0" ] || return 1
+  printf '%s\n' "$_st"
+}
+# 停服后中止时按原状态拉回：原在运行（或原状态确认不了已停）才
+# 尝试 start 并核对 active；原已确认停止的不擅自启动。
+_tool_xui_restart_if_was_active() { # $1=was_active(1/0)
+  [ "$1" -eq 1 ] || return 0
+  if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+    echo "已按原状态拉回 x-ui（隔离测试模拟启动，未真动服务）。"
+    return 0
+  fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl start x-ui 2>/dev/null; then
+    local _w=0
+    while [ "$_w" -lt 15 ] && [ "$(systemctl is-active x-ui 2>/dev/null)" != "active" ]; do
+      sleep 1; _w=$((_w + 1))
+    done
+    if [ "$(systemctl is-active x-ui 2>/dev/null)" = "active" ]; then
+      echo "已按原状态拉回 x-ui 并验证运行（active）。"
+      return 0
+    fi
+  fi
+  echo "警告：尝试按原状态拉回 x-ui 未验证运行，请手动 systemctl start x-ui 后 systemctl status x-ui 核对。" >&2
+  return 1
+}
 tool_xui_restore_dir() {
   local dir="$1"
   # 软链接先拒绝（确认/备份现状/停服之前）：源 cfg/cert/db 与目标
@@ -1865,24 +1988,38 @@ tool_xui_restore_dir() {
   cfg_src="$dir/usr-local-x-ui-bin/config.json"
   cfg_dst=$(tool_sysroot_path /usr/local/x-ui/bin/config.json)
   etc_dst=$(tool_sysroot_path /etc/x-ui)
-  if command -v systemctl >/dev/null 2>&1 || [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
-    if ! tool_systemctl stop x-ui; then
-      echo "停服失败，已中止恢复，现有 3x-ui 未动（现状备份在 $pre_restore）。" >&2
-      tool_history run "xui restore stop-failed"
-      return 1
-    fi
-    local stopped_state
-    if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then stopped_state="${VPSDAZI_TEST_XUI_STATE:-inactive}"; else stopped_state=$(systemctl is-active x-ui 2>/dev/null); fi
-    if [ "$stopped_state" = "active" ]; then
-      echo "停服后确认仍在运行（active），已中止恢复，现有 3x-ui 未动。" >&2
-      return 1
-    fi
-    echo "已确认停服（状态：${stopped_state:-inactive}），开始覆盖恢复。"
+  # 复检与建目录移到停服之前：这些失败不该让已停的服务没人拉回
+  if [ -L "$etc_dst" ] || [ -L "$(dirname "$cfg_dst")" ] || [ -L "$db_dst" ] \
+     || [ -L "$db_dst-wal" ] || [ -L "$db_dst-shm" ]; then
+    echo "拒绝恢复：目标目录/数据库是软链接，没有覆盖、没有停服。" >&2; return 1
   fi
+  mkdir -p "$etc_dst" "$(dirname "$db_dst")" "$(dirname "$cfg_dst")" \
+    || { echo "建目标目录失败，恢复中止，没有停服。" >&2; return 1; }
   if [ -L "$etc_dst" ] || [ -L "$(dirname "$cfg_dst")" ]; then
-    echo "拒绝恢复：目标目录是软链接，没有覆盖。" >&2; return 1
+    echo "拒绝恢复：目标目录是软链接，没有覆盖、没有停服。" >&2; return 1
   fi
-  mkdir -p "$etc_dst" "$(dirname "$db_dst")" || { echo "建目标目录失败，恢复中止。" >&2; return 1; }
+  # 记原状态：原已确认停止的恢复后保持停止，其余（运行/确认不了）
+  # 恢复后或中止时按原在运行拉回
+  local was_active=1 stopped_state=""
+  if tool_xui_confirmed_stopped >/dev/null 2>&1; then was_active=0; fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && ! command -v systemctl >/dev/null 2>&1; then
+    echo "没有 systemctl，无法确认 x-ui 已停服，已中止恢复，没有覆盖数据库（现状备份在 $pre_restore）。" >&2
+    tool_history run "xui restore stop-unconfirmed"
+    return 1
+  fi
+  if ! tool_systemctl stop x-ui; then
+    echo "停服失败，已中止恢复，没有覆盖数据库（现状备份在 $pre_restore）。" >&2
+    _tool_xui_restart_if_was_active "$was_active" || true
+    tool_history run "xui restore stop-failed"
+    return 1
+  fi
+  if ! stopped_state=$(tool_xui_confirmed_stopped); then
+    echo "停服后无法确认已停（须 inactive/failed 且 MainPID=0，当前状态：$(tool_xui_service_state)），已中止恢复，没有覆盖数据库。" >&2
+    _tool_xui_restart_if_was_active "$was_active" || true
+    tool_history run "xui restore stop-unconfirmed"
+    return 1
+  fi
+  echo "已确认停服（状态：$stopped_state，MainPID=0），开始覆盖恢复。"
   local restore_ok=1
   # 数据库整组带 WAL 恢复（合并或三件套），cfg/cert 原子装+cmp
   tool_xui_install_db "$db_src" "$db_dst" || restore_ok=0
@@ -1896,7 +2033,10 @@ tool_xui_restore_dir() {
       tool_xui_install_file "$f" "$etc_dst/$base_name" 600 || restore_ok=0
     done
   fi
-  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+  if [ "$restore_ok" -eq 1 ] && [ "$was_active" -eq 0 ]; then
+    echo "x-ui 原来已确认停止，恢复后保持停止，没有擅自启动；需要时手动 systemctl start x-ui。"
+  fi
+  if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$was_active" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
     systemctl start x-ui || restore_ok=0
     # 有界轮询等 active（慢机 2 秒不够会误判回滚），最多 15 秒
     local _xw=0
@@ -1980,8 +2120,21 @@ tool_xui_restore_dir() {
   if [ "$restore_ok" -ne 1 ]; then
     echo "恢复后验证未通过，尝试退回现状备份 $pre_restore ……" >&2
     if [ -f "$pre_restore/etc-x-ui/x-ui.db" ]; then
-      if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
-        systemctl stop x-ui || true
+      # 回滚覆盖同样先确认停服，确认不了不覆盖（新库可能正被写）
+      local _rb_stopped=1
+      if [ "${VPSDAZI_TEST_MODE:-}" = "1" ]; then
+        tool_systemctl stop x-ui >/dev/null 2>&1 || _rb_stopped=0
+        tool_xui_confirmed_stopped >/dev/null 2>&1 || _rb_stopped=0
+      elif command -v systemctl >/dev/null 2>&1; then
+        systemctl stop x-ui 2>/dev/null || _rb_stopped=0
+        tool_xui_confirmed_stopped >/dev/null 2>&1 || _rb_stopped=0
+      else
+        _rb_stopped=0
+      fi
+      if [ "$_rb_stopped" -ne 1 ]; then
+        echo "回滚前无法确认 x-ui 已停服（须 inactive/failed 且 MainPID=0），没有覆盖数据库，不要当已恢复；现状备份在 $pre_restore，请手动停服后处理。" >&2
+        tool_history run "xui restore failed-rollback-incomplete"
+        return 1
       fi
       # 完整回退并逐文件校验：三态 verified/unverified/incomplete，不冒充已恢复
       local rb_state="failed-rolled-back-verified"
@@ -1994,7 +2147,7 @@ tool_xui_restore_dir() {
         [ -f "$f" ] || continue
         tool_xui_install_file "$f" "$etc_dst/$(basename "$f")" 600 2>/dev/null || rb_state="failed-rollback-incomplete"
       done
-      if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+      if [ "${VPSDAZI_TEST_MODE:-}" != "1" ] && [ "$was_active" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
         systemctl start x-ui || rb_state="failed-rollback-incomplete"
         local _rw=0
         while [ "$_rw" -lt 15 ] && [ "$(systemctl is-active x-ui 2>/dev/null)" != "active" ]; do
@@ -2397,6 +2550,13 @@ tool_tmp_base() { # $1=id
   printf '%s' "$dir/tmp"
 }
 
+# POSIX sh 单引号转义：script -c / acme reloadcmd 可能由 dash 执行，
+# bash 的 printf %q 会生成 dash 解析不了的转义，一律用单引号形式。
+_tool_posix_quote() { # $1=原样字符串 -> '...'（内部单引号写成 '\'')
+  local _q
+  _q=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
+  printf "'%s'" "$_q"
+}
 # 外部脚本通用流程：官方最推荐命令原样、最新版、不锁版本、不加
 # 隐私/受限参数。等价于 bash <(curl -Ls <官方入口>) [官方交互选择符]；
 # 先下载到私有临时目录再 bash 运行（stdin 仍接终端，原生交互不变）。
@@ -2499,6 +2659,7 @@ tool_run_external() {
     local -a nq_env=(
       "PATH=$PATH" "HOME=${HOME:-/root}" "TERM=${TERM:-xterm}"
       "LANG=${LANG:-C.UTF-8}" "TMPDIR=$nq_tmpdir"
+      "DEBIAN_FRONTEND=noninteractive" "NEEDRESTART_MODE=l"
     )
     local _pv
     for _pv in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY \
@@ -2507,7 +2668,7 @@ tool_run_external() {
     done
     local nq_cmd="" _tok
     for _tok in env -i "${nq_env[@]}" bash "$script" "${run_args[@]+"${run_args[@]}"}"; do
-      nq_cmd="$nq_cmd $(printf '%q' "$_tok")"
+      nq_cmd="$nq_cmd $(_tool_posix_quote "$_tok")"
     done
     if command -v script >/dev/null 2>&1 \
        && script --help 2>&1 | grep -q -- '--return'; then
@@ -2536,7 +2697,7 @@ tool_run_external() {
     fi
   else
     # tcpfit 同样直跑原生菜单，不存输出日志
-    ( cd "$tmpdir" && tool_run_tty env -i PATH="$PATH" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" ${http_proxy:+http_proxy="$http_proxy"} ${https_proxy:+https_proxy="$https_proxy"} ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} ${no_proxy:+no_proxy="$no_proxy"} ${NO_PROXY:+NO_PROXY="$NO_PROXY"} ${all_proxy:+all_proxy="$all_proxy"} ${ALL_PROXY:+ALL_PROXY="$ALL_PROXY"} bash "$script" "${run_args[@]+"${run_args[@]}"}" )
+    ( cd "$tmpdir" && tool_run_tty env -i PATH="$PATH" HOME="${HOME:-/root}" TERM="${TERM:-xterm}" LANG="${LANG:-C.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l ${http_proxy:+http_proxy="$http_proxy"} ${https_proxy:+https_proxy="$https_proxy"} ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} ${no_proxy:+no_proxy="$no_proxy"} ${NO_PROXY:+NO_PROXY="$NO_PROXY"} ${all_proxy:+all_proxy="$all_proxy"} ${ALL_PROXY:+ALL_PROXY="$ALL_PROXY"} bash "$script" "${run_args[@]+"${run_args[@]}"}" )
     rc=$?
   fi
   rm -rf "$tmpdir"
@@ -3038,14 +3199,57 @@ tool_unit_execstart_path() { # svc
     *) printf '' ;;
   esac
 }
-tool_unit_is_ours() { # svc cmd_name [unit_file]
-  local _p; _p=$(tool_unit_execstart_path "$1")
-  [ "$_p" = "/usr/local/bin/$2" ] && return 0
-  # show 拿不到时退到 unit 文件精确行（行首 ExecStart=路径 空格/行尾）
-  if [ -z "$_p" ] && [ -n "${3:-}" ] && [ -f "$3" ]; then
-    grep -Eq "^ExecStart=/usr/local/bin/$2([[:space:]]|$)" "$3" 2>/dev/null && return 0
+# ExecStart 完整 argv（空格分隔）：优先 systemctl show 的 argv[]=，
+# 拿不到退到 unit 文件的 ExecStart= 行。解析不出打印空。
+tool_unit_execstart_argv() { # svc [unit_file]
+  local _v _argv=""
+  _v=$(systemctl show -p ExecStart --value "$1" 2>/dev/null | head -n1)
+  case "$_v" in
+    *'argv[]='*) _argv=$(printf '%s' "$_v" | sed -n 's/.*argv\[\]=\([^;]*\).*/\1/p' | sed 's/[[:space:]]*$//') ;;
+    /*) _argv="$_v" ;;
+  esac
+  if [ -z "$_argv" ] && [ -n "${2:-}" ] && [ -f "$2" ]; then
+    _argv=$(sed -n 's/^ExecStart=//p' "$2" 2>/dev/null | head -n1)
+    # systemd 前缀字符（-/@/+/!）不是程序路径的一部分，带前缀不认
+    case "$_argv" in [-@+!:]*) _argv="" ;; esac
   fi
-  return 1
+  printf '%s' "$_argv"
+}
+# 所有权判定：ExecStart 程序路径对上还不够，预期 config 路径也必须
+# 对上（用户自管服务也可能用 /usr/local/bin 下同一程序配自己的
+# 配置）。config 不同/缺失/解析不出都按自管处理，拒绝接管。
+#   caddy:       --config /etc/caddy/Caddyfile
+#   nezha-agent: -c /etc/nezha-agent/config.yml
+#   ddns-go:     -l 127.0.0.1:9876 且无 -c（搭子装服务时不传 -c）
+tool_unit_is_ours() { # svc cmd_name [unit_file]
+  local _argv _tok _prev="" _cfg="" _listen="" _seen_cfg=0
+  _argv=$(tool_unit_execstart_argv "$1" "${3:-}")
+  [ -n "$_argv" ] || return 1
+  # 带引号/转义的 argv 简单分词会误判，解析不出按自管
+  case "$_argv" in *'"'*|*"'"*|*'\\'*) return 1 ;; esac
+  local _first=1
+  for _tok in $_argv; do
+    if [ "$_first" -eq 1 ]; then
+      [ "$_tok" = "/usr/local/bin/$2" ] || return 1
+      _first=0; _prev="$_tok"; continue
+    fi
+    case "$_prev" in
+      --config|-c) _cfg="$_tok"; _seen_cfg=1 ;;
+      -l) _listen="$_tok" ;;
+    esac
+    case "$_tok" in
+      --config=*) _cfg="${_tok#--config=}"; _seen_cfg=1 ;;
+      -c=*) _cfg="${_tok#-c=}"; _seen_cfg=1 ;;
+      -l=*) _listen="${_tok#-l=}" ;;
+    esac
+    _prev="$_tok"
+  done
+  case "$2" in
+    caddy) [ "$_cfg" = "/etc/caddy/Caddyfile" ] ;;
+    nezha-agent) [ "$_cfg" = "/etc/nezha-agent/config.yml" ] ;;
+    ddns-go) [ "$_listen" = "127.0.0.1:9876" ] && [ "$_seen_cfg" -eq 0 ] ;;
+    *) return 0 ;;
+  esac
 }
 tool_caddy_deploy_service() {
   tool_caddy_paths
@@ -3068,7 +3272,7 @@ tool_caddy_deploy_service() {
     if tool_unit_is_ours caddy caddy "$CADDY_UNIT"; then unit_ours=1; fi
   fi
   if [ "$unit_exists" -eq 1 ] && [ "$unit_ours" -eq 0 ]; then
-    echo "检测到自管的 caddy 服务（ExecStart 不指向 /usr/local/bin/caddy），不接管、不覆盖你的 unit 与配置。请用你自己的方式管理，或改名后重跑。" >&2
+    echo "检测到自管的 caddy 服务（ExecStart 程序或 --config 不是搭子部署的 /usr/local/bin/caddy + /etc/caddy/Caddyfile，或解析不出），不接管、不覆盖你的 unit 与配置。请用你自己的方式管理，或改名后重跑。" >&2
     return 2
   fi
   if [ "$(tool_svc_enabled caddy)" = "masked" ]; then
@@ -3290,7 +3494,7 @@ tool_archive_installed_menu() { # $1=id
     return 2
   fi
   if [ "$unit_exists" -eq 1 ] && [ "$unit_ours" -eq 0 ]; then
-    echo "$cmd_name 已安装（当前版本：$(tool_archive_bin_version "$id" "$dest")），但 $svc 是自管服务（ExecStart 不指向 /usr/local/bin/$cmd_name），不接管、不重启、不升级覆盖；请用你自己的方式管理，或改名后重跑。" >&2
+    echo "$cmd_name 已安装（当前版本：$(tool_archive_bin_version "$id" "$dest")），但 $svc 是自管服务（ExecStart 程序/config 路径与搭子部署不一致，或解析不出），不接管、不重启、不升级覆盖；请用你自己的方式管理，或改名后重跑。" >&2
     return 2
   fi
   local choice rc=0 last_rc=0 max_choice=5
@@ -3621,6 +3825,95 @@ tool_apt_sim_removals() { # <包名...>
   fi
   return 0
 }
+# 写 Docker 源前扫描已有源：/etc/apt/sources.list 主文件与
+# sources.list.d 的 .list/.sources 里指向 download.docker.com
+# 的条目，Signed-By 不是搭子将用的 keyring 就拒绝并点名文件（用户
+# 自有源配置不静默覆盖/并存出两套信任根）。无 Signed-By 同样拒绝。
+tool_docker_scan_sources() { # $1=sources.list.d 目录 $2=预期 signed-by 路径
+  local _dir="$1" _expect="$2" _f _line _sb _vals _main
+  _main="$(dirname "$_dir")/sources.list"
+  for _f in "$_main" "$_dir"/*.list; do
+    [ -f "$_f" ] || continue
+    while IFS= read -r _line || [ -n "$_line" ]; do
+      # 去掉行首空白再判注释，注释里的 docker 源不算已有源
+      _line="${_line#"${_line%%[![:space:]]*}"}"
+      case "$_line" in ''|'#'*) continue ;; esac
+      case "$_line" in *download.docker.com*) ;; *) continue ;; esac
+      _sb=$(printf '%s' "$_line" | sed -n 's/.*signed-by=\([^] ]*\).*/\1/p')
+      if [ "$_sb" != "$_expect" ]; then
+        echo "拒绝安装 Docker：已有源文件 $_f 指向 download.docker.com，但 signed-by 是「${_sb:-未设置}」，与搭子将用的 $_expect 不一致，不静默覆盖/并存。先人工核对该文件（改成一致或移走）再重试，没有改动任何源文件。" >&2
+        return 1
+      fi
+    done < "$_f"
+  done
+  for _f in "$_dir"/*.sources; do
+    [ -f "$_f" ] || continue
+    # deb822 按空行分 stanza，只查 URIs 含 download.docker.com 的段；
+    # 字段续行（行首空白）属于上一字段，URIs 续行里的 docker
+    # 地址同样算，Signed-By 续行拼回原值再比。
+    _vals=$(awk '
+      function flush() { if (docker) print (sb == "" ? "MISSING" : sb); docker=0; sb=""; field="" }
+      /^[[:space:]]*$/ { flush(); next }
+      /^#/ { field=""; next }
+      /^[[:space:]]/ {
+        if (field=="uris" && $0 ~ /download\.docker\.com/) docker=1
+        else if (field=="signed-by") { v=$0; sub(/^[[:space:]]+/, "", v); sb=sb " " v }
+        next
+      }
+      /^[^:]+:/ {
+        field=tolower($0); sub(/:.*$/, "", field)
+        v=$0; sub(/^[^:]+:[[:space:]]*/, "", v)
+        if (field=="uris" && v ~ /download\.docker\.com/) docker=1
+        else if (field=="signed-by") sb=v
+        next
+      }
+      { field="" }
+      END { flush() }
+    ' "$_f" 2>/dev/null)
+    [ -n "$_vals" ] || continue
+    while IFS= read -r _sb; do
+      [ -n "$_sb" ] || continue
+      if [ "$_sb" != "$_expect" ]; then
+        echo "拒绝安装 Docker：已有源文件 $_f 指向 download.docker.com，但 Signed-By 是「$_sb」，与搭子将用的 $_expect 不一致，不静默覆盖/并存。先人工核对该文件（改成一致或移走）再重试，没有改动任何源文件。" >&2
+        return 1
+      fi
+    done <<EOF
+$_vals
+EOF
+  done
+  return 0
+}
+# 源文件回滚副本：同目录临时文件+cp+cmp，成功打印副本路径；
+# 原文件不存在打印空。备份失败返回 1，调用方中止、不写源。
+_tool_docker_backup_one() { # $1=文件
+  [ -e "$1" ] || { printf ''; return 0; }
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  local _bak
+  _bak=$(mktemp "$(dirname "$1")/.vpsdazi-docker-bak.XXXXXX") || return 1
+  if cp -p "$1" "$_bak" && cmp -s "$1" "$_bak"; then printf '%s' "$_bak"; return 0; fi
+  rm -f "$_bak"; return 1
+}
+# 回滚 Docker 源文件到写前状态（有副本恢复副本、原不存在则删掉
+# 本次写的），逐个验证。只回滚源文件，绝不卸载已装的包。
+_tool_docker_rollback_sources() { # list list_bak key key_bak
+  local _ok=1 _pair _dest _bak _tmp
+  for _pair in "$1|$2" "$3|$4"; do
+    _dest="${_pair%%|*}"; _bak="${_pair#*|}"
+    if [ -n "$_bak" ]; then
+      _tmp=$(mktemp "$(dirname "$_dest")/.vpsdazi-docker-rb.XXXXXX") || { _ok=0; continue; }
+      if cp -p "$_bak" "$_tmp" && chmod 644 "$_tmp" && mv -f "$_tmp" "$_dest" && cmp -s "$_bak" "$_dest"; then
+        rm -f "$_bak"
+      else
+        rm -f "$_tmp"; _ok=0
+        echo "警告：Docker 源文件 $_dest 回滚未验证，写前副本保留在 $_bak，请手动恢复。" >&2
+      fi
+    else
+      rm -f "$_dest" || _ok=0
+      [ ! -e "$_dest" ] || _ok=0
+    fi
+  done
+  [ "$_ok" -eq 1 ]
+}
 # Docker：官方 apt 源安装（不用 get.docker.com 管道）
 tool_docker() {
   tool_is_tty || { echo "Docker 需要交互终端。" >&2; return 2; }
@@ -3664,6 +3957,15 @@ tool_docker() {
   for _cp in docker.io docker-doc docker-compose podman-docker containerd runc; do
     if dpkg -s "$_cp" >/dev/null 2>&1; then echo "提示：已有冲突包 $_cp，官方 Docker 安装可能失败；搭子不自动卸载，请人工处理。"; fi
   done
+  local keyring_dir list_file sources_dir
+  keyring_dir=$(tool_sysroot_path /etc/apt/keyrings)
+  sources_dir=$(tool_sysroot_path /etc/apt/sources.list.d)
+  list_file="$sources_dir/docker.list"
+  # sources.list.d 不存在也要扫 sources.list 主文件
+  if ! tool_docker_scan_sources "$sources_dir" "/etc/apt/keyrings/docker.asc"; then
+    tool_history docker "install-refused 已有docker源Signed-By不一致"
+    return 2
+  fi
   echo "正在安装 Docker（官方 apt 源，详细输出进日志）……"
   local docker_log log_dir
   if declare -F state_dir >/dev/null 2>&1; then log_dir="$(state_dir)/logs"; else log_dir="${TMPDIR:-/tmp}"; fi
@@ -3679,24 +3981,80 @@ tool_docker() {
     tool_history docker "install-aborted 前置包模拟发现卸载/失败，日志 $docker_log"; return 1
   fi
   if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install -y --no-remove ca-certificates curl gnupg >>"$docker_log" 2>&1; then echo "安装前置包失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 前置包，日志 $docker_log"; return 1; fi
-  local keyring_dir list_file
-  keyring_dir=$(tool_sysroot_path /etc/apt/keyrings); list_file=$(tool_sysroot_path /etc/apt/sources.list.d/docker.list)
-  install -m 0755 -d "$keyring_dir" "$(dirname "$list_file")"
-  # 改软件源前备份旧文件（有才备份），history 留痕
-  if [ -f "$list_file" ] && declare -F backup_file >/dev/null 2>&1; then backup_file "$list_file" docker >/dev/null 2>&1 || true; fi
-  curl -fsSL "https://download.docker.com/linux/$os_id/gpg" -o "$keyring_dir/docker.asc" || { tool_history docker "install-failed 下载官方 GPG"; return 1; }
-  chmod a+r "$keyring_dir/docker.asc"
-  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$os_id $codename stable" > "$list_file"
-  if ! apt-get -o DPkg::Lock::Timeout=60 update >>"$docker_log" 2>&1; then echo "刷新 Docker 软件源失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed 刷新Docker源，日志 $docker_log"; return 1; fi
+  install -m 0755 -d "$keyring_dir" "$sources_dir" \
+    || { echo "建 apt keyring/源目录失败，未写 Docker 源，未安装。" >&2; return 1; }
+  local key_file="$keyring_dir/docker.asc"
+  if [ -L "$list_file" ] || [ -L "$key_file" ]; then
+    echo "拒绝安装 Docker：$list_file 或 $key_file 是软链接，不写穿。先人工核对链接目标，没有改动源文件。" >&2
+    return 2
+  fi
+  # 改软件源前备份旧文件：状态目录备份与回滚副本任一失败都中止
+  local _bf
+  for _bf in "$list_file" "$key_file"; do
+    if [ -f "$_bf" ] && declare -F backup_file >/dev/null 2>&1; then
+      backup_file "$_bf" docker >/dev/null 2>&1 \
+        || { echo "备份已有源文件 $_bf 失败，已中止安装，没有改动源文件。" >&2; tool_history docker "install-aborted 源文件备份失败"; return 1; }
+    fi
+  done
+  local list_bak key_bak
+  list_bak=$(_tool_docker_backup_one "$list_file") \
+    || { echo "备份已有 $list_file 失败，已中止安装，没有改动源文件。" >&2; return 1; }
+  key_bak=$(_tool_docker_backup_one "$key_file") \
+    || { echo "备份已有 $key_file 失败，已中止安装，没有改动源文件。" >&2; [ -n "$list_bak" ] && rm -f "$list_bak"; return 1; }
+  # GPG 密钥先下到同目录临时文件校验，再原子 mv，不留半截 keyring
+  local key_tmp list_tmp
+  key_tmp=$(mktemp "$keyring_dir/.docker.asc.XXXXXX") \
+    || { echo "建临时文件失败，未写 Docker 源。" >&2; _tool_docker_rollback_sources "$list_file" "$list_bak" "$key_file" "$key_bak" || true; return 1; }
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 \
+       "https://download.docker.com/linux/$os_id/gpg" -o "$key_tmp" \
+     || [ ! -s "$key_tmp" ] \
+     || ! grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$key_tmp" \
+     || ! chmod 644 "$key_tmp" || ! mv -f "$key_tmp" "$key_file"; then
+    rm -f "$key_tmp"
+    echo "下载/校验 Docker 官方 GPG 失败，已回滚源文件到写前状态，未安装（已装的前置包不自动卸载）。" >&2
+    _tool_docker_rollback_sources "$list_file" "$list_bak" "$key_file" "$key_bak" || true
+    tool_history docker "install-failed 下载官方 GPG，已回滚源"
+    return 1
+  fi
+  list_tmp=$(mktemp "$sources_dir/.docker.list.XXXXXX") \
+    || { echo "建临时文件失败，已回滚源文件。" >&2; _tool_docker_rollback_sources "$list_file" "$list_bak" "$key_file" "$key_bak" || true; return 1; }
+  if ! printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
+       "$(dpkg --print-architecture)" "$os_id" "$codename" > "$list_tmp" \
+     || ! chmod 644 "$list_tmp" || ! mv -f "$list_tmp" "$list_file"; then
+    rm -f "$list_tmp"
+    echo "写 Docker 源文件失败，已回滚源文件到写前状态，未安装（已装的前置包不自动卸载）。" >&2
+    _tool_docker_rollback_sources "$list_file" "$list_bak" "$key_file" "$key_bak" || true
+    tool_history docker "install-failed 写源文件，已回滚源"
+    return 1
+  fi
+  if ! apt-get -o DPkg::Lock::Timeout=60 update >>"$docker_log" 2>&1; then
+    echo "刷新 Docker 软件源失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2
+    if _tool_docker_rollback_sources "$list_file" "$list_bak" "$key_file" "$key_bak"; then
+      echo "已回滚 Docker 源文件到写前状态；已装的前置包不自动卸载。" >&2
+    fi
+    tool_history docker "install-failed 刷新Docker源已回滚，日志 $docker_log"; return 1
+  fi
   # 正式安装前模拟：已有 containerd/runc 等冲突包会被卸载时立即中止，
   # 不自动卸载已有 containerd/runc/docker.io 等，人工处理后再来。
   _sim_rc=0
   _sim_out=$(tool_apt_sim_removals docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin 2>>"$docker_log") || _sim_rc=$?
   if [ "$_sim_rc" -ne 0 ]; then
     echo "中止安装 Docker：模拟发现安装会卸载已有包${_sim_out:+（$(printf '%s' "$_sim_out" | tr '\n' ' ')）}或模拟失败，搭子不自动卸载已有 containerd/runc 等包（可能有容器在用）。先确认这些包不用了、人工卸载并核对预览，再回来装。详情看日志 $docker_log" >&2
-    tool_history docker "install-aborted 模拟发现卸载/失败，日志 $docker_log"; return 1
+    if _tool_docker_rollback_sources "$list_file" "$list_bak" "$key_file" "$key_bak"; then
+      echo "已回滚 Docker 源文件到写前状态；已装的前置包不自动卸载。" >&2
+    fi
+    tool_history docker "install-aborted 模拟发现卸载/失败已回滚源，日志 $docker_log"; return 1
   fi
-  if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install -y --no-remove docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >>"$docker_log" 2>&1; then echo "Docker 安装失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2; tool_history docker "install-failed，日志 $docker_log"; return 1; fi
+  if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confold install -y --no-remove docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >>"$docker_log" 2>&1; then
+    echo "Docker 安装失败，详情看日志 $docker_log" >&2; tail -20 "$docker_log" >&2
+    if _tool_docker_rollback_sources "$list_file" "$list_bak" "$key_file" "$key_bak"; then
+      echo "已回滚 Docker 源文件到写前状态；已装上的包不自动卸载（可能有容器/依赖在用），需要时人工核对后再处理。" >&2
+    fi
+    tool_history docker "install-failed已回滚源不卸载包，日志 $docker_log"; return 1
+  fi
+  # 安装成功才清回滚副本
+  [ -n "$list_bak" ] && rm -f "$list_bak"
+  [ -n "$key_bak" ] && rm -f "$key_bak"
   # 日志轮转：合并 daemon.json 不覆盖已有键；现有容器不继承新默认
   local _dj; _dj=$(tool_sysroot_path /etc/docker/daemon.json)
   mkdir -p "$(dirname "$_dj")" 2>/dev/null || true
@@ -3875,12 +4233,12 @@ tool_acme_apply_cert_perms() {
   [ $((8#$km & 8#007)) -eq 0 ] && [ $((8#$dm & 8#007)) -eq 0 ]
 }
 # 续期重部署后 acme 会重写证书文件、权限可能被重置；把同样的权限
-# 修复写进 reloadcmd，续期时先修权限再重载服务。路径/组名 %q 转义。
+# 修复写进 reloadcmd，续期时先修权限再重载服务。路径/组名 POSIX 单引号转义（reloadcmd 可能由 dash 执行）。
 tool_acme_perm_cmd() {
   local certdir="$1" group="${2:-}" qd qk qf qg
-  qd=$(printf '%q' "$certdir"); qk=$(printf '%q' "$certdir/key.pem"); qf=$(printf '%q' "$certdir/fullchain.pem")
+  qd=$(_tool_posix_quote "$certdir"); qk=$(_tool_posix_quote "$certdir/key.pem"); qf=$(_tool_posix_quote "$certdir/fullchain.pem")
   if [ -n "$group" ]; then
-    qg=$(printf '%q' "$group")
+    qg=$(_tool_posix_quote "$group")
     printf 'chgrp %s %s %s %s && chmod 750 %s && chmod 640 %s && chmod 644 %s' "$qg" "$qd" "$qk" "$qf" "$qd" "$qk" "$qf"
   else
     printf 'chmod 700 %s && chmod 600 %s && chmod 644 %s' "$qd" "$qk" "$qf"
@@ -3894,6 +4252,56 @@ tool_acme_certdir_name() { # $1=域名
     '*.'*) printf 'wildcard.%s\n' "${1#\*.}" ;;
     *) printf '%s\n' "$1" ;;
   esac
+}
+# 证书与私钥配对验证（F3/F4 共用）：两边公钥必须完全一致，
+# 解析不出/缺 openssl 一律不通过，不靠文件存在冒充部署成功。
+tool_acme_cert_key_pair_ok() { # $1=fullchain/cert $2=key
+  [ -s "$1" ] && [ -s "$2" ] || return 1
+  command -v openssl >/dev/null 2>&1 || return 1
+  local _cpub _kpub
+  _cpub=$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null) || return 1
+  _kpub=$(openssl pkey -in "$2" -pubout 2>/dev/null) || return 1
+  [ -n "$_cpub" ] && [ "$_cpub" = "$_kpub" ]
+}
+# acme --issue 返回 2（已有证书未到期跳过签发）时验已有证书：
+# SAN 集合与本次域名精确相等、未过期、与私钥配对，全过才放行
+# 重新部署；任一不过返回 1，调用方停手、不自动 --force 重签。
+tool_acme_verify_existing() { # $1=acme home $2=主域名 $3..=期望 SAN 全部域名
+  local _home="$1" _domain="$2"; shift 2
+  local _cer="" _key="" _d
+  for _d in "$_home/${_domain}_ecc" "$_home/$_domain" \
+            "$_home/wildcard.${_domain#\*.}_ecc" "$_home/${_domain#\*.}_ecc"; do
+    if [ -s "$_d/$_domain.cer" ] && [ -s "$_d/$_domain.key" ]; then
+      _cer="$_d/$_domain.cer"; _key="$_d/$_domain.key"; break
+    fi
+    if [ -s "$_d/fullchain.cer" ] && [ -s "$_d/$_domain.key" ]; then
+      _cer="$_d/fullchain.cer"; _key="$_d/$_domain.key"; break
+    fi
+  done
+  if [ -z "$_cer" ]; then
+    echo "acme 目录里没找到 $_domain 的已有证书/私钥（$_home/${_domain}_ecc 或 $_home/$_domain），无法确认已有证书。" >&2
+    return 1
+  fi
+  command -v openssl >/dev/null 2>&1 || { echo "没有 openssl，无法验证已有证书。" >&2; return 1; }
+  if ! openssl x509 -in "$_cer" -noout -checkend 0 >/dev/null 2>&1; then
+    echo "已有证书 $_cer 已过期或无法解析。" >&2; return 1
+  fi
+  local _sans _expect
+  _sans=$(openssl x509 -in "$_cer" -noout -ext subjectAltName 2>/dev/null \
+    | tr ',' '\n' | sed -n 's/.*DNS://p' | tr -d '[:space:]' | LC_ALL=C sort)
+  if [ -z "$_sans" ]; then
+    _sans=$(openssl x509 -in "$_cer" -noout -text 2>/dev/null \
+      | grep -o 'DNS:[^,[:space:]]*' | sed 's/^DNS://' | LC_ALL=C sort)
+  fi
+  _expect=$(printf '%s\n' "$@" | LC_ALL=C sort)
+  if [ "$_sans" != "$_expect" ]; then
+    echo "已有证书 SAN（$(printf '%s' "$_sans" | tr '\n' ' ')）与本次域名（$(printf '%s' "$_expect" | tr '\n' ' ')）不精确一致。" >&2
+    return 1
+  fi
+  if ! tool_acme_cert_key_pair_ok "$_cer" "$_key"; then
+    echo "已有证书与私钥不配对或无法解析（$_cer / $_key）。" >&2; return 1
+  fi
+  return 0
 }
 tool_acme() {
   tool_is_tty || { echo "acme.sh 需要交互终端。" >&2; return 2; }
@@ -3980,6 +4388,21 @@ tool_acme() {
              unset token ;;
           *) "$acme" --home "$home" --issue --server letsencrypt "${issue_domains[@]}" --standalone -k ec-384; rc=$? ;;
         esac
+        local reused_existing=0
+        if [ "$rc" -eq 2 ]; then
+          # acme 已有未到期证书时跳过签发返回 2：验已有证书
+          # （SAN 精确/未过期/配对）全过才继续部署，验不过停、
+          # 不自动 --force（避免无谓重签撞速率限制）。
+          local -a _expect_domains=("$domain")
+          [ "$include_root" -eq 1 ] && _expect_domains+=("$root_domain")
+          if tool_acme_verify_existing "$home" "$domain" "${_expect_domains[@]}"; then
+            echo "已有证书未到期（acme 返回 2 跳过签发），已验证 SAN/有效期/私钥配对，不重新签发，继续部署这张已有证书。"
+            reused_existing=1; rc=0
+          else
+            echo "acme 返回 2（已有证书跳过签发），但已有证书验证未通过（见上），已停止，没有部署、没有自动 --force 重签。处理后重试，或确认要重签时手动 acme.sh --issue --force。" >&2
+            continue
+          fi
+        fi
         if [ "$rc" -ne 0 ]; then echo "申请没有成功（退出码 $rc），看上面 acme.sh 的报错；常见原因：域名没解析到本机、80 被占或防火墙没放行。"; continue; fi
         local certdir; certdir=$(tool_sysroot_path "/etc/ssl/$(tool_acme_certdir_name "$domain")")
         if [ "$(id -u)" = 0 ]; then
@@ -4002,12 +4425,40 @@ tool_acme() {
           else
             # 按实际用证书的服务定权限：探服务运行用户，非 root 才给组读
             local svc="" svc_user="" cert_group="" reload=""
+            local -a _svc_candidates=()
             if command -v systemctl >/dev/null 2>&1; then
-              if [ "$(systemctl is-active nginx 2>/dev/null)" = "active" ]; then svc="nginx"; reload="systemctl reload nginx"
-              elif [ "$(systemctl is-active caddy 2>/dev/null)" = "active" ]; then svc="caddy"; reload="systemctl reload caddy"
-              elif [ "$(systemctl is-active x-ui 2>/dev/null)" = "active" ]; then svc="x-ui"; reload="systemctl restart x-ui"
-              fi
+              local _cand
+              for _cand in nginx caddy x-ui; do
+                [ "$(systemctl is-active "$_cand" 2>/dev/null)" = "active" ] && _svc_candidates+=("$_cand")
+              done
             fi
+            if [ "${#_svc_candidates[@]}" -eq 1 ]; then
+              svc="${_svc_candidates[0]}"
+            elif [ "${#_svc_candidates[@]}" -gt 1 ]; then
+              # 多个候选都在运行：不猜谁用这张证书，让用户选
+              # （选错会给错组读私钥、重载错服务）。
+              echo "检测到多个可能用证书的服务都在运行：${_svc_candidates[*]}。这张证书是给哪个服务的？"
+              local _si=1
+              for _cand in "${_svc_candidates[@]}"; do _tool_option "$_si" "$_cand" '' plain; _si=$((_si + 1)); done
+              _tool_option 0 '都不是/不确定（证书按 root-only 部署，续期后手动重载）' '' plain
+              local _svc_ans=""; _tool_prompt "请选择 [0-${#_svc_candidates[@]}]（回车默认 0，不猜）："
+              IFS=$' \t' read -r _svc_ans || _svc_ans=""
+              case "$_svc_ans" in
+                ''|0) svc=""; echo "未选服务：证书按 root-only 部署，续期后请手动重载实际用证书的服务。" ;;
+                *[!0-9]*) svc=""; echo "没看懂「$_svc_ans」，不猜服务：证书按 root-only 部署，续期后手动重载。" >&2 ;;
+                *)
+                  if [ "$_svc_ans" -ge 1 ] && [ "$_svc_ans" -le "${#_svc_candidates[@]}" ]; then
+                    svc="${_svc_candidates[$((_svc_ans - 1))]}"
+                  else
+                    svc=""; echo "编号超出范围，不猜服务：证书按 root-only 部署，续期后手动重载。" >&2
+                  fi ;;
+              esac
+            fi
+            case "$svc" in
+              nginx) reload="systemctl reload nginx" ;;
+              caddy) reload="systemctl reload caddy" ;;
+              x-ui) reload="systemctl restart x-ui" ;;
+            esac
             if [ -n "$svc" ]; then
               svc_user=$(systemctl show -p User --value "$svc" 2>/dev/null | tr -d '[:space:]')
               case "$svc_user" in
@@ -4023,7 +4474,25 @@ tool_acme() {
                    fi ;;
               esac
             fi
-            echo "续期后自动重载：${reload:-未检测到 nginx/caddy/x-ui，续期后请手动重载用证书的服务（nginx: systemctl reload nginx；caddy: systemctl reload caddy；3x-ui: systemctl restart x-ui）}"
+            # 覆盖已有证书默认保留原组/模式：原私钥权限安全
+            # （other 无权限）时以原组为准，不按猜测的服务改组；
+            # 原权限不安全（other 可读）才按服务组/root-only 收紧。
+            if [ -s "$certdir/key.pem" ]; then
+              local _old_km _old_kg
+              _old_km=$(stat -c '%a' "$certdir/key.pem" 2>/dev/null || stat -f '%Lp' "$certdir/key.pem" 2>/dev/null)
+              _old_kg=$(stat -c '%G' "$certdir/key.pem" 2>/dev/null || stat -f '%Sg' "$certdir/key.pem" 2>/dev/null)
+              case "$_old_km" in ''|*[!0-9]*) _old_km="" ;; esac
+              if [ -n "$_old_km" ] && [ $((8#$_old_km & 8#007)) -eq 0 ]; then
+                if [ -n "$_old_kg" ] && [ "$_old_kg" != "root" ] && getent group "$_old_kg" >/dev/null 2>&1; then
+                  cert_group="$_old_kg"
+                  echo "已有证书私钥原组 $_old_kg、模式 $_old_km 安全，覆盖默认保留原组/模式（目录 750、私钥 640、组 $_old_kg）。"
+                elif [ "$_old_kg" = "root" ]; then
+                  cert_group=""
+                  echo "已有证书私钥原为 root-only（模式 $_old_km），覆盖默认保留 root-only（目录 700、私钥 600）。"
+                fi
+              fi
+            fi
+            echo "续期后自动重载：${reload:-未检测到/未选定 nginx/caddy/x-ui，续期后请手动重载用证书的服务（nginx: systemctl reload nginx；caddy: systemctl reload caddy；3x-ui: systemctl restart x-ui）}"
             # reloadcmd 始终带权限修复（续期重写文件后先修权限再重载）
             local reload_full; reload_full=$(tool_acme_perm_cmd "$certdir" "$cert_group")
             [ -n "$reload" ] && reload_full="$reload_full && $reload"
@@ -4057,24 +4526,87 @@ tool_acme() {
                 echo "证书目录权限：700、私钥 600（${svc:+$svc 以 root 运行，}只 root 可读，私钥不全局可读）。"
               fi
             fi
+            # 部署前备份旧证书对：部署中途失败/新对配对验不过时
+            # 恢复旧对，不留半新半旧冒充已部署。备份失败不部署。
+            local _old_pair_dir="" _had_old_chain=0 _had_old_key=0
+            if [ "$_deploy_ok" -eq 1 ]; then
+              _old_pair_dir=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-acme-oldpair.XXXXXX" 2>/dev/null) || _old_pair_dir=""
+              if [ -z "$_old_pair_dir" ] || ! chmod 700 "$_old_pair_dir"; then
+                _deploy_ok=0
+                echo "备份旧证书对的临时目录建不出来，已停止部署，没有覆盖 $certdir。" >&2
+              else
+                [ -s "$certdir/fullchain.pem" ] && _had_old_chain=1
+                [ -s "$certdir/key.pem" ] && _had_old_key=1
+                if { [ "$_had_old_chain" -eq 0 ] || cp -p "$certdir/fullchain.pem" "$_old_pair_dir/fullchain.pem"; } \
+                   && { [ "$_had_old_key" -eq 0 ] || cp -p "$certdir/key.pem" "$_old_pair_dir/key.pem"; }; then
+                  :
+                else
+                  _deploy_ok=0
+                  echo "备份旧证书对失败，已停止部署，没有覆盖 $certdir。" >&2
+                fi
+              fi
+            fi
             local install_rc=1
             if [ "$_deploy_ok" -ne 1 ]; then
               install_rc=2
             else
             "$acme" --home "$home" --install-cert -d "$domain" --ecc --key-file "$certdir/key.pem" --fullchain-file "$certdir/fullchain.pem" --reloadcmd "$reload_full"; install_rc=$?
             fi
+            # 部署后验新对配对（与 F3 共用 helper）；验不过恢复旧对
+            local _pair_ok=0
+            if [ "$_deploy_ok" -eq 1 ] && tool_acme_cert_key_pair_ok "$certdir/fullchain.pem" "$certdir/key.pem"; then
+              _pair_ok=1
+            fi
+            # 部署命令失败且旧对逐字节未变：根本没部署成（不是
+            # 重载失败），按部署失败处理，不拿旧对冒充新部署。
+            # 例外 reused_existing：部署的本就是同一张已有证书，
+            # 同对未变是预期结果，rc≠0 多为重载失败，按已部署、
+            # 重载未确认报告（下方 install_rc 分支），不报部署失败。
+            if [ "$_pair_ok" -eq 1 ] && [ "$install_rc" -ne 0 ] \
+               && [ "$reused_existing" -ne 1 ] \
+               && [ "$_had_old_chain" -eq 1 ] && [ "$_had_old_key" -eq 1 ] \
+               && cmp -s "$_old_pair_dir/fullchain.pem" "$certdir/fullchain.pem" \
+               && cmp -s "$_old_pair_dir/key.pem" "$certdir/key.pem"; then
+              _pair_ok=0
+            fi
             if [ "$_deploy_ok" -ne 1 ]; then
-              echo "证书已签发，未部署（你选择不覆盖 $certdir 的已有证书）；原件在 $home 里。"
-            elif [ ! -s "$certdir/fullchain.pem" ] || [ ! -s "$certdir/key.pem" ]; then
-              echo "证书已签发，但部署到 $certdir 失败（退出码 $install_rc），不要当成已安装；证书原件在 $home 里，看上面 acme.sh 报错后重试部署。"
+              echo "证书未部署（已签发/已有证书未覆盖）（你选择不覆盖 $certdir 的已有证书，或旧对备份失败）；原件在 $home 里。"
+            elif [ "$_pair_ok" -ne 1 ]; then
+              local _restored=1
+              if [ "$_had_old_chain" -eq 1 ]; then
+                cp -p "$_old_pair_dir/fullchain.pem" "$certdir/fullchain.pem" && cmp -s "$_old_pair_dir/fullchain.pem" "$certdir/fullchain.pem" || _restored=0
+              else
+                rm -f "$certdir/fullchain.pem" || _restored=0
+              fi
+              if [ "$_had_old_key" -eq 1 ]; then
+                cp -p "$_old_pair_dir/key.pem" "$certdir/key.pem" && cmp -s "$_old_pair_dir/key.pem" "$certdir/key.pem" || _restored=0
+              else
+                rm -f "$certdir/key.pem" || _restored=0
+              fi
+              if [ "$_had_old_chain" -eq 1 ] && [ "$_had_old_key" -eq 1 ]; then
+                tool_acme_apply_cert_perms "$certdir" "$cert_group" || _restored=0
+              fi
+              if [ "$_restored" -eq 1 ] && { [ "$_had_old_chain" -eq 1 ] || [ "$_had_old_key" -eq 1 ]; }; then
+                echo "证书部署到 $certdir 失败（退出码 $install_rc，新证书对配对验证未通过），已恢复部署前的旧证书对，不要当成已部署新证书；原件在 $home 里，看上面 acme.sh 报错后重试。" >&2
+              elif [ "$_restored" -eq 1 ]; then
+                echo "证书部署到 $certdir 失败（退出码 $install_rc，新证书对配对验证未通过），已清理本次写入的残缺文件，不要当成已部署；原件在 $home 里，看上面 acme.sh 报错后重试。" >&2
+              else
+                echo "证书部署到 $certdir 失败（退出码 $install_rc）且旧证书对恢复未验证，$certdir 可能半新半旧，不要当成已部署；旧对备份在 $_old_pair_dir，请手动核对恢复。" >&2
+                _old_pair_dir=""
+              fi
             elif ! tool_acme_apply_cert_perms "$certdir" "$cert_group"; then
-              echo "证书文件已部署到 $certdir，但权限设置/验证失败，不要当成部署完成；手动核对 $certdir 与 key.pem 权限（私钥不得全局可读）。" >&2
+              echo "证书文件已部署到 $certdir 且配对验证通过，但权限设置/验证失败，不要当成部署完成；手动核对 $certdir 与 key.pem 权限（私钥不得全局可读）。" >&2
             elif [ "$install_rc" -ne 0 ]; then
-              echo "证书已部署到 $certdir 且权限已验证，但 acme 部署命令退出码 $install_rc（多为续期重载命令失败），服务是否已加载新证书无法确认，请手动重载核对。" >&2
+              echo "证书已部署到 $certdir 且配对/权限已验证，但 acme 部署命令退出码 $install_rc（多为续期重载命令失败），服务是否已加载新证书无法确认，请手动重载核对。" >&2
             else
               local root_note=""; [ "$include_root" -eq 1 ] && root_note="（含根域 $root_domain）"
-              echo "证书已签发并部署：$certdir/fullchain.pem 与 $certdir/key.pem$root_note；acme.sh 会按自己的续期任务自动续期、重新部署并修复权限${reload:+、重载服务}。"
+              if [ "$reused_existing" -eq 1 ]; then
+                echo "已有证书已重新部署：$certdir/fullchain.pem 与 $certdir/key.pem$root_note（未重新签发）；acme.sh 会按自己的续期任务自动续期、重新部署并修复权限${reload:+、重载服务}。"
+              else
+                echo "证书已签发并部署：$certdir/fullchain.pem 与 $certdir/key.pem$root_note；acme.sh 会按自己的续期任务自动续期、重新部署并修复权限${reload:+、重载服务}。"
+              fi
             fi
+            [ -n "$_old_pair_dir" ] && rm -rf "$_old_pair_dir"
           fi
         else
           echo "证书已签发，保存在 $home/$domain，尚未部署；以 root 运行可部署到 /etc/ssl/$(tool_acme_certdir_name "$domain")。"

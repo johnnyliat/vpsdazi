@@ -574,6 +574,76 @@ if [ "$RC" -ne 0 ]; then assert_contains "安装锁并发拒绝" "$OUT" "另一�
 wait "$LOCK_PID" 2>/dev/null || true
 rm -rf "$LOCK_TMP"
 
+# ---------- 7.0.1 回归：F1 执行权限 / C9 清理规范化 / C10 锁软链接 ----------
+# F1：入口丢 +x 后同版本重装应恢复执行权限并直接执行自检
+V701_PREFIX="$TMP/prefix-v701"
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC1" \
+  VPSDAZI_INSTALL_PREFIX="$V701_PREFIX" bash "$INST1" --no-run 2>&1); RC=$?
+assert_eq "F1 首次安装退出码 0" "0" "$RC"
+chmod -x "$V701_PREFIX/lib/vpsdazi/versions/1.0.0/bin/vpsdazi"
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC1" \
+  VPSDAZI_INSTALL_PREFIX="$V701_PREFIX" bash "$INST1" --no-run 2>&1); RC=$?
+assert_eq "F1 丢+x同版本重装退出码 0" "0" "$RC"
+if [ -x "$V701_PREFIX/lib/vpsdazi/versions/1.0.0/bin/vpsdazi" ]; then
+  ok "F1 内容验过后恢复执行权限"
+else bad "F1 内容验过后恢复执行权限"; fi
+VER=$("$V701_PREFIX/bin/vpsdazi" --version 2>/dev/null); RC=$?
+assert_eq "F1 装好命令可直接执行" "0" "$RC"
+assert_contains "F1 直接执行报版本" "$VER" "1.0.0"
+# 自检不用 bash 绕执行权限（静态断言：self_check/verify 无 bash 入口）
+if sed -n '/^verify_tree()/,/^self_check_dir()/p' "$REPO_DIR/install.sh" | grep -q 'bash "$vdir/bin/vpsdazi"' \
+   || sed -n '/^self_check_dir()/,/^switch_current()/p' "$REPO_DIR/install.sh" | grep -q 'bash "$dir/bin/vpsdazi"'; then
+  bad "F1 自检直接执行不绕+x"
+else ok "F1 自检直接执行不绕+x"; fi
+# C9：清理前规范化 current/previous，失败跳过删除（静态断言）
+if sed -n '/成功后清理既不是 current/,/^if \[ "$REPAIRED"/p' "$REPO_DIR/install.sh" | grep -q 'normalize_version_target' \
+   && sed -n '/成功后清理既不是 current/,/^if \[ "$REPAIRED"/p' "$REPO_DIR/install.sh" | grep -q '_cleanup_ok'; then
+  ok "C9 清理规范化后比失败跳过"
+else bad "C9 清理规范化后比失败跳过"; fi
+# 审阅16 清理规范化处理 versions/./x/：current 带 ./ 与尾斜杠指向
+# repair 目录，升级后它成为 previous，清理不能误删；真历史目录仍清
+cp -a "$V701_PREFIX/lib/vpsdazi/versions/1.0.0" "$V701_PREFIX/lib/vpsdazi/versions/1.0.0.repair-keep"
+mkdir -p "$V701_PREFIX/lib/vpsdazi/versions/0.9.0.repair-old"
+printf 'old\n' > "$V701_PREFIX/lib/vpsdazi/versions/0.9.0.repair-old/marker"
+ln -sfn 'versions/./1.0.0.repair-keep/' "$V701_PREFIX/lib/vpsdazi/current"
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC_UP" \
+  VPSDAZI_INSTALL_PREFIX="$V701_PREFIX" bash "$INST_UP" --no-run 2>&1); RC=$?
+assert_eq "审阅16 versions/./x/升级退出码 0" "0" "$RC"
+assert_eq "审阅16 previous规范化为versions/x" "versions/1.0.0.repair-keep" \
+  "$(readlink "$V701_PREFIX/lib/vpsdazi/previous")"
+if [ -d "$V701_PREFIX/lib/vpsdazi/versions/1.0.0.repair-keep" ]; then
+  ok "审阅16 清理不误删previous repair目录"
+else bad "审阅16 清理不误删previous repair目录"; fi
+if [ -e "$V701_PREFIX/lib/vpsdazi/versions/0.9.0.repair-old" ]; then
+  bad "审阅16 清理仍删真历史repair目录"
+else ok "审阅16 清理仍删真历史repair目录"; fi
+# C10：安装目录链软链接抢锁前拒绝，不在链接目标建锁（安装+回滚）
+V701_LINK_PREFIX="$TMP/prefix-v701-link"
+V701_LINK_TARGET="$TMP/prefix-v701-target"
+mkdir -p "$V701_LINK_PREFIX" "$V701_LINK_TARGET"
+ln -s "$V701_LINK_TARGET" "$V701_LINK_PREFIX/lib"
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC1" \
+  VPSDAZI_INSTALL_PREFIX="$V701_LINK_PREFIX" bash "$INST1" --no-run 2>&1); RC=$?
+if [ "$RC" -ne 0 ]; then ok "C10 目录链软链接拒绝安装"; else bad "C10 目录链软链接拒绝安装"; fi
+assert_contains "C10 软链接拒绝明说" "$OUT" "软链接"
+if [ -e "$V701_LINK_TARGET/vpsdazi/.install.lock" ]; then
+  bad "C10 不穿透软链接建锁"
+else ok "C10 不穿透软链接建锁"; fi
+OUT=$(env VPSDAZI_INSTALL_PREFIX="$V701_LINK_PREFIX" bash "$INST1" --rollback 2>&1); RC=$?
+if [ "$RC" -ne 0 ]; then ok "C10 回滚路径软链接拒绝"; else bad "C10 回滚路径软链接拒绝"; fi
+if [ -e "$V701_LINK_TARGET/vpsdazi/.install.lock" ]; then
+  bad "C10 回滚不穿透软链接建锁"
+else ok "C10 回滚不穿透软链接建锁"; fi
+# C10：锁文件本身是软链接拒绝且不写穿目标
+V701_LOCK_PREFIX="$TMP/prefix-v701-locklink"
+mkdir -p "$V701_LOCK_PREFIX/lib/vpsdazi"
+printf 'victim\n' > "$TMP/v701-victim.txt"
+ln -s "$TMP/v701-victim.txt" "$V701_LOCK_PREFIX/lib/vpsdazi/.install.lock"
+OUT=$(env VPSDAZI_TEST_MODE=1 VPSDAZI_SOURCE_DIR="$SRC1" \
+  VPSDAZI_INSTALL_PREFIX="$V701_LOCK_PREFIX" bash "$INST1" --no-run 2>&1); RC=$?
+if [ "$RC" -ne 0 ]; then ok "C10 锁软链接拒绝"; else bad "C10 锁软链接拒绝"; fi
+assert_eq "C10 锁软链接不写穿目标" "victim" "$(cat "$TMP/v701-victim.txt")"
+
 echo "----------------------------------------"
 echo "test-install：通过 $PASS，失败 $FAIL"
 if [ "$FAIL" -eq 0 ]; then

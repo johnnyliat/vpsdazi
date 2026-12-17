@@ -846,11 +846,35 @@ detect_ssh_match_scan() {
   for _ssh_conf in "$(detect_sys_path /etc/ssh/sshd_config)" "$(detect_sys_path /etc/ssh/sshd_config.d)"/*.conf; do
   [ -f "$_ssh_conf" ] && _ssh_files+=("$_ssh_conf")
   done
-  # 主配置 Include 指向 sshd_config.d 之外时，那些文件没扫到，
-  # 不能报 no（假阴性会放行关密码），标 unknown。
-  if [ -f "$(detect_sys_path /etc/ssh/sshd_config)" ] && \
-   awk 'tolower($0) ~ /^[[:space:]]*include[[:space:]=]/ && tolower($0) !~ /sshd_config\.d\// { found=1 } END { exit !found }' \
-     "$(detect_sys_path /etc/ssh/sshd_config)" 2>/dev/null; then
+  # 任一已扫文件（主配置或 drop-in）Include 指向 sshd_config.d
+  # 之外时，那些文件没扫到，不能报 no（假阴性会放行关密码），
+  # 标 unknown。drop-in 里再 Include 外部文件同样漏扫，必须全扫。
+  # 逐路径判定：同行多路径任一外部即 outside；路径只是含
+  # sshd_config.d 子串（如 /tmp/sshd_config.d/evil.conf、
+  # sshd_config.d/../extra.conf）不豁免。只有恰好指向
+  # /etc/ssh/sshd_config.d/（或相对 sshd_config.d/）下单层
+  # *.conf 才算 covered（与实际扫描的 *.conf 集合一致）。
+  if [ "${#_ssh_files[@]}" -gt 0 ] && \
+   awk '
+     function covered(p,   rest) {
+       while (substr(p, 1, 2) == "./") p=substr(p, 3)
+       if (p ~ /^\/etc\/ssh\/sshd_config\.d\//) rest=substr(p, 24)
+       else if (p ~ /^sshd_config\.d\//) rest=substr(p, 15)
+       else return 0
+       return (rest ~ /^[^\/]+\.conf$/)
+     }
+     {
+       line=$0
+       sub(/^[[:space:]]+/, "", line)
+       if (line ~ /^#/) next
+       if (line !~ /^[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([[:space:]]|=)/) next
+       sub(/^[Ii][Nn][Cc][Ll][Uu][Dd][Ee][[:space:]]*=?[[:space:]]*/, "", line)
+       n=split(line, parts, /[[:space:]]+/)
+       if (n==0 || parts[1]=="") { found=1; next }
+       for (i=1;i<=n;i++) if (parts[i]!="" && !covered(parts[i])) found=1
+     }
+     END { exit !found }
+   ' "${_ssh_files[@]}" 2>/dev/null; then
   _include_unknown="yes"
   fi
   if [ "${#_ssh_files[@]}" -gt 0 ]; then
@@ -876,13 +900,18 @@ detect_ssh_match_scan() {
     D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
   elif [ "$_include_unknown" = "yes" ]; then
     D_SSH_MATCH="unknown"
+    D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
   elif [ "$_match_any" = "yes" ]; then
     D_SSH_MATCH="match-noauth"
   else
     D_SSH_MATCH="no"
   fi
   fi
-  if [ "$_readable" != "yes" ]; then
+  if [ "$_include_unknown" = "yes" ]; then
+    # 读不到 Match 全貌时同样不保留 sshd -T 认证值冒充已确认
+    D_SSH_PASSWORD="unknown"; D_SSH_PUBKEY="unknown"
+  fi
+  if [ "$_readable" != "yes" ] && [ "$_include_unknown" != "yes" ]; then
     D_SSH_INCLUDE_STATE="unknown"
   elif [ "$_include_unknown" = "yes" ]; then
     D_SSH_INCLUDE_STATE="outside"
@@ -1124,11 +1153,22 @@ detect_firewall() {
           depth += opens - closes
         }
         END { print count + 0 }')
-      v=$(printf '%s\n' "$out" | grep 'hook input' \
-        | sed -n 's/.*policy \([a-z]*\);.*/\1/p' | head -n1)
+      # 多表/多 input 链 policy 全部遍历：任一 drop/reject 即
+      # 入站默认拒绝；全部 accept 才 allow；无 policy 可读
+      # （含 hook input 链没写 policy）保持 unknown，不猜。
+      v=$(printf '%s\n' "$out" | awk '
+        /hook input/ {
+          if (match($0, /policy [a-z]+;/)) {
+            pol=substr($0, RSTART+7, RLENGTH-8); seen=1
+            if (pol=="drop" || pol=="reject") deny=1
+            else if (pol!="accept") other=1
+          } else other=1
+        }
+        END { if (deny) print "deny"; else if (seen && !other) print "allow"; else print "unknown" }')
       case "$v" in
-        drop|reject) nft_default="deny" ;;
-        accept) nft_default="allow" ;;
+        deny) nft_default="deny" ;;
+        allow) nft_default="allow" ;;
+        *) nft_default="unknown" ;;
       esac
     else
       nft_state="fail"
@@ -1702,8 +1742,11 @@ detect_ssh_effective() {
     case "$_v" in yes|no|prohibit-password|forced-commands-only) D_SSH_EFF_PERMIT_ROOT="$_v" ;; esac
     _v=$(printf '%s\n' "$_out" | awk '$1=="port"{print $2}' | detect_ports_normalize)
     [ -n "$_v" ] && D_SSH_EFF_PORTS="$_v"
-    # Match 改认证项且无上下文：全局值代表不了所有连接，标 unknown
-    if [ "$D_SSH_EFF_MATCH" = yes ] && [ "$D_SSH_EFF_CONTEXT" = none ]; then
+    # Match 改认证项、或外部 Include 未扫到（match=unknown 且
+    # include=outside，可能藏 Match 改认证项）且无上下文：
+    # 全局值代表不了所有连接，标 unknown，不假报已确认。
+    if { [ "$D_SSH_EFF_MATCH" = yes ] || { [ "$D_SSH_EFF_MATCH" = unknown ] && [ "$D_SSH_EFF_INCLUDE" = outside ]; }; } \
+       && [ "$D_SSH_EFF_CONTEXT" = none ]; then
       D_SSH_EFF_PASSWORD="unknown"; D_SSH_EFF_KBD="unknown"
       D_SSH_EFF_PUBKEY="unknown"; D_SSH_EFF_PERMIT_ROOT="unknown"
     fi

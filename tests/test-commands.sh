@@ -128,7 +128,7 @@ case "$cmd" in
     exit 0 ;;
   reboot) exit "$(cat "$S/reboot_rc" 2>/dev/null || echo 0)" ;;
   enable)
-    for u in "$@"; do case "$u" in --*) ;; *) mkdir -p "$S/enabled"; echo enabled > "$S/enabled/$u" ;; esac; done
+    for u in "$@"; do case "$u" in --*) ;; *) [ -f "$S/enable_fail_$u" ] && exit 1; mkdir -p "$S/enabled"; echo enabled > "$S/enabled/$u" ;; esac; done
     exit 0 ;;
   disable)
     for u in "$@"; do case "$u" in --*) ;; *) rm -f "$S/enabled/$u" ;; esac; done
@@ -2028,6 +2028,215 @@ put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow any 8080 ::/0 any ::/0 i
 run_case '8080\ny\n' vpscmd_fw_rule_change delete tcp
 assert_contains "P2-10 裸规则删tcp明说连带UDP" "$OUT" '同时覆盖 TCP 和 UDP'
 assert_contains "P2-10 删除成功文案" "$OUT" '放行规则已删除'
+
+
+# --- 7.0.1 B2/B7/D1/D3/A2/D2/F2 回归 ---
+# B2 分类器：anywhere/restricted-only/none/blocked/unknown
+out=$(printf '22/tcp ALLOW IN 203.0.113.0/24\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "B2 来源限定判 restricted-only" "$out" 'restricted-only allow 22/tcp exact'
+out=$(printf '22/tcp ALLOW IN 203.0.113.0/24\n22/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "B2 限定后全来源判 anywhere" "$out" 'anywhere allow 22/tcp exact'
+out=$(printf 'ufw allow from 203.0.113.0/24 to any port 22 proto tcp\n' | vpscmd_ufw_parse_classify 22 tcp inactive)
+assert_contains "B2 inactive 扩展语法限定" "$out" 'restricted-only'
+out=$(printf 'ufw allow from any to any port 22 proto tcp\n' | vpscmd_ufw_parse_classify 22 tcp inactive)
+assert_contains "B2 inactive from any 判 anywhere" "$out" 'anywhere'
+out=$(printf '80/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "B2 无相关判 none" "$out" 'none'
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW 203.0.113.0/24\n'
+out=$(vpscmd_ufw_rule_classify 27182 tcp)
+assert_contains "B2 活查询 restricted-only" "$out" 'restricted-only'
+put "$FAKE_STATE/ufw_state" 'weird\n'
+out=$(vpscmd_ufw_rule_classify 27182 tcp)
+assert_contains "B2 活查询读不到判 unknown" "$out" 'unknown'
+# B2 开放已有来源限定规则：明示扩大来源（确认前可见，取消不改）
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/ufw_rules" '8080/tcp ALLOW 203.0.113.0/24\n8080/tcp (v6) ALLOW 2001:db8::/32\n'
+run_case '8080\nn\n' vpscmd_fw_rule_change allow tcp
+assert_contains "B2 开放限定规则明示扩大" "$OUT" '扩大到所有 IP'
+assert_log_not_contains "B2 取消后未新增全来源" 'ufw allow 8080/tcp'
+# B7 范围/多端口首匹配 covering
+out=$(printf '8000:8010/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_classify 8005 tcp active)
+assert_contains "B7 范围放行 covering" "$out" 'anywhere allow 8000:8010/tcp covering'
+out=$(printf '22,80/tcp DENY IN Anywhere\n22/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "B7 多端口 DENY 首匹配 blocked" "$out" 'blocked deny 22,80/tcp covering'
+printf '8000:8010/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_rules 8005 tcp active >/dev/null; [ $? -eq 0 ] && ok "B7 范围首匹配 rc0" || bad "B7 范围首匹配 rc0"
+out=$(printf 'ufw allow 8000:8010/tcp\n' | vpscmd_ufw_parse_classify 8005 tcp inactive)
+assert_contains "B7 inactive 范围 covering" "$out" 'covering'
+# D3 FWD/OUT 不是入站
+printf '22/tcp ALLOW FWD Anywhere\n' | vpscmd_ufw_parse_rules 22 tcp active >/dev/null; [ $? -eq 1 ] && ok "D3 FWD 不算入站放行" || bad "D3 FWD 不算入站放行"
+out=$(printf '22/tcp DENY FWD Anywhere\n22/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "D3 FWD DENY 不遮蔽入站" "$out" 'anywhere'
+out=$(printf 'ufw route allow 22/tcp\n' | vpscmd_ufw_parse_classify 22 tcp inactive)
+assert_contains "D3 route 规则不算入站" "$out" 'none'
+# 全表扫描：exact 之后藏着裸规则/covering 也查到
+out=$(printf '8080/udp ALLOW IN Anywhere\n8080 ALLOW IN Anywhere\n' | vpscmd_ufw_parse_scan 8080 udp active)
+assert_contains "D1 全表扫描查到 exact 后裸规则" "$out" 'bare=yes'
+out=$(printf '8080/tcp ALLOW IN Anywhere\n8000:9000/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_scan 8080 tcp active)
+assert_contains "B7 全表扫描查到 exact 后 covering" "$out" 'covering=8000:9000/tcp'
+# B7 删除 covering 拒绝自动删（首匹配即 covering / exact 后藏 covering）
+reset_state
+put "$FAKE_STATE/ufw_rules" '8000:8010/tcp ALLOW Anywhere\n8000:8010/tcp (v6) ALLOW Anywhere (v6)\n'
+run_case '8005\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "B7 删除 covering 拒绝自动删" "$OUT" '拒绝自动删'
+assert_contains "B7 删除 covering 明说手动" "$OUT" '手动'
+assert_log_not_contains "B7 covering 未调用 delete" 'delete allow'
+assert_file_contains "B7 covering 规则仍在" "$FAKE_STATE/ufw_rules" '8000:8010/tcp ALLOW'
+reset_state
+put "$FAKE_STATE/ufw_rules" '8080/tcp ALLOW Anywhere\n8000:9000/tcp ALLOW Anywhere\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "B7 exact 后藏 covering 同样拒绝" "$OUT" '拒绝自动删'
+assert_file_contains "B7 exact 未被先删" "$FAKE_STATE/ufw_rules" '8080/tcp ALLOW'
+# D1 删 UDP 裸规则：SSH 无法确认 + UFW 启用中拒绝（无 UDP 豁免）
+reset_state
+touch "$FAKE_STATE/sshd_fail" "$FAKE_STATE/ss_fail"
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/ufw_rules" '27182 ALLOW Anywhere\n27182 (v6) ALLOW Anywhere (v6)\n'
+run_case '27182\ny\ny\n' vpscmd_fw_rule_change delete udp
+assert_contains "D1 SSH未知删UDP裸规则拒绝" "$OUT" '拒绝删除'
+assert_log_not_contains "D1 拒绝后未调用 delete" 'delete allow'
+assert_file_contains "D1 裸规则仍在" "$FAKE_STATE/ufw_rules" '27182 ALLOW'
+# D1 裸规则确认文案复述含 TCP
+reset_state
+put "$FAKE_STATE/ufw_rules" '8080 ALLOW Anywhere\n8080 (v6) ALLOW Anywhere (v6)\n'
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow any 8080 ::/0 any ::/0 in\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change delete udp
+assert_contains "D1 裸规则删UDP确认复述TCP" "$OUT" '一并删掉 TCP 放行'
+assert_contains "D1 裸规则删UDP成功" "$OUT" '放行规则已删除'
+# A2 状态字段含换行拒绝写入/挂网
+reset_state
+if vpscmd_field_no_newline 'abc'; then ok "A2 无换行字段放行"; else bad "A2 无换行字段放行"; fi
+if vpscmd_field_no_newline "$(printf 'a\nb')"; then bad "A2 含换行字段拒绝"; else ok "A2 含换行字段拒绝"; fi
+OUT=$(state_dir() { printf '/tmp/a\nb'; }; vpscmd_ufw_safety_arm 2>&1; echo "rc=$?")
+assert_contains "A2 含换行拒绝挂安全网" "$OUT" '含换行，拒绝写入'
+assert_contains "A2 含换行返回失败" "$OUT" 'rc=1'
+assert_log_not_contains "A2 含换行未调用 systemd-run" 'systemd-run --collect'
+# D2 锁内复查：确认期间 UFW 被启用 / 遗留 state 出现，都不挂网不叠加
+reset_state
+_orig_confirm=$(declare -f vpscmd_confirm)
+vpscmd_confirm() { printf 'active\n' > "$FAKE_STATE/ufw_state"; return 0; }
+run_case '' vpscmd_fw_ufw_enable
+eval "$_orig_confirm"
+assert_contains "D2 确认期间已启用锁内拒绝" "$OUT" '已不是未启用状态'
+assert_log_not_contains "D2 已启用未挂安全网" 'systemd-run --collect'
+assert_log_not_contains "D2 已启用未重复 enable" '--force enable'
+reset_state
+_orig_confirm=$(declare -f vpscmd_confirm)
+vpscmd_confirm() { mkdir -p "$VPSDAZI_STATE_DIR"; printf 'unit=old\n' > "$VPSDAZI_STATE_DIR/ufw-disable.state"; return 0; }
+run_case '' vpscmd_fw_ufw_enable
+eval "$_orig_confirm"
+assert_contains "D2 确认期间遗留state锁内拒绝" "$OUT" '遗留的 10 分钟安全网'
+assert_log_not_contains "D2 遗留state未挂新网" 'systemd-run --collect'
+assert_log_not_contains "D2 遗留state未 enable" '--force enable'
+# F2 自启 masked：只验如实报告、降 partial、绝不自动 unmask、安全网不保留
+reset_state
+mkdir -p "$FAKE_STATE/enabled"
+put "$FAKE_STATE/enabled/ufw" 'masked\n'
+touch "$FAKE_STATE/enable_fail_ufw"
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
+assert_contains "F2 自启masked降partial" "$OUT" '部分成功'
+assert_contains "F2 自启masked明说未验证" "$OUT" '开机自启未验证通过'
+assert_contains "F2 自启masked报状态" "$OUT" 'masked'
+assert_contains "F2 明说不自动unmask" "$OUT" '不会自动 unmask'
+assert_log_not_contains "F2 未调用 unmask" 'unmask'
+case "$OUT" in *"操作成功"*) bad "F2 自启失败不报成功" ;; *) ok "F2 自启失败不报成功" ;; esac
+if [ ! -f "$VPSDAZI_STATE_DIR/ufw-disable.state" ]; then ok "F2 验证后安全网不保留"; else bad "F2 验证后安全网不保留"; fi
+# F2 已启用快速返回也警告自启
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+mkdir -p "$FAKE_STATE/enabled"
+put "$FAKE_STATE/enabled/ufw" 'masked\n'
+run_case '' vpscmd_fw_ufw_enable
+assert_contains "F2 已启用自启警告" "$OUT" '开机自启未验证通过'
+assert_log_not_contains "F2 已启用未重复 enable" '--force enable'
+assert_log_not_contains "F2 已启用未 unmask" 'unmask'
+
+# --- 对抗审阅 4/6/7/11：目标限定 / covering 补 v6 / 挂网原状态 / 受限文案 ---
+# 4 To 列含目标 IP：判 restricted-only，不判 anywhere/none
+out=$(printf '192.0.2.10 22/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "审阅4 目标IP限定判restricted-only" "$out" 'restricted-only allow 22/tcp exact'
+out=$(printf '192.0.2.10 22,80/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "审阅4 目标IP多端口受限判restricted-only" "$out" 'restricted-only allow 22,80/tcp covering'
+out=$(printf '192.0.2.10 ALLOW IN Anywhere\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "审阅4 目标IP无端口判restricted-only covering" "$out" 'restricted-only allow (all) covering'
+out=$(printf 'Anywhere ALLOW IN 203.0.113.0/24\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "审阅4 Anywhere目标受限判restricted-only" "$out" 'restricted-only allow Anywhere covering'
+out=$(printf '(all) ALLOW IN 203.0.113.0/24\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "审阅4 (all)目标受限判restricted-only" "$out" 'restricted-only allow (all) covering'
+out=$(printf '22,80/tcp ALLOW IN 203.0.113.0/24\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "审阅4 多端口来源受限判restricted-only" "$out" 'restricted-only allow 22,80/tcp covering'
+out=$(printf '2001:db8::10 22/tcp ALLOW IN Anywhere (v6)\n' | vpscmd_ufw_parse_classify 22 tcp active v6only)
+assert_contains "审阅4 IPv6目标限定判restricted-only" "$out" 'restricted-only allow 22/tcp exact'
+out=$(printf '2001:db8::10 22/tcp ALLOW IN Anywhere (v6)\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "审阅4 IPv6目标行不算v4" "$out" 'none'
+out=$(printf '192.0.2.10 22/tcp DENY IN Anywhere\n22/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_classify 22 tcp active)
+assert_contains "审阅4 目标限定DENY不遮蔽全来源" "$out" 'anywhere allow 22/tcp exact'
+out=$(printf 'ufw allow to 192.0.2.10 port 22,80 proto tcp\n' | vpscmd_ufw_parse_classify 22 tcp inactive)
+assert_contains "审阅4 inactive目标IP多端口受限" "$out" 'restricted-only allow 22,80 covering'
+out=$(printf 'ufw allow from 203.0.113.0/24 to any\n' | vpscmd_ufw_parse_classify 22 tcp inactive)
+assert_contains "审阅4 inactive无端口受限判restricted-only" "$out" 'restricted-only allow (all) covering'
+out=$(printf '192.0.2.10 8000:9000/tcp ALLOW IN Anywhere\n' | vpscmd_ufw_parse_scan 8080 tcp active)
+assert_contains "审阅4 受限covering不算全来源covering扫描" "$out" 'covering=-'
+# 6 covering 补齐 IPv6 只补单端口，不补整个范围/多端口
+reset_state
+put "$FAKE_STATE/ufw_rules" '27180:27190/tcp ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
+if vpscmd_ufw_ensure_v6 27182 tcp; then ok "审阅6 covering补v6成功"; else bad "审阅6 covering补v6成功"; fi
+assert_log_contains "审阅6 ensure只补单端口" 'ufw allow 27182/tcp'
+assert_log_not_contains "审阅6 ensure不补整个范围" 'ufw allow 27180:27190/tcp'
+assert_file_contains "审阅6 单端口v6行已补" "$FAKE_STATE/ufw_rules" '27182/tcp (v6) ALLOW Anywhere (v6)'
+assert_file_not_contains "审阅6 范围v6行未补" "$FAKE_STATE/ufw_rules" '27180:27190/tcp (v6)'
+reset_state
+put "$FAKE_STATE/ufw_rules" '8000,8080/tcp ALLOW Anywhere\n'
+rm -f "$SYSROOT/etc/ufw/user6.rules"
+run_case '8080\ny\n' vpscmd_fw_rule_change allow tcp
+assert_contains "审阅6 多端口covering开放补v6成功" "$OUT" '操作成功'
+assert_log_contains "审阅6 开放入口只补单端口" 'ufw allow 8080/tcp'
+assert_log_not_contains "审阅6 开放入口不补多端口" 'ufw allow 8000,8080/tcp'
+assert_file_not_contains "审阅6 多端口v6行未补" "$FAKE_STATE/ufw_rules" '8000,8080/tcp (v6)'
+# 7 锁内复查 inactive 后挂网：残留 _EXEC_UFW_WAS_ACTIVE=yes 必须先置 no
+reset_state
+put "$FAKE_STATE/ufw_rules" '27182/tcp ALLOW Anywhere\n27182/tcp (v6) ALLOW Anywhere (v6)\n'
+_EXEC_UFW_WAS_ACTIVE=yes
+_exec_ufw_timed_disable() {
+  printf '%s\n' "${_EXEC_UFW_WAS_ACTIVE:-unset}" > "$FAKE_STATE/arm_was_active"
+  _EXEC_UFW_TIMER_UNIT="vpsdazi-ufw-restore-test"
+  return 0
+}
+_exec_ufw_timer_cancel() { return 0; }
+run_case 'y\n1\n' vpscmd_fw_ufw_enable
+unset -f _exec_ufw_timed_disable _exec_ufw_timer_cancel
+assert_contains "审阅7 挂网启用成功" "$OUT" '操作成功'
+assert_file_contains "审阅7 挂网时原状态已置no" "$FAKE_STATE/arm_was_active" 'no'
+assert_file_not_contains "审阅7 挂网时不残留yes" "$FAKE_STATE/arm_was_active" 'yes'
+# 11 restricted-only 是受限 DENY：文案区分受限拒绝，不说受限放行
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/ufw_rules" '8080/tcp DENY 203.0.113.0/24\n8080/tcp (v6) DENY 2001:db8::/32\n'
+run_case '8080\nn\n' vpscmd_fw_rule_change allow tcp
+assert_contains "审阅11 受限DENY文案明说受限拒绝" "$OUT" '受限拒绝'
+assert_not_contains "审阅11 受限DENY不说只有受限放行" "$OUT" '只有受限放行'
+assert_not_contains "审阅11 受限DENY不说来源限定放行" "$OUT" '来源限定的放行规则'
+assert_log_not_contains "审阅11 取消后未新增全来源" 'ufw allow 8080/tcp'
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/ufw_rules" '8080/tcp DENY 203.0.113.0/24\n8080/tcp (v6) DENY 2001:db8::/32\n'
+run_case '8080\n' vpscmd_fw_rule_change delete tcp
+assert_contains "审阅11 删受限DENY明说不是放行" "$OUT" '受限拒绝'
+assert_not_contains "审阅11 删受限DENY不报已删除" "$OUT" '放行规则已删除'
+# 11 删除 exact 后受限放行残留：成功文案提醒仍对限定来源开放
+reset_state
+put "$FAKE_STATE/ufw_state" 'active\n'
+put "$FAKE_STATE/ufw_rules" '8080/tcp ALLOW Anywhere\n8080/tcp (v6) ALLOW Anywhere (v6)\n192.0.2.10 8080/tcp ALLOW Anywhere\n'
+put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 8080 ::/0 any ::/0 in\n'
+run_case '8080\ny\n' vpscmd_fw_rule_change delete tcp
+assert_contains "审阅11 删exact成功" "$OUT" '操作成功'
+assert_contains "审阅11 成功文案提醒受限放行残留" "$OUT" '受限放行'
+assert_contains "审阅11 成功文案提醒仍对限定来源开放" "$OUT" '仍对限定来源开放'
+assert_file_contains "审阅11 受限放行规则仍在" "$FAKE_STATE/ufw_rules" '192.0.2.10 8080/tcp ALLOW'
+if grep -q '^8080/tcp ALLOW Anywhere$' "$FAKE_STATE/ufw_rules"; then bad "审阅11 全来源exact已删"; else ok "审阅11 全来源exact已删"; fi
 
 echo ""
 echo "test-commands 通过 $PASS，失败 $FAIL"

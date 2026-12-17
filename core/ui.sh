@@ -526,7 +526,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-7.0.0}"
+  echo "${VPSDAZI_VERSION:-7.0.1}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出
@@ -1980,13 +1980,15 @@ ui_history_menu() {
     rc=0
     case "$choice" in
       0) return 0 ;;
-      1) ui_hist_last_init || rc=$? ;;
+      1) if declare -F detect_collect >/dev/null 2>&1; then detect_collect >/dev/null 2>&1 || true; fi
+         ui_hist_last_init || rc=$? ;;
       2) ui_hist_history || rc=$? ;;
       3) ui_hist_list_backups || rc=$? ;;
       4) ui_hist_changes || rc=$? ;;
       5) ui_hist_restore_pick || rc=$? ;;
       6) ui_hist_export_report || rc=$? ;;
-      7) ui_hist_ssh_restore || rc=$? ;;
+      7) if declare -F detect_collect >/dev/null 2>&1; then detect_collect >/dev/null 2>&1 || true; fi
+         ui_hist_ssh_restore || rc=$? ;;
       8) ui_hist_snapshot_rollback || rc=$? ;;
       *) echo "没看懂「$choice」，输入 1-8 选择，0 返回。" ;;
     esac

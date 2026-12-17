@@ -895,8 +895,8 @@ done
 
 # ---------- P1 acme 假成功 / 只读先显示后问装包 ----------
 ACME_TMP=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-acme-test.XXXXXX")
-mkdir -p "$ACME_TMP/home"
-cat > "$ACME_TMP/home/acme.sh" <<'FAKEACME'
+mkdir -p "$ACME_TMP/sysroot/root/.acme.sh" "$ACME_TMP/sysroot/etc/ssl"
+cat > "$ACME_TMP/sysroot/root/.acme.sh/acme.sh" <<'FAKEACME'
 #!/bin/sh
 for a in "$@"; do
   case "$a" in
@@ -908,13 +908,14 @@ for a in "$@"; do
 done
 exit 0
 FAKEACME
-chmod +x "$ACME_TMP/home/acme.sh"
+chmod +x "$ACME_TMP/sysroot/root/.acme.sh/acme.sh"
 out=$(
   # shellcheck disable=SC2329
   tool_is_tty() { return 0; }
   # shellcheck disable=SC2329
   id() { echo 0; }
-  ACME_HOME="$ACME_TMP/home" tool_acme <<'INPUT'
+  systemctl() { return 1; }
+  VPSDAZI_SYSROOT="$ACME_TMP/sysroot" tool_acme 2>&1 <<'INPUT'
 3
 1
 example.com
@@ -924,7 +925,7 @@ example.com
 INPUT
 )
 case "$out" in *"续期没有全部成功"*) ok "P1 acme 续期失败不报完成" ;; *) bad "P1 acme 续期失败不报完成" ;; esac
-case "$out" in *"部署到 /etc/ssl/example.com 失败"*) ok "P1 acme 部署失败分开报告" ;; *) bad "P1 acme 部署失败分开报告" ;; esac
+case "$out" in *"部署到 $ACME_TMP/sysroot/etc/ssl/example.com 失败"*) ok "P1 acme 部署失败分开报告" ;; *) bad "P1 acme 部署失败分开报告（$out）" ;; esac
 case "$out" in *"证书已签发并部署"*) bad "P1 acme 部署失败不报已部署" ;; *) ok "P1 acme 部署失败不报已部署" ;; esac
 rm -rf "$ACME_TMP"
 # 只读缺 ss：先显示、回车不装
@@ -1231,13 +1232,16 @@ fi
 
 # P1-06：acme 覆盖确认前不改证书目录权限；拒绝=原样，确认后才收紧
 mkdir -p "$C2_TMP/sysroot/root/.acme.sh" "$C2_TMP/sysroot/etc/ssl/example.com"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
+  -keyout "$C2_TMP/new-key.pem" -out "$C2_TMP/new-chain.pem" -days 30 \
+  -subj "/CN=example.com" -addext "subjectAltName=DNS:example.com" >/dev/null 2>&1
 cat > "$C2_TMP/sysroot/root/.acme.sh/acme.sh" <<'FAKEACME2'
 #!/bin/sh
 prev=""
 for a in "$@"; do
   case "$prev" in
-    --key-file) echo new-key > "$a" ;;
-    --fullchain-file) echo new-chain > "$a" ;;
+    --key-file) cp "$(dirname "$0")/../../../new-key.pem" "$a" ;;
+    --fullchain-file) cp "$(dirname "$0")/../../../new-chain.pem" "$a" ;;
   esac
   case "$a" in
     --issue) echo issued; exit 0 ;;
@@ -1291,7 +1295,7 @@ y
 INPUT
 )
 _c2_mode=$(stat -c %a "$C2_TMP/sysroot/etc/ssl/example.com")
-if [ "$_c2_mode" = "700" ] && [ "$(cat "$C2_TMP/sysroot/etc/ssl/example.com/fullchain.pem")" = "new-chain" ]; then
+if [ "$_c2_mode" = "700" ] && cmp -s "$C2_TMP/new-chain.pem" "$C2_TMP/sysroot/etc/ssl/example.com/fullchain.pem"; then
   ok "P1-06 确认覆盖后部署并收紧权限"
 else
   bad "P1-06 确认覆盖后部署并收紧权限（mode=$_c2_mode）"
@@ -1460,6 +1464,393 @@ out=$(
 case "$out" in *'inner=[]'*'是你原有的服务，没有动它'*) ok "B七#1 原有服务外层end才说明" ;; *) bad "B七#1 原有服务外层end才说明（$out）" ;; esac
 
 rm -rf "$C2_TMP"
+
+# ---------- 7.0.1 回归（toolbox/install/ui 分工） ----------
+V701_TMP=$(mktemp -d "${TMPDIR:-/tmp}/vpsdazi-v701-test.XXXXXX")
+# 小瑕疵1：env -i 两条路径都带 DEBIAN_FRONTEND/NEEDRESTART_MODE
+_n=$(sed -n '/^tool_run_external()/,/^}/p' "$ROOT/core/toolbox.sh" | grep -c 'DEBIAN_FRONTEND=noninteractive')
+[ "$_n" -ge 2 ] && ok "7.0.1 env-i两路径带DEBIAN_FRONTEND" || bad "7.0.1 env-i两路径带DEBIAN_FRONTEND（$_n）"
+_n=$(sed -n '/^tool_run_external()/,/^}/p' "$ROOT/core/toolbox.sh" | grep -c 'NEEDRESTART_MODE=l')
+[ "$_n" -ge 2 ] && ok "7.0.1 env-i两路径带NEEDRESTART_MODE" || bad "7.0.1 env-i两路径带NEEDRESTART_MODE（$_n）"
+# B9：运行前 unknown 不自动停；停后 unknown 不报成功
+out=$(
+  export VPSDAZI_TEST_MODE=1 VPSDAZI_TEST_IPERF3_ENABLED=unknown VPSDAZI_TEST_IPERF3_ACTIVE=unknown VPSDAZI_TEST_IPERF3_LISTEN=unknown
+  tool_iperf3_guard_begin
+  VPSDAZI_TEST_IPERF3_ENABLED=yes; VPSDAZI_TEST_IPERF3_ACTIVE=yes; VPSDAZI_TEST_IPERF3_LISTEN=yes
+  tool_iperf3_guard_end; echo "rc=$? state=$VPSDAZI_TEST_IPERF3_LISTEN"
+)
+case "$out" in *"没有自动停止"*"rc=1"*"state=yes"*) ok "B9 运行前unknown不自动停明说警告" ;; *) bad "B9 运行前unknown不自动停（$out）" ;; esac
+out=$(
+  export VPSDAZI_TEST_MODE=1 VPSDAZI_TEST_IPERF3_STOP_RESULT=unknown
+  unset VPSDAZI_TEST_IPERF3_ENABLED VPSDAZI_TEST_IPERF3_ACTIVE VPSDAZI_TEST_IPERF3_LISTEN
+  tool_iperf3_guard_begin
+  VPSDAZI_TEST_IPERF3_ENABLED=yes; VPSDAZI_TEST_IPERF3_ACTIVE=yes; VPSDAZI_TEST_IPERF3_LISTEN=yes
+  tool_iperf3_guard_end; echo "rc=$?"
+)
+case "$out" in *"无法确认"*"rc=1"*) ok "B9 停后unknown不假报成功" ;; *) bad "B9 停后unknown不假报成功（$out）" ;; esac
+case "$out" in *"本次新启的已关闭"*) bad "B9 停后unknown不报已关闭" ;; *) ok "B9 停后unknown不报已关闭" ;; esac
+# C16：POSIX 单引号转义 dash 可解析（含空格/单引号/美元符）
+if command -v dash >/dev/null 2>&1; then
+  _q=$(_tool_posix_quote "a b'c\$d")
+  _v=$(dash -c "printf %s $_q")
+  [ "$_v" = "a b'c\$d" ] && ok "C16 POSIX引号dash可解析" || bad "C16 POSIX引号dash可解析（$_q -> $_v）"
+fi
+# B6：空清单/缺DB/集合不一致的旧备份拒绝验证
+if command -v sqlite3 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then
+  mkdir -p "$V701_TMP/b6/etc-x-ui"
+  sqlite3 "$V701_TMP/b6/etc-x-ui/x-ui.db" 'CREATE TABLE t(x); INSERT INTO t VALUES(1);'
+  printf 'xui_version=v9.9.9\n' > "$V701_TMP/b6/backup-info.txt"
+  : > "$V701_TMP/b6/manifest.sha256"
+  out=$(tool_xui_version() { echo v9.9.9; }; tool_xui_verify_backup "$V701_TMP/b6" 2>&1; echo "rc=$?")
+  case "$out" in *"备份不完整"*"rc=1"*) ok "B6 空清单旧备份拒绝" ;; *) bad "B6 空清单旧备份拒绝（$out）" ;; esac
+  printf 'extra\n' > "$V701_TMP/b6/etc-x-ui/extra.pem"
+  (cd "$V701_TMP/b6" && sha256sum etc-x-ui/x-ui.db > manifest.sha256)
+  out=$(tool_xui_version() { echo v9.9.9; }; tool_xui_verify_backup "$V701_TMP/b6" 2>&1; echo "rc=$?")
+  case "$out" in *"集合不一致"*"rc=1"*) ok "B6 清单与实际集合不一致拒绝" ;; *) bad "B6 清单与实际集合不一致拒绝（$out）" ;; esac
+  rm "$V701_TMP/b6/etc-x-ui/extra.pem"
+  # 审阅16 清单外软链接额外文件：find -type f 看不见也不能标完整
+  (cd "$V701_TMP/b6" && sha256sum etc-x-ui/x-ui.db > manifest.sha256)
+  ln -s /etc/passwd "$V701_TMP/b6/etc-x-ui/evil-link"
+  out=$(tool_xui_version() { echo v9.9.9; }; tool_xui_verify_backup "$V701_TMP/b6" 2>&1; echo "rc=$?")
+  case "$out" in *"软链接"*"rc=1"*) ok "审阅16 xui清单外软链接额外文件拒绝" ;; *) bad "审阅16 xui清单外软链接额外文件拒绝（$out）" ;; esac
+  case "$out" in *"集合一致"*) bad "审阅16 软链接额外不报集合一致" ;; *) ok "审阅16 软链接额外不报集合一致" ;; esac
+  rm "$V701_TMP/b6/etc-x-ui/evil-link"
+  (cd "$V701_TMP/b6" && sha256sum backup-info.txt > manifest.sha256)
+  out=$(tool_xui_version() { echo v9.9.9; }; tool_xui_verify_backup "$V701_TMP/b6" 2>&1; echo "rc=$?")
+  case "$out" in *"不含数据库"*"rc=1"*) ok "B6 清单不含DB拒绝" ;; *) bad "B6 清单不含DB拒绝（$out）" ;; esac
+fi
+# C15：备份中途失败清理残缺目录；清理守卫拒绝形态不对的路径
+mkdir -p "$V701_TMP/c15-sysroot/etc/x-ui" "$V701_TMP/c15-state"
+sqlite3 "$V701_TMP/c15-sysroot/etc/x-ui/x-ui.db" 'CREATE TABLE t(x);' 2>/dev/null || printf 'db\n' > "$V701_TMP/c15-sysroot/etc/x-ui/x-ui.db"
+printf 'cert\n' > "$V701_TMP/c15-sysroot/etc/x-ui/cert.pem"
+out=$(
+  export VPSDAZI_SYSROOT="$V701_TMP/c15-sysroot" VPSDAZI_STATE_DIR="$V701_TMP/c15-state"
+  unset VPSDAZI_TEST_XUI_STATE
+  cp() { case "$*" in *cert.pem*) return 1 ;; *) command cp "$@" ;; esac; }
+  tool_history() { :; }
+  tool_xui_backup_internal 2>&1; echo "rc=$?"
+)
+case "$out" in *"残缺备份已清理"*"rc=1"*) ok "C15 备份失败清理残缺" ;; *) bad "C15 备份失败清理残缺（$out）" ;; esac
+if find "$V701_TMP/c15-state" -maxdepth 2 -name 'xui-*' 2>/dev/null | grep -q .; then
+  bad "C15 残缺备份目录不留存"
+else ok "C15 残缺备份目录不留存"; fi
+mkdir -p "$V701_TMP/not-a-backup"
+if _tool_xui_backup_cleanup "$V701_TMP/not-a-backup" 2>/dev/null; then
+  bad "C15 清理守卫拒绝非backups路径"
+else ok "C15 清理守卫拒绝非backups路径"; fi
+[ -d "$V701_TMP/not-a-backup" ] && ok "C15 守卫拒绝后目录原样" || bad "C15 守卫拒绝后目录原样"
+# 审阅16 清理失败不报已清理：残缺目录保留并明说清理失败
+mkdir -p "$V701_TMP/c15b-sysroot/etc/x-ui" "$V701_TMP/c15b-state"
+sqlite3 "$V701_TMP/c15b-sysroot/etc/x-ui/x-ui.db" 'CREATE TABLE t(x);' 2>/dev/null || printf 'db\n' > "$V701_TMP/c15b-sysroot/etc/x-ui/x-ui.db"
+printf 'cert\n' > "$V701_TMP/c15b-sysroot/etc/x-ui/cert.pem"
+out=$(
+  export VPSDAZI_SYSROOT="$V701_TMP/c15b-sysroot" VPSDAZI_STATE_DIR="$V701_TMP/c15b-state"
+  unset VPSDAZI_TEST_XUI_STATE
+  cp() { case "$*" in *cert.pem*) return 1 ;; *) command cp "$@" ;; esac; }
+  _tool_xui_backup_cleanup() { echo "拒绝清理（测试模拟清理失败）：$1" >&2; return 1; }
+  tool_history() { :; }
+  tool_xui_backup_internal 2>&1; echo "rc=$?"
+)
+case "$out" in *"清理失败"*"残缺目录保留"*"rc=1"*) ok "审阅16 xui清理失败明说保留" ;; *) bad "审阅16 xui清理失败明说保留（$out）" ;; esac
+case "$out" in *"残缺备份已清理"*) bad "审阅16 xui清理失败不报已清理" ;; *) ok "审阅16 xui清理失败不报已清理" ;; esac
+if find "$V701_TMP/c15b-state" -maxdepth 2 -name 'xui-*' 2>/dev/null | grep -q .; then
+  ok "审阅16 xui清理失败残缺目录确实保留"
+else bad "审阅16 xui清理失败残缺目录确实保留"; fi
+# D11/C14：确认停服判定 + 停服确认不了不覆盖DB、按原状态拉回
+out=$(VPSDAZI_TEST_XUI_STATE=inactive VPSDAZI_TEST_XUI_MAINPID=0 tool_xui_confirmed_stopped; echo "rc=$?")
+case "$out" in *inactive*"rc=0"*) ok "D11 inactive+MainPID0确认停服" ;; *) bad "D11 inactive+MainPID0确认停服（$out）" ;; esac
+if VPSDAZI_TEST_XUI_STATE=inactive VPSDAZI_TEST_XUI_MAINPID=123 tool_xui_confirmed_stopped >/dev/null 2>&1; then
+  bad "D11 MainPID非0不放行"
+else ok "D11 MainPID非0不放行"; fi
+if VPSDAZI_TEST_XUI_STATE=deactivating VPSDAZI_TEST_XUI_MAINPID=0 tool_xui_confirmed_stopped >/dev/null 2>&1; then
+  bad "D11 deactivating不放行"
+else ok "D11 deactivating不放行"; fi
+if command -v sqlite3 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then
+  mkdir -p "$V701_TMP/d11-backup/etc-x-ui" "$V701_TMP/d11-sysroot/etc/x-ui" "$V701_TMP/d11-state"
+  sqlite3 "$V701_TMP/d11-backup/etc-x-ui/x-ui.db" 'CREATE TABLE t(x); INSERT INTO t VALUES(99);'
+  sqlite3 "$V701_TMP/d11-sysroot/etc/x-ui/x-ui.db" 'CREATE TABLE t(x); INSERT INTO t VALUES(7);'
+  printf 'xui_version=v9.9.9\n' > "$V701_TMP/d11-backup/backup-info.txt"
+  (cd "$V701_TMP/d11-backup" && sha256sum etc-x-ui/x-ui.db > manifest.sha256)
+  out=$(
+    export VPSDAZI_SYSROOT="$V701_TMP/d11-sysroot" VPSDAZI_STATE_DIR="$V701_TMP/d11-state" VPSDAZI_TEST_XUI_STATE=unknown
+    tool_xui_version() { echo v9.9.9; }
+    tool_history() { :; }
+    tool_require_fn() { return 0; }
+    confirm_danger() { return 0; }
+    tool_xui_restore_dir "$V701_TMP/d11-backup" 2>&1; echo "rc=$?"
+  )
+  _v=$(sqlite3 "$V701_TMP/d11-sysroot/etc/x-ui/x-ui.db" 'SELECT x FROM t;' 2>/dev/null)
+  case "$out" in *"无法确认已停"*"没有覆盖数据库"*"rc=1"*) ok "D11 停服确认不了不覆盖" ;; *) bad "D11 停服确认不了不覆盖（$out）" ;; esac
+  [ "$_v" = "7" ] && ok "D11 现有DB原样未覆盖" || bad "D11 现有DB原样未覆盖（x=$_v）"
+  case "$out" in *"按原状态拉回"*) ok "C14 中止按原状态拉回" ;; *) bad "C14 中止按原状态拉回（$out）" ;; esac
+fi
+# D12：所有权加 config 路径（caddy/nezha/ddns 横扫）
+out=$(
+  systemctl() { echo "{ path=/usr/local/bin/caddy ; argv[]=/usr/local/bin/caddy run --config /home/u/Caddyfile ; }"; }
+  tool_unit_is_ours caddy caddy && echo ours || echo self
+  systemctl() { echo "{ path=/usr/local/bin/caddy ; argv[]=/usr/local/bin/caddy run --environ --config /etc/caddy/Caddyfile ; }"; }
+  tool_unit_is_ours caddy caddy && echo ours || echo self
+  systemctl() { echo "{ path=/usr/local/bin/nezha-agent ; argv[]=/usr/local/bin/nezha-agent -c /opt/nz.yml ; }"; }
+  tool_unit_is_ours nezha-agent nezha-agent && echo ours || echo self
+  systemctl() { echo "{ path=/usr/local/bin/ddns-go ; argv[]=/usr/local/bin/ddns-go -l 0.0.0.0:9876 ; }"; }
+  tool_unit_is_ours ddns-go ddns-go && echo ours || echo self
+  systemctl() { echo "{ path=/usr/local/bin/ddns-go ; argv[]=/usr/local/bin/ddns-go -l 127.0.0.1:9876 ; }"; }
+  tool_unit_is_ours ddns-go ddns-go && echo ours || echo self
+  systemctl() { return 1; }
+  tool_unit_is_ours caddy caddy && echo ours || echo self
+)
+[ "$out" = "self
+ours
+self
+self
+ours
+self" ] && ok "D12 所有权config路径判定" || bad "D12 所有权config路径判定（$out）"
+# C13：已有 docker 源异 Signed-By 拒绝点名；回滚源文件
+mkdir -p "$V701_TMP/docker-src"
+printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/other.gpg] https://download.docker.com/linux/debian bookworm stable\n' > "$V701_TMP/docker-src/docker.list"
+out=$(tool_docker_scan_sources "$V701_TMP/docker-src" "/etc/apt/keyrings/docker.asc" 2>&1; echo "rc=$?")
+case "$out" in *"docker.list"*"other.gpg"*"rc=1"*) ok "C13 异Signed-By拒绝点名" ;; *) bad "C13 异Signed-By拒绝点名（$out）" ;; esac
+printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable\n' > "$V701_TMP/docker-src/docker.list"
+cat > "$V701_TMP/docker-src/docker.sources" <<'EOF'
+Types: deb
+URIs: https://download.docker.com/linux/debian
+Suites: bookworm
+Signed-By: /usr/share/keyrings/docker.gpg
+EOF
+out=$(tool_docker_scan_sources "$V701_TMP/docker-src" "/etc/apt/keyrings/docker.asc" 2>&1; echo "rc=$?")
+case "$out" in *"docker.sources"*"rc=1"*) ok "C13 .sources异Signed-By拒绝" ;; *) bad "C13 .sources异Signed-By拒绝（$out）" ;; esac
+rm "$V701_TMP/docker-src/docker.sources"
+if tool_docker_scan_sources "$V701_TMP/docker-src" "/etc/apt/keyrings/docker.asc" 2>/dev/null; then
+  ok "C13 一致Signed-By放行"
+else bad "C13 一致Signed-By放行"; fi
+# 审阅16 Docker 扫描补 /etc/apt/sources.list 主文件 + deb822 续行 URIs
+mkdir -p "$V701_TMP/apt-scan/sources.list.d"
+printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/other.gpg] https://download.docker.com/linux/debian bookworm stable\n' > "$V701_TMP/apt-scan/sources.list"
+out=$(tool_docker_scan_sources "$V701_TMP/apt-scan/sources.list.d" "/etc/apt/keyrings/docker.asc" 2>&1; echo "rc=$?")
+case "$out" in *"apt-scan/sources.list"*"other.gpg"*"rc=1"*) ok "审阅16 sources.list主文件异Signed-By拒绝" ;; *) bad "审阅16 sources.list主文件异Signed-By拒绝（$out）" ;; esac
+printf '# deb [signed-by=/etc/apt/keyrings/other.gpg] https://download.docker.com/linux/debian bookworm stable\ndeb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable\n' > "$V701_TMP/apt-scan/sources.list"
+if tool_docker_scan_sources "$V701_TMP/apt-scan/sources.list.d" "/etc/apt/keyrings/docker.asc" 2>/dev/null; then
+  ok "审阅16 sources.list主文件一致放行注释不误报"
+else bad "审阅16 sources.list主文件一致放行注释不误报"; fi
+rm "$V701_TMP/apt-scan/sources.list"
+cat > "$V701_TMP/apt-scan/sources.list.d/docker.sources" <<'EOF'
+Types: deb
+URIs: https://deb.debian.org/debian
+ https://download.docker.com/linux/debian
+Suites: bookworm
+Signed-By: /usr/share/keyrings/docker.gpg
+EOF
+out=$(tool_docker_scan_sources "$V701_TMP/apt-scan/sources.list.d" "/etc/apt/keyrings/docker.asc" 2>&1; echo "rc=$?")
+case "$out" in *"docker.sources"*"rc=1"*) ok "审阅16 deb822续行URIs异Signed-By拒绝" ;; *) bad "审阅16 deb822续行URIs异Signed-By拒绝（$out）" ;; esac
+cat > "$V701_TMP/apt-scan/sources.list.d/docker.sources" <<'EOF'
+Types: deb
+URIs:
+ https://download.docker.com/linux/debian
+Suites: bookworm
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+if tool_docker_scan_sources "$V701_TMP/apt-scan/sources.list.d" "/etc/apt/keyrings/docker.asc" 2>/dev/null; then
+  ok "审阅16 deb822续行URIs一致放行"
+else bad "审阅16 deb822续行URIs一致放行"; fi
+cat > "$V701_TMP/apt-scan/sources.list.d/docker.sources" <<'EOF'
+Types: deb
+URIs: https://deb.debian.org/debian
+ https://ftp.debian.org/debian
+Suites: bookworm
+Signed-By: /usr/share/keyrings/other.gpg
+EOF
+if tool_docker_scan_sources "$V701_TMP/apt-scan/sources.list.d" "/etc/apt/keyrings/docker.asc" 2>/dev/null; then
+  ok "审阅16 deb822续行非Docker不误报"
+else bad "审阅16 deb822续行非Docker不误报"; fi
+rm -rf "$V701_TMP/apt-scan"
+printf 'old-list\n' > "$V701_TMP/docker-src/docker.list"
+printf 'old-key\n' > "$V701_TMP/docker-src/docker.asc"
+_lb=$(_tool_docker_backup_one "$V701_TMP/docker-src/docker.list")
+_kb=$(_tool_docker_backup_one "$V701_TMP/docker-src/docker.asc")
+printf 'new-list\n' > "$V701_TMP/docker-src/docker.list"
+printf 'new-key\n' > "$V701_TMP/docker-src/docker.asc"
+if _tool_docker_rollback_sources "$V701_TMP/docker-src/docker.list" "$_lb" "$V701_TMP/docker-src/docker.asc" "$_kb" \
+   && [ "$(cat "$V701_TMP/docker-src/docker.list")" = "old-list" ] \
+   && [ "$(cat "$V701_TMP/docker-src/docker.asc")" = "old-key" ]; then
+  ok "C13 失败回滚源文件"
+else bad "C13 失败回滚源文件"; fi
+printf 'new-list\n' > "$V701_TMP/docker-src/docker.list"
+if _tool_docker_rollback_sources "$V701_TMP/docker-src/docker.list" "" "$V701_TMP/docker-src/docker.asc" "" \
+   && [ ! -e "$V701_TMP/docker-src/docker.list" ] && [ ! -e "$V701_TMP/docker-src/docker.asc" ]; then
+  ok "C13 原不存在源回滚删除本次写入"
+else bad "C13 原不存在源回滚删除本次写入"; fi
+if grep -q "已回滚 Docker 源文件" "$ROOT/core/toolbox.sh" && grep -q "不自动卸载" "$ROOT/core/toolbox.sh"; then
+  ok "C13 回滚不卸载包明说"
+else bad "C13 回滚不卸载包明说"; fi
+# F3/D13/F4：acme 已有证书验证、多候选选择、部署失败恢复旧对
+if command -v openssl >/dev/null 2>&1; then
+  mkdir -p "$V701_TMP/acme-home/example.com_ecc"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
+    -keyout "$V701_TMP/acme-home/example.com_ecc/example.com.key" \
+    -out "$V701_TMP/acme-home/example.com_ecc/example.com.cer" -days 30 \
+    -subj "/CN=example.com" -addext "subjectAltName=DNS:example.com" >/dev/null 2>&1
+  if tool_acme_verify_existing "$V701_TMP/acme-home" example.com example.com 2>/dev/null; then
+    ok "F3 已有证书SAN/过期/配对验过"
+  else bad "F3 已有证书SAN/过期/配对验过"; fi
+  if tool_acme_verify_existing "$V701_TMP/acme-home" example.com other.example.com 2>/dev/null; then
+    bad "F3 SAN不精确拒绝"
+  else ok "F3 SAN不精确拒绝"; fi
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
+    -keyout "$V701_TMP/other-key.pem" -out "$V701_TMP/other-cert.pem" -days 30 \
+    -subj "/CN=example.com" -addext "subjectAltName=DNS:example.com" >/dev/null 2>&1
+  cp "$V701_TMP/other-key.pem" "$V701_TMP/acme-home/example.com_ecc/example.com.key"
+  if tool_acme_verify_existing "$V701_TMP/acme-home" example.com example.com 2>/dev/null; then
+    bad "F3 配对不对拒绝"
+  else ok "F3 配对不对拒绝"; fi
+  # F3 集成：--issue 返回 2，验过已有证书后重新部署
+  mkdir -p "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc" "$V701_TMP/f3-sysroot/etc/ssl"
+  cp "$V701_TMP/acme-home/example.com_ecc/example.com.cer" "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
+    -keyout "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.key" \
+    -out "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" -days 30 \
+    -subj "/CN=example.com" -addext "subjectAltName=DNS:example.com" >/dev/null 2>&1
+  cat > "$V701_TMP/f3-sysroot/root/.acme.sh/acme.sh" <<'FAKEF3'
+#!/bin/sh
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --key-file) cp "$(dirname "$0")/example.com_ecc/example.com.key" "$a" ;;
+    --fullchain-file) cp "$(dirname "$0")/example.com_ecc/example.com.cer" "$a" ;;
+  esac
+  case "$a" in
+    --issue) echo "already issued, skip"; exit 2 ;;
+    --list) echo "cert list"; exit 0 ;;
+  esac
+  prev="$a"
+done
+exit 0
+FAKEF3
+  chmod +x "$V701_TMP/f3-sysroot/root/.acme.sh/acme.sh"
+  out=$(
+    tool_is_tty() { return 0; }
+    id() { echo 0; }
+    systemctl() { return 1; }
+    VPSDAZI_SYSROOT="$V701_TMP/f3-sysroot" tool_acme 2>&1 <<'INPUT'
+1
+example.com
+
+1
+0
+INPUT
+  )
+  case "$out" in *"已有证书已重新部署"*) ok "F3 rc2验过重新部署" ;; *) bad "F3 rc2验过重新部署（$out）" ;; esac
+  if tool_acme_cert_key_pair_ok "$V701_TMP/f3-sysroot/etc/ssl/example.com/fullchain.pem" "$V701_TMP/f3-sysroot/etc/ssl/example.com/key.pem"; then
+    ok "F3 重部署证书对配对"
+  else bad "F3 重部署证书对配对"; fi
+  # D13 多候选 + F4 部署失败恢复旧对 + 覆盖保留原组
+  mkdir -p "$V701_TMP/f4-sysroot/root/.acme.sh" "$V701_TMP/f4-sysroot/etc/ssl/example.com"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f4-sysroot/etc/ssl/example.com/fullchain.pem"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.key" "$V701_TMP/f4-sysroot/etc/ssl/example.com/key.pem"
+  chmod 640 "$V701_TMP/f4-sysroot/etc/ssl/example.com/key.pem"
+  chgrp daemon "$V701_TMP/f4-sysroot/etc/ssl/example.com/key.pem" 2>/dev/null || true
+  cp "$V701_TMP/other-key.pem" "$V701_TMP/f4-sysroot/root/.acme.sh/bad-key.pem"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f4-sysroot/root/.acme.sh/new-cert.pem"
+  cat > "$V701_TMP/f4-sysroot/root/.acme.sh/acme.sh" <<'FAKEF4'
+#!/bin/sh
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --key-file) cp "$(dirname "$0")/bad-key.pem" "$a" ;;
+    --fullchain-file) cp "$(dirname "$0")/new-cert.pem" "$a" ;;
+  esac
+  case "$a" in
+    --issue) echo issued; exit 0 ;;
+    --list) echo "cert list"; exit 0 ;;
+  esac
+  prev="$a"
+done
+exit 0
+FAKEF4
+  chmod +x "$V701_TMP/f4-sysroot/root/.acme.sh/acme.sh"
+  out=$(
+    tool_is_tty() { return 0; }
+    id() { echo 0; }
+    systemctl() {
+      case "$*" in
+        "is-active nginx"|"is-active caddy") echo active ;;
+        "is-active x-ui") echo inactive ;;
+        "show -p User --value caddy") echo caddy ;;
+        "show -p Group --value caddy") echo daemon ;;
+        *) return 1 ;;
+      esac
+    }
+    VPSDAZI_SYSROOT="$V701_TMP/f4-sysroot" tool_acme 2>&1 <<'INPUT'
+1
+example.com
+
+1
+2
+y
+0
+INPUT
+  )
+  case "$out" in *"多个可能用证书的服务"*"systemctl reload caddy"*) ok "D13 多候选让用户选" ;; *) bad "D13 多候选让用户选（$out）" ;; esac
+  case "$out" in *"覆盖默认保留原组"*) ok "D13 覆盖保留原组" ;; *) bad "D13 覆盖保留原组（$out）" ;; esac
+  case "$out" in *"已恢复部署前的旧证书对"*) ok "F4 部署验不过恢复旧对" ;; *) bad "F4 部署验不过恢复旧对（$out）" ;; esac
+  case "$out" in *"证书已签发并部署"*) bad "F4 失败不宣称已部署" ;; *) ok "F4 失败不宣称已部署" ;; esac
+  if cmp -s "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f4-sysroot/etc/ssl/example.com/fullchain.pem" \
+     && cmp -s "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.key" "$V701_TMP/f4-sysroot/etc/ssl/example.com/key.pem"; then
+    ok "F4 旧证书对逐字节恢复"
+  else bad "F4 旧证书对逐字节恢复"; fi
+  # 审阅12 reused_existing 同对部署 + install-cert rc≠0（重载失败）：
+  # 按已部署、重载未确认报告，不报部署失败/恢复旧对
+  mkdir -p "$V701_TMP/f3b-sysroot/root/.acme.sh/example.com_ecc" "$V701_TMP/f3b-sysroot/etc/ssl/example.com"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f3b-sysroot/root/.acme.sh/example.com_ecc/example.com.cer"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.key" "$V701_TMP/f3b-sysroot/root/.acme.sh/example.com_ecc/example.com.key"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.cer" "$V701_TMP/f3b-sysroot/etc/ssl/example.com/fullchain.pem"
+  cp "$V701_TMP/f3-sysroot/root/.acme.sh/example.com_ecc/example.com.key" "$V701_TMP/f3b-sysroot/etc/ssl/example.com/key.pem"
+  cat > "$V701_TMP/f3b-sysroot/root/.acme.sh/acme.sh" <<'FAKEF3B'
+#!/bin/sh
+prev=""; install=0
+for a in "$@"; do
+  case "$prev" in
+    --key-file) cp "$(dirname "$0")/example.com_ecc/example.com.key" "$a" ;;
+    --fullchain-file) cp "$(dirname "$0")/example.com_ecc/example.com.cer" "$a" ;;
+  esac
+  case "$a" in
+    --issue) echo "already issued, skip"; exit 2 ;;
+    --install-cert) install=1 ;;
+    --list) echo "cert list"; exit 0 ;;
+  esac
+  prev="$a"
+done
+[ "$install" -eq 1 ] && { echo "reload failed" >&2; exit 1; }
+exit 0
+FAKEF3B
+  chmod +x "$V701_TMP/f3b-sysroot/root/.acme.sh/acme.sh"
+  out=$(
+    tool_is_tty() { return 0; }
+    id() { echo 0; }
+    systemctl() { return 1; }
+    VPSDAZI_SYSROOT="$V701_TMP/f3b-sysroot" tool_acme 2>&1 <<'INPUT'
+1
+example.com
+
+1
+y
+0
+INPUT
+  )
+  case "$out" in *"证书已部署"*"无法确认"*) ok "审阅12 reused同对rc非0报已部署重载未确认" ;; *) bad "审阅12 reused同对rc非0报已部署重载未确认（$out）" ;; esac
+  case "$out" in *"证书部署到"*"失败（退出码"*) bad "审阅12 reused同对不报部署失败" ;; *) ok "审阅12 reused同对不报部署失败" ;; esac
+  case "$out" in *"已恢复部署前的旧证书对"*) bad "审阅12 reused同对不恢复旧对冒充失败" ;; *) ok "审阅12 reused同对不恢复旧对冒充失败" ;; esac
+fi
+# E3：history 菜单选项 1/7 入口各刷新 detect
+out=$(
+  . "$ROOT/core/ui.sh"
+  _detect_n=0
+  detect_collect() { _detect_n=$((_detect_n + 1)); }
+  ui_hist_last_init() { echo "last-init detect=$_detect_n"; }
+  ui_hist_ssh_restore() { echo "ssh-restore detect=$_detect_n"; }
+  printf '1\n7\n0\n' | ui_history_menu 2>&1
+)
+case "$out" in *"last-init detect=2"*"ssh-restore detect=3"*) ok "E3 选项1/7入口各detect一次" ;; *) bad "E3 选项1/7入口各detect一次（$out）" ;; esac
+rm -rf "$V701_TMP"
 
 echo ""
 echo "test-toolbox：通过 $PASS，失败 $FAIL"

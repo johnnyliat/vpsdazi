@@ -881,5 +881,86 @@ export FAKE_UFW_VERBOSE='Status: active\nDefault: deny (incoming), allow (outgoi
 detect_collect
 case "$D_PROTECT_REASONS" in *firewall-rules*) bad "P2-8 纯自建规则不触发防火墙保护" ;; *) ok "P2-8 纯自建规则不触发防火墙保护" ;; esac
 
+
+# --- 7.0.1 A3/C8/C12/C7/C11 回归 ---
+# A3+C8 drop-in 里再 Include 外部文件：全扫查到，认证降 unknown
+new_scenario
+mkdir -p "$SYSROOT/etc/ssh/sshd_config.d"
+printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' > "$SYSROOT/etc/ssh/sshd_config"
+printf 'Include /etc/ssh/extra/*.conf\n' > "$SYSROOT/etc/ssh/sshd_config.d/50-extra.conf"
+detect_collect
+assert_eq "A3 drop-in外部Include标outside" "outside" "$D_SSH_INCLUDE_STATE"
+assert_eq "A3 drop-in外部Include match unknown" "unknown" "$D_SSH_MATCH"
+assert_eq "C8 外部Include密码降unknown" "unknown" "$D_SSH_PASSWORD"
+assert_eq "C8 外部Include公钥降unknown" "unknown" "$D_SSH_PUBKEY"
+out=$(detect_ssh_effective)
+assert_contains "C8 effective外部Include标outside" "$out" "include=outside"
+assert_contains "C8 effective外部Include认证unknown" "$out" "password_login=unknown"
+assert_contains "C8 effective外部Include match unknown" "$out" "match=unknown"
+# C8 主配置外部 Include 同样降级（有上下文时按 sshd -T -C 评估不降）
+printf 'Include /etc/ssh/extra/*.conf\nPort 22\n' > "$SYSROOT/etc/ssh/sshd_config"
+rm -f "$SYSROOT/etc/ssh/sshd_config.d/50-extra.conf"
+out=$(detect_ssh_effective)
+assert_contains "C8 主配置外部Include认证unknown" "$out" "password_login=unknown"
+out=$(detect_ssh_effective alice 203.0.113.7)
+assert_contains "C8 有上下文按连接评估" "$out" "password_login=yes"
+# C12 nft 多表 policy：任一 drop 即 deny，全部 accept 才 allow，无 policy unknown
+new_scenario; rm -f "$FAKEBIN/ufw"
+export FAKE_NFT_OUT='table inet a {\n chain input {\n  type filter hook input priority 0; policy accept;\n  tcp dport 22 accept\n }\n}\ntable inet b {\n chain input {\n  type filter hook input priority 10; policy drop;\n  tcp dport 80 accept\n }\n}\n'
+detect_collect
+assert_eq "C12 nft多表任一drop判deny" "deny" "$D_FW_DEFAULT_IN"
+new_scenario; rm -f "$FAKEBIN/ufw"
+export FAKE_NFT_OUT='table inet a {\n chain input {\n  type filter hook input priority 0; policy accept;\n  tcp dport 22 accept\n }\n}\ntable ip b {\n chain input {\n  type filter hook input priority 10; policy accept;\n  tcp dport 80 accept\n }\n}\n'
+detect_collect
+assert_eq "C12 nft多表全部accept判allow" "allow" "$D_FW_DEFAULT_IN"
+new_scenario; rm -f "$FAKEBIN/ufw"
+export FAKE_NFT_OUT='table inet a {\n chain input {\n  type filter hook input priority 0;\n  tcp dport 22 accept\n }\n}\n'
+detect_collect
+assert_eq "C12 nft无policy判unknown" "unknown" "$D_FW_DEFAULT_IN"
+# C7/C11 rules 文案与 journal 小写单位
+# shellcheck disable=SC1091
+. core/rules.sh
+D_SSH_PASSWORD=yes; D_SSH_PUBKEY=yes
+out=$(plan_generate)
+assert_contains "C7 服务端已允许公钥未确认可用" "$out" '服务端已允许公钥登录，但未确认已有可用公钥'
+assert_not_contains "C7 不再误报已有公钥" "$out" '且已有公钥'
+D_JOURNAL_LIMIT=500m; D_DISK_TOTAL=40G; D_JOURNAL_MB=10
+out=$(plan_actions)
+assert_contains "C11 journal小写单位unknown" "$out" 'unknown|journal'
+assert_not_contains "C11 journal小写不apply" "$out" 'apply|journal'
+assert_not_contains "C11 journal小写不keep" "$out" 'keep|journal'
+out=$(plan_generate)
+assert_contains "C11 plan_generate小写无法确认" "$out" '无法确认（systemd 只认大写单位）'
+D_JOURNAL_LIMIT=500M
+out=$(plan_actions)
+assert_contains "C11 journal大写单位正常keep" "$out" 'keep|journal'
+
+# --- 对抗审阅 16：Include 同行多路径 / 路径含 sshd_config.d 子串不豁免 ---
+new_scenario
+mkdir -p "$SYSROOT/etc/ssh/sshd_config.d"
+printf 'Include /etc/ssh/sshd_config.d/*.conf /etc/ssh/extra.conf\nPort 22\n' > "$SYSROOT/etc/ssh/sshd_config"
+detect_collect
+assert_eq "审阅16 Include同行多路径含外部标outside" "outside" "$D_SSH_INCLUDE_STATE"
+new_scenario
+mkdir -p "$SYSROOT/etc/ssh/sshd_config.d"
+printf 'Include /tmp/sshd_config.d/evil.conf\nPort 22\n' > "$SYSROOT/etc/ssh/sshd_config"
+detect_collect
+assert_eq "审阅16 路径含sshd_config.d子串不豁免" "outside" "$D_SSH_INCLUDE_STATE"
+new_scenario
+mkdir -p "$SYSROOT/etc/ssh/sshd_config.d"
+printf 'Include /etc/ssh/sshd_config.d/../extra.conf\nPort 22\n' > "$SYSROOT/etc/ssh/sshd_config"
+detect_collect
+assert_eq "审阅16 sshd_config.d后..逃逸标outside" "outside" "$D_SSH_INCLUDE_STATE"
+new_scenario
+mkdir -p "$SYSROOT/etc/ssh/sshd_config.d"
+printf 'Include /etc/ssh/sshd_config.d/*.conf sshd_config.d/50-extra.conf\nPort 22\n' > "$SYSROOT/etc/ssh/sshd_config"
+detect_collect
+assert_eq "审阅16 Include同行全covered不误报" "covered" "$D_SSH_INCLUDE_STATE"
+new_scenario
+mkdir -p "$SYSROOT/etc/ssh/sshd_config.d"
+printf 'Include=/etc/ssh/sshd_config.d/*.conf\nPort 22\n' > "$SYSROOT/etc/ssh/sshd_config"
+detect_collect
+assert_eq "审阅16 Include等号形式covered" "covered" "$D_SSH_INCLUDE_STATE"
+
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

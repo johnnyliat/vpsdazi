@@ -1062,7 +1062,7 @@ _exec_fix_hostname_hosts() {
     # shellcheck disable=SC2034 # D_* 检测字段供后续步骤读取
     D_HOSTNAME_IN_HOSTS="yes"
     _EXEC_HOSTNAME_CHANGED="yes"
-    _EXEC_HOSTNAME_NOTE="主机名 $hn 原来主机名没被本机认出，已补 127.0.1.1 一行（/etc/hosts 已备份）"
+    _EXEC_HOSTNAME_NOTE="主机名 $hn 原来没被本机认出，已补 127.0.1.1 一行（/etc/hosts 已备份）"
     _exec_hist "hostname" "fix" "127.0.1.1 $hn"
     return 0
   fi
@@ -1557,17 +1557,26 @@ _exec_journal_offer_cleanup() { # limit_mb
   return 1
 }
 
-# 共享容量解析器：纯数字=字节，B/K/M/G/T/P/E（1024 进制），可带
-# 小数；其余（百分比、垃圾值、负数）不可解析返回 1，调用方
-# fail-closed，绝不把读不懂的已有上限当未设去放大。
+# 共享容量解析器：纯数字=字节，B/K/M/G/T/P/E（1024 进制）可带
+# 小数；其余写法不可换算返回 1，调用方 fail-closed，绝不把读不
+# 懂的已有上限当未设去放大。百分比（如 SystemMaxUse=10%）是
+# systemd 合法写法，但换算取决于文件系统/内存总量，本解析器
+# 无法换算，按 unknown 明说，不冒充非法值、也不猜字节数。
+_exec_journal_unparseable_note() { # raw
+  if [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?%$ ]]; then
+    printf '%s' "是 systemd 合法的百分比写法，但搭子无法换算成字节（取决于文件系统/内存总量），按 unknown 处理不猜、不放大；手动改成具体容量（如 500M）再重跑"
+  else
+    printf '%s' "无法解析，不猜、不放大，先手动核对这份配置"
+  fi
+}
 _exec_journal_size_bytes() { # value -> bytes
   printf '%s' "${1:-}" | awk '
     {
       v=$0; gsub(/^[ \t]+|[ \t]+$/, "", v)
-      if (v !~ /^([0-9]+(\.[0-9]+)?|\.[0-9]+)[BKMGTPEbkmgtpe]?$/) exit 1
+      if (v !~ /^([0-9]+(\.[0-9]+)?|\.[0-9]+)[BKMGTPE]?$/) exit 1
       suffix=substr(v, length(v), 1)
       num=v
-      if (suffix ~ /[BKMGTPEbkmgtpe]/) sub(/[BKMGTPEbkmgtpe]$/, "", num); else suffix="B"
+      if (suffix ~ /[BKMGTPE]/) sub(/[BKMGTPE]$/, "", num); else suffix="B"
       u=toupper(suffix)
       mult=1
       if (u == "K") mult=1024
@@ -1720,7 +1729,7 @@ _exec_journal_target() {
   fi
   if [ -n "$_EXEC_J_CUR_USE_RAW" ]; then
     _EXEC_J_CUR_USE_BYTES=$(_exec_journal_size_bytes "$_EXEC_J_CUR_USE_RAW") || {
-      _EXEC_J_REASON="已有 $_EXEC_J_USE_KEY=$_EXEC_J_CUR_USE_RAW（来源 $_EXEC_J_CUR_USE_SRC）无法解析，不猜、不放大，先手动核对这份配置"
+      _EXEC_J_REASON="已有 $_EXEC_J_USE_KEY=$_EXEC_J_CUR_USE_RAW（来源 $_EXEC_J_CUR_USE_SRC）$(_exec_journal_unparseable_note "$_EXEC_J_CUR_USE_RAW")"
       return 2
     }
   fi
@@ -1739,7 +1748,7 @@ _exec_journal_target() {
   fi
   if [ -n "$_EXEC_J_CUR_FILE_RAW" ]; then
     _EXEC_J_CUR_FILE_BYTES=$(_exec_journal_size_bytes "$_EXEC_J_CUR_FILE_RAW") || {
-      _EXEC_J_REASON="已有 $_EXEC_J_FILE_KEY=$_EXEC_J_CUR_FILE_RAW（来源 $_EXEC_J_CUR_FILE_SRC）无法解析，不猜，先手动核对这份配置"
+      _EXEC_J_REASON="已有 $_EXEC_J_FILE_KEY=$_EXEC_J_CUR_FILE_RAW（来源 $_EXEC_J_CUR_FILE_SRC）$(_exec_journal_unparseable_note "$_EXEC_J_CUR_FILE_RAW")"
       return 2
     }
   fi
@@ -1811,7 +1820,7 @@ step_journal() {
     fi
     _abytes=$(_exec_journal_size_bytes "$_aval") || {
       _EXEC_STEP_STATE="blocked"
-      _exec_detail "日志上限被另一份配置覆盖：$_asrc 设了 $_after=$_aval 且无法解析，它说了算；搭子不覆盖你的配置，先确认那份配置再决定"
+      _exec_detail "日志上限被另一份配置覆盖：$_asrc 设了 $_after=$_aval 且$(_exec_journal_unparseable_note "$_aval")，它说了算；搭子不覆盖你的配置，先确认那份配置再决定"
       return 2
     }
     if [ "$_abytes" -gt "$_cap_bytes" ]; then
@@ -2424,10 +2433,16 @@ _exec_ssh_restart_apply() {
   systemctl restart "$svc" >/dev/null 2>&1 || return 1
   _exec_ssh_unit_active "$svc"
 }
-# 安全网恢复命令里的同口径生效片段（独立 sh 执行，设 _a=ok/fail）
+# 安全网恢复命令里的同口径生效片段（独立 sh 执行，设 _a=ok/fail）。
+# 模式判定与 _exec_ssh_socket_mode 同口径：任一 socket active，或
+# socket enabled 且 service 未 enabled，即 socket 模式（socket 当前
+# inactive 也走 socket 分支，先 daemon-reload、停两个 service、
+# restart socket）；只看 is-active 会在 socket 停着时误走 service。
+# 两 socket 都 active 时只取第一个（与 _exec_ssh_active_socket_unit
+# 同口径），后一个不覆盖先取的。
 _exec_ssh_apply_cmd() {
   # shellcheck disable=SC2016 # 字面片段在恢复时由独立 sh 执行，此处不展开
-  printf '%s' '_a=fail; _sock=""; for _u in ssh.socket sshd.socket; do if [ "$(systemctl is-active "$_u" 2>/dev/null)" = active ]; then _sock="$_u"; fi; done; if [ -n "$_sock" ]; then systemctl daemon-reload 2>/dev/null; systemctl stop ssh.service 2>/dev/null; systemctl stop sshd.service 2>/dev/null; if systemctl restart "$_sock" 2>/dev/null && [ "$(systemctl is-active "$_sock" 2>/dev/null)" = active ]; then _a=ok; fi; elif [ "$(systemctl is-active ssh.service 2>/dev/null)" = active ] || [ "$(systemctl is-enabled ssh.service 2>/dev/null)" = enabled ]; then systemctl restart ssh.service 2>/dev/null && [ "$(systemctl is-active ssh.service 2>/dev/null)" = active ] && _a=ok; elif [ "$(systemctl is-active sshd.service 2>/dev/null)" = active ] || [ "$(systemctl is-enabled sshd.service 2>/dev/null)" = enabled ]; then systemctl restart sshd.service 2>/dev/null && [ "$(systemctl is-active sshd.service 2>/dev/null)" = active ] && _a=ok; elif [ "$(systemctl is-enabled ssh.socket 2>/dev/null)" = enabled ] && [ "$(systemctl is-enabled ssh.service 2>/dev/null)" != enabled ]; then systemctl daemon-reload 2>/dev/null; if systemctl restart ssh.socket 2>/dev/null && [ "$(systemctl is-active ssh.socket 2>/dev/null)" = active ]; then _a=ok; fi; fi'
+  printf '%s' '_a=fail; _sock=""; _sock_act=""; _sock_en=""; _svc_en=""; for _u in ssh.socket sshd.socket; do if [ "$_sock_act" != yes ] && [ "$(systemctl is-active "$_u" 2>/dev/null)" = active ]; then _sock="$_u"; _sock_act=yes; elif [ "$_sock_act" != yes ] && [ "$(systemctl is-enabled "$_u" 2>/dev/null)" = enabled ]; then _sock_en=yes; [ -n "$_sock" ] || _sock="$_u"; fi; done; for _u in ssh.service sshd.service; do [ "$(systemctl is-enabled "$_u" 2>/dev/null)" = enabled ] && _svc_en=yes; done; if [ -n "$_sock" ] && { [ "$_sock_act" = yes ] || { [ "$_sock_en" = yes ] && [ "$_svc_en" != yes ]; }; }; then systemctl daemon-reload 2>/dev/null; systemctl stop ssh.service 2>/dev/null; systemctl stop sshd.service 2>/dev/null; if systemctl restart "$_sock" 2>/dev/null && [ "$(systemctl is-active "$_sock" 2>/dev/null)" = active ]; then _a=ok; fi; elif [ "$(systemctl is-active ssh.service 2>/dev/null)" = active ] || [ "$(systemctl is-enabled ssh.service 2>/dev/null)" = enabled ]; then systemctl restart ssh.service 2>/dev/null && [ "$(systemctl is-active ssh.service 2>/dev/null)" = active ] && _a=ok; elif [ "$(systemctl is-active sshd.service 2>/dev/null)" = active ] || [ "$(systemctl is-enabled sshd.service 2>/dev/null)" = enabled ]; then systemctl restart sshd.service 2>/dev/null && [ "$(systemctl is-active sshd.service 2>/dev/null)" = active ] && _a=ok; fi'
 }
 
 # sshd -t 语法核验统一入口：Ubuntu/Debian 的 ssh.service 带
@@ -2509,7 +2524,8 @@ _exec_ipv6_disabled() {
 # 实际监听检查：ss -tln 按地址族核对，回环监听一律不算对外可达。
 # 模式 $2：auto（默认，有全局 IPv4 须非回环 v4；纯 v6 须非回环 v6）、
 # both（双栈：v4 同 auto，另在有全局 IPv6 且未禁用时须非回环 v6）、
-# any（任一非回环族在听即可，关旧端口查残留用）。
+# any（任一非回环族在听即可）、absent（全部端口都无非回环监听
+# 才通过，多旧端口逐个查关净，任一还在听返回 2）。
 # [::] 单独不算 v4（Ubuntu ssh.socket BindIPv6Only=ipv6-only 下
 # IPv4 会 refused，li 真机实锤）。返回 0 通过；1 ss 读不到；2 确证缺失。
 _exec_ssh_listen_check() {
@@ -2547,6 +2563,8 @@ _exec_ssh_listen_check() {
         else if (a ~ /^\[.*\]$/ && a!="[::1]" && a !~ /^\[fe[89ab]/) v6=1
       } END { printf "%s%s", (v4?"4":""), (v6?"6":"") }')
     case "$mode" in
+      absent)
+        [ -z "$_cls" ] || return 2 ;;
       any)
         [ -n "$_cls" ] || return 2 ;;
       both)
@@ -2635,15 +2653,93 @@ _exec_ufw_allow_in_anywhere() { # port [proto] [v6only]：默认只认 IPv4 行
   fi
 }
 
+# 共享分类（B2）：anywhere|restricted-only|none|blocked|unknown。
+# 来源限定放行是 restricted-only，绝不据此补全来源 allow 扩大访问；
+# 保留限制、靠新连接验证。直接用 commands.sh 的共享分类器
+# vpscmd_ufw_parse_classify（同一首匹配口径），exec 侧不再二次
+# awk 重扫；分类器不可用时判 unknown，绝不判 none 去补 anywhere。
+# commands 分类器暂不认「目标限定」形式（To 列带目标地址，如
+# 10.0.0.5 22/tcp ALLOW IN Anywhere），分类为 none 时 exec 侧
+# 补判这一形式为 restricted-only，同样不得补 anywhere 扩大。
+_exec_ufw_target_limited_scan() { # port proto v6only；stdin=status 输出
+  awk -v port="$1" -v proto="$2" -v v6="$3" '
+    function covers(tgt,   base,pp,n,parts,rp,i,seg) {
+      if ((tgt=="OpenSSH" || tgt=="ssh") && port==22 && proto=="tcp") return 1
+      base=tgt; pp=""
+      if (base ~ /\/(tcp|udp)$/) { pp=substr(base, length(base)-2, 3); base=substr(base, 1, length(base)-4) }
+      else if (base ~ /\//) return 0
+      if (pp!="" && pp!=proto) return 0
+      if (base ~ /^[0-9]+$/) return (base+0==port+0)
+      if (base ~ /^[0-9]+:[0-9]+$/) { split(base, parts, ":"); return (parts[1]+0<=port+0 && port+0<=parts[2]+0) }
+      if (base ~ /,/) {
+        n=split(base, parts, ",")
+        for (i=1;i<=n;i++) {
+          seg=parts[i]
+          if (seg ~ /^[0-9]+$/ && seg+0==port+0) return 1
+          if (seg ~ /^[0-9]+:[0-9]+$/) { split(seg, rp, ":"); if (rp[1]+0<=port+0 && port+0<=rp[2]+0) return 1 }
+        }
+      }
+      return 0
+    }
+    {
+      line=$0; sub(/[[:space:]]#.*$/, "", line)
+      sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", line); $0=line
+      ai=0
+      for (i=1;i<=NF;i++) if ($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT") { ai=i; break }
+      if (ai==0) next
+      if ($(ai+1)=="OUT" || $(ai+1)=="FWD") next
+      src=""; ss=ai+1; if ($(ai+1)=="IN") ss=ai+2
+      for (i=ss;i<=NF;i++) src=src (src==""?"":" ") $i
+      isv6=(src=="Anywhere (v6)")
+      cov=0; dest=0
+      for (i=1;i<ai;i++) {
+        if ($i=="on") { i++; continue }
+        if ($i=="(v6)") { isv6=1; continue }
+        if ($i ~ /^\(.*\)$/) continue
+        if (covers($i)) { cov=1; continue }
+        dest=1; if ($i ~ /:/) isv6=1
+      }
+      if (!cov || !dest) next
+      if (v6=="v6only" && !isv6) next
+      if (v6!="v6only" && isv6) next
+      found=1; exit
+    }
+    END { exit(found?0:1) }'
+}
+_exec_ufw_allow_class() { # port [proto] [v6only]
+  local _port="$1" _proto="${2:-tcp}" _v6="${3:-}" _st _cls _rest
+  command -v ufw >/dev/null 2>&1 || { echo unknown; return 0; }
+  _st=$(LC_ALL=C ufw status numbered 2>/dev/null)
+  if ! printf '%s\n' "$_st" | grep -q '^Status: '; then
+    _st=$(LC_ALL=C ufw status 2>/dev/null)
+  fi
+  printf '%s\n' "$_st" | grep -q '^Status: ' || { echo unknown; return 0; }
+  if ! declare -F vpscmd_ufw_parse_classify >/dev/null 2>&1; then
+    echo unknown; return 0
+  fi
+  read -r _cls _rest <<< "$(printf '%s\n' "$_st" | vpscmd_ufw_parse_classify "$_port" "$_proto" active "$_v6")"
+  case "$_cls" in
+    anywhere|blocked|restricted-only) echo "$_cls"; return 0 ;;
+    none) ;;
+    *) echo unknown; return 0 ;;
+  esac
+  if printf '%s\n' "$_st" | _exec_ufw_target_limited_scan "$_port" "$_proto" "$_v6"; then
+    echo restricted-only
+  else
+    echo none
+  fi
+}
 
 # UFW 已启用但当前 SSH 端口无有效放行 = 失联级危险（原机事故根因：
 # sshd 监听 22、UFW 无 SSH 放行、默认 DROP）。doctor/首页/第7步共用。
-# 返回 0=未启用或放行齐全，1=确证缺放行/被遮蔽（端口在
-# _EXEC_UFW_SSH_DANGER），2=无法确认（绝不当正常）。
-_EXEC_UFW_SSH_DANGER=""
+# 返回 0=未启用或 anywhere 放行齐全，1=确证缺放行/被遮蔽（端口在
+# _EXEC_UFW_SSH_DANGER），2=无法确认（绝不当正常），3=只有来源
+# 限定放行（端口在 _EXEC_UFW_SSH_RESTRICTED，保留限制不补全来源，
+# 须新连接验证，不当 anywhere 齐全也不当封死）。
+_EXEC_UFW_SSH_DANGER=""; _EXEC_UFW_SSH_RESTRICTED=""
 _exec_ufw_ssh_allow_state() { # ports
-  local ports="$1" p rc danger="" unknown=no need_v6=no st
-  _EXEC_UFW_SSH_DANGER=""
+  local ports="$1" p rc danger="" unknown=no need_v6=no st restricted="" cls
+  _EXEC_UFW_SSH_DANGER=""; _EXEC_UFW_SSH_RESTRICTED=""
   case "$ports" in ''|unknown|*[!0-9,]*) return 2 ;; esac
   command -v ufw >/dev/null 2>&1 || return 0
   st=$(LC_ALL=C ufw status 2>/dev/null | head -n1)
@@ -2661,22 +2757,36 @@ _exec_ufw_ssh_allow_state() { # ports
   for p in "${plist[@]}"; do
     p=$(printf '%s' "$p" | tr -d ' ')
     _exec_is_number "$p" || { unknown=yes; continue; }
-    _exec_ufw_allow_in_anywhere "$p" tcp; rc=$?
-    case "$rc" in 0) ;; 1|3) danger="${danger:+$danger,}$p" ;; *) unknown=yes ;; esac
+    cls=$(_exec_ufw_allow_class "$p" tcp)
+    case "$cls" in
+      anywhere) ;;
+      restricted-only) restricted="${restricted:+$restricted,}$p" ;;
+      none|blocked) danger="${danger:+$danger,}$p" ;;
+      *) unknown=yes ;;
+    esac
     if [ "$need_v6" = "yes" ]; then
-      _exec_ufw_allow_in_anywhere "$p" tcp v6only; rc=$?
-      case "$rc" in 0) ;; 1|3) case ",$danger," in *",$p,"*) ;; *) danger="${danger:+$danger,}$p" ;; esac ;; *) unknown=yes ;; esac
+      cls=$(_exec_ufw_allow_class "$p" tcp v6only)
+      case "$cls" in
+        anywhere) ;;
+        restricted-only) case ",$restricted," in *",$p,"*) ;; *) restricted="${restricted:+$restricted,}$p" ;; esac ;;
+        none|blocked) case ",$danger," in *",$p,"*) ;; *) danger="${danger:+$danger,}$p" ;; esac ;;
+        *) unknown=yes ;;
+      esac
     fi
   done
+  _EXEC_UFW_SSH_RESTRICTED="$restricted"
   if [ -n "$danger" ]; then _EXEC_UFW_SSH_DANGER="$danger"; return 1; fi
   [ "$unknown" = "yes" ] && return 2
+  [ -n "$restricted" ] && return 3
   return 0
 }
 # 恢复/回滚顺序铁律：先加恢复后端口放行并逐条验证，才允许删旧放行。
 # UFW 未启用时不写规则；已启用时任一端口加/验失败返回1，
 # 调用方必须保留旧放行、不删。
+_EXEC_UFW_ENSURE_RESTRICTED=""
 _exec_ufw_ensure_ssh_allow() { # ports
-  local ports="$1" p rc need_v6=no st fail=no
+  local ports="$1" p rc need_v6=no st fail=no cls4 cls6
+  _EXEC_UFW_ENSURE_RESTRICTED=""
   case "$ports" in ''|unknown|*[!0-9,]*) return 2 ;; esac
   command -v ufw >/dev/null 2>&1 || return 0
   st=$(LC_ALL=C ufw status 2>/dev/null | head -n1)
@@ -2690,6 +2800,22 @@ _exec_ufw_ensure_ssh_allow() { # ports
   for p in "${plist[@]}"; do
     p=$(printf '%s' "$p" | tr -d ' ')
     _exec_is_number "$p" || { fail=yes; continue; }
+    cls4=$(_exec_ufw_allow_class "$p" tcp); cls6=anywhere
+    [ "$need_v6" = "yes" ] && cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
+    case "$cls4/$cls6" in
+      *blocked*|*unknown*) fail=yes; continue ;;
+    esac
+    if [ "$cls4" = "restricted-only" ] || [ "$cls6" = "restricted-only" ]; then
+      # 来源限定：保留限制，绝不补全来源 allow；另一族确证无规则时
+      # ufw allow 会同时扩大受限族，fail-closed 交人工按族处理。
+      if [ "$cls4" = "none" ] || [ "$cls6" = "none" ]; then
+        echo "警告：SSH $p/tcp 一族只有来源限定放行、另一族无放行，自动补放行会扩大受限族来源，已停手不补；请手动按族核对 ufw status numbered。"
+        fail=yes; continue
+      fi
+      _EXEC_UFW_ENSURE_RESTRICTED="${_EXEC_UFW_ENSURE_RESTRICTED:+$_EXEC_UFW_ENSURE_RESTRICTED,}$p"
+      continue
+    fi
+    if [ "$cls4" = "anywhere" ] && [ "$cls6" = "anywhere" ]; then continue; fi
     ufw allow "$p/tcp" >/dev/null 2>&1 || fail=yes
     _exec_ufw_allow_in_anywhere "$p" tcp; rc=$?; [ "$rc" -eq 0 ] || fail=yes
     if [ "$need_v6" = "yes" ]; then
@@ -2724,6 +2850,10 @@ _exec_entry_fix_offer() { # ports
   if [ "$rc" -eq 2 ]; then
     echo "SSH 入口放行无法确认，不自动改；手动 ufw status numbered 核对 $ports 有 ALLOW 行。"
     return 2
+  fi
+  if [ "$rc" -eq 3 ]; then
+    echo "SSH 端口 ${_EXEC_UFW_SSH_RESTRICTED} 只有来源限定放行：保留原有限制，不补全来源放行扩大访问；请从被允许的来源另开终端验证能登录。"
+    return 3
   fi
   _exec_print_danger "严重警告：UFW 已启用，但 SSH 端口 ${_EXEC_UFW_SSH_DANGER} 无有效放行，新连接会被拦，有失联风险。不要关当前窗口。" 2
   [ -n "$_EXEC_ENTRY_DOCKER_NOTE" ] && echo "  $_EXEC_ENTRY_DOCKER_NOTE"
@@ -2764,7 +2894,7 @@ _exec_ufw_allow_rule_number() { # port [proto] [v4only|v6only] -> 第一条匹�
       rest=line; sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", rest)
       n=split(rest, f, /[[:space:]]+/)
       tgt=f[1]; act=""
-      for (i=1;i<=n;i++) if (f[i]=="ALLOW" || f[i]=="LIMIT") { act=f[i]; if (f[i+1]=="OUT") act=""; break }
+      for (i=1;i<=n;i++) if (f[i]=="ALLOW" || f[i]=="LIMIT") { act=f[i]; if (f[i+1]=="OUT" || f[i+1]=="FWD") act=""; break }
       if (act=="") next
       if (rest ~ /(^|[[:space:]])on[[:space:]]+[^[:space:]]+[[:space:]]+(ALLOW|LIMIT)([[:space:]]|$)/) next
       if (rest !~ / Anywhere( \(v6\))?[[:space:]]*$/) next
@@ -2797,9 +2927,11 @@ _exec_ufw_delete_allow_rules() { # port [proto] [v4only|v6only]
 }
 # 安全网恢复命令里的同口径 UFW 撤销片段（独立 sh 执行）：
 # 按编号逐条删原始规则，与 _exec_ufw_delete_allow_rules 同判定。
+# OUT/FWD 都不是入站一律跳过；只删 exact（裸端口/端口/tcp/应用名），
+# 范围/多端口 covering 规则连带其他端口，保留不自动删。
 _exec_ufw_delete_allow_cmd() { # port [v4only|v6only]；空=IPv4和IPv6两边
   local _stack="${2:-}"
-  printf '%s' "while _n=\$(ufw status numbered 2>/dev/null | awk -v port=$1 -v stack=$_stack 'BEGIN{proto=\"tcp\"} /^\\[[[:space:]]*[0-9]+\\]/ { line=\$0; sub(/[[:space:]]#.*\$/, \"\", line); num=line; sub(/^\\[[[:space:]]*/, \"\", num); sub(/\\].*\$/, \"\", num); rest=line; sub(/^\\[[[:space:]]*[0-9]+\\][[:space:]]*/, \"\", rest); n=split(rest, f, /[[:space:]]+/); tgt=f[1]; act=\"\"; for (i=1;i<=n;i++) if (f[i]==\"ALLOW\" || f[i]==\"LIMIT\") { act=f[i]; if (f[i+1]==\"OUT\") act=\"\"; break } if (act==\"\") next; if (rest ~ /(^|[[:space:]])on[[:space:]]+[^[:space:]]+[[:space:]]+(ALLOW|LIMIT)([[:space:]]|$)/) next; if (rest !~ / Anywhere( \\(v6\\))?[[:space:]]*\$/) next; isv6=(f[2]==\"(v6)\" || rest ~ / Anywhere \\(v6\\)[[:space:]]*\$/); if (stack==\"v6only\" && !isv6) next; if (stack==\"v4only\" && isv6) next; if (tgt==port || tgt==port\"/tcp\" || ((tgt==\"OpenSSH\" || tgt==\"ssh\") && port==22)) { print num; exit } }'); [ -n \"\$_n\" ]; do ufw --force delete \"\$_n\" >/dev/null 2>&1 || break; done"
+  printf '%s' "while _n=\$(ufw status numbered 2>/dev/null | awk -v port=$1 -v stack=$_stack 'BEGIN{proto=\"tcp\"} /^\\[[[:space:]]*[0-9]+\\]/ { line=\$0; sub(/[[:space:]]#.*\$/, \"\", line); num=line; sub(/^\\[[[:space:]]*/, \"\", num); sub(/\\].*\$/, \"\", num); rest=line; sub(/^\\[[[:space:]]*[0-9]+\\][[:space:]]*/, \"\", rest); n=split(rest, f, /[[:space:]]+/); tgt=f[1]; act=\"\"; for (i=1;i<=n;i++) if (f[i]==\"ALLOW\" || f[i]==\"LIMIT\") { act=f[i]; if (f[i+1]==\"OUT\" || f[i+1]==\"FWD\") act=\"\"; break } if (act==\"\") next; if (rest ~ /(^|[[:space:]])on[[:space:]]+[^[:space:]]+[[:space:]]+(ALLOW|LIMIT)([[:space:]]|$)/) next; if (rest !~ / Anywhere( \\(v6\\))?[[:space:]]*\$/) next; isv6=(f[2]==\"(v6)\" || rest ~ / Anywhere \\(v6\\)[[:space:]]*\$/); if (stack==\"v6only\" && !isv6) next; if (stack==\"v4only\" && isv6) next; if (tgt==port || tgt==port\"/tcp\" || ((tgt==\"OpenSSH\" || tgt==\"ssh\") && port==22)) { print num; exit } }'); [ -n \"\$_n\" ]; do ufw --force delete \"\$_n\" >/dev/null 2>&1 || break; done"
 }
 
 
@@ -2808,7 +2940,9 @@ _exec_ufw_delete_allow_cmd() { # port [v4only|v6only]；空=IPv4和IPv6两边
 # + 来源必须是 Anywhere（注释/来源限定冒充不算）+ ALLOW/LIMIT 与
 # OpenSSH/ssh 规则名都认。expect=allow 须首条全来源相关规则为
 # ALLOW/LIMIT；expect=absent 须无任何全来源 ALLOW/LIMIT 残留
-# （被遮蔽的 ALLOW 也算残留，不算撤销干净）。
+# （被遮蔽的 ALLOW 也算残留，不算撤销干净）。OUT/FWD 跳过；
+# covering（范围/多端口/Anywhere 目标）与 commands 分类器同口径
+# 算相关规则：allow 时算放行、absent 时算残留、DENY 时算遮蔽。
 _exec_ufw_verify_cmd() { # port v4|v6 allow|absent varname
   local _port="$1" _fam="$2" _expect="$3" _var="$4"
   case "$_port" in ''|*[!0-9]*) return 1 ;; esac
@@ -2816,7 +2950,7 @@ _exec_ufw_verify_cmd() { # port v4|v6 allow|absent varname
   case "$_expect" in allow|absent) ;; *) return 1 ;; esac
   case "$_var" in _fw|_af|_l|_v) ;; *) return 1 ;; esac
   # 工具失败/空输出/非 active 一律核验失败：absent 不能靠读不到假通过
-  printf '%s' "_uv_o=\$(ufw status numbered 2>/dev/null); _uv_r=\$?; if [ \"\$_uv_r\" -ne 0 ] || [ -z \"\$_uv_o\" ] || ! printf '%s\n' \"\$_uv_o\" | grep -q '^Status: active'; then $_var=fail; else printf '%s\n' \"\$_uv_o\" | awk -v port=$_port -v fam=$_fam -v expect=$_expect 'BEGIN{result=(expect==\"absent\"?0:1)} { line=\$0; sub(/[[:space:]]#.*\$/, \"\", line); \$0=line; sub(/^\\[[[:space:]]*[0-9]+\\][[:space:]]*/, \"\", line); \$0=line; act=\"\"; for(i=1;i<=NF;i++) if(\$i==\"ALLOW\"||\$i==\"LIMIT\"||\$i==\"DENY\"||\$i==\"REJECT\"){act=\$i; if(\$(i+1)==\"OUT\") act=\"\"; break} if(act==\"\") next; if(line ~ /(^|[[:space:]])on[[:space:]]+[^[:space:]]+[[:space:]]+(ALLOW|LIMIT|DENY|REJECT)([[:space:]]|\$)/) next; if(line !~ / Anywhere( \\(v6\\))?[[:space:]]*\$/) next; isv6=(\$2==\"(v6)\" || line ~ / Anywhere \\(v6\\)[[:space:]]*\$/) ; if(fam==\"v6\" && !isv6) next; if(fam==\"v4\" && isv6) next; tgt=\$1; if(!(tgt==port || tgt==port\"/tcp\" || ((tgt==\"OpenSSH\" || tgt==\"ssh\") && port==22))) next; if(expect==\"absent\"){ if(act==\"ALLOW\" || act==\"LIMIT\") result=1; next } result=(act==\"ALLOW\" || act==\"LIMIT\") ? 0 : 1; exit } END{exit result}' || $_var=fail; fi"
+  printf '%s' "_uv_o=\$(ufw status numbered 2>/dev/null); _uv_r=\$?; if [ \"\$_uv_r\" -ne 0 ] || [ -z \"\$_uv_o\" ] || ! printf '%s\n' \"\$_uv_o\" | grep -q '^Status: active'; then $_var=fail; else printf '%s\n' \"\$_uv_o\" | awk -v port=$_port -v fam=$_fam -v expect=$_expect 'function covers(tgt,base,pp,n,parts,rp,i,seg){ if((tgt==\"OpenSSH\"||tgt==\"ssh\")&&port==22) return 1; if(tgt==\"Anywhere\"||tgt==\"(all)\") return 1; base=tgt; pp=\"\"; if(base ~ /\\/(tcp|udp)$/){pp=substr(base,length(base)-2,3); base=substr(base,1,length(base)-4)} else if(base ~ /\\//) return 0; if(pp!=\"\"&&pp!=\"tcp\") return 0; if(base ~ /^[0-9]+$/) return (base+0==port+0); if(base ~ /^[0-9]+:[0-9]+$/){split(base,parts,\":\"); return (parts[1]+0<=port+0&&port+0<=parts[2]+0)} if(base ~ /,/) { n=split(base,parts,\",\"); for(i=1;i<=n;i++){seg=parts[i]; if(seg ~ /^[0-9]+$/&&seg+0==port+0) return 1; if(seg ~ /^[0-9]+:[0-9]+$/){split(seg,rp,\":\"); if(rp[1]+0<=port+0&&port+0<=rp[2]+0) return 1}} } return 0 } BEGIN{result=(expect==\"absent\"?0:1)} { line=\$0; sub(/[[:space:]]#.*\$/, \"\", line); \$0=line; sub(/^\\[[[:space:]]*[0-9]+\\][[:space:]]*/, \"\", line); \$0=line; act=\"\"; for(i=1;i<=NF;i++) if(\$i==\"ALLOW\"||\$i==\"LIMIT\"||\$i==\"DENY\"||\$i==\"REJECT\"){act=\$i; if(\$(i+1)==\"OUT\"||\$(i+1)==\"FWD\") act=\"\"; break} if(act==\"\") next; if(line ~ /(^|[[:space:]])on[[:space:]]+[^[:space:]]+[[:space:]]+(ALLOW|LIMIT|DENY|REJECT)([[:space:]]|\$)/) next; if(line !~ / Anywhere( \\(v6\\))?[[:space:]]*\$/) next; isv6=(\$2==\"(v6)\" || line ~ / Anywhere \\(v6\\)[[:space:]]*\$/) ; if(fam==\"v6\" && !isv6) next; if(fam==\"v4\" && isv6) next; tgt=\$1; if(!covers(tgt)) next; if(expect==\"absent\"){ if(act==\"ALLOW\" || act==\"LIMIT\") result=1; next } result=(act==\"ALLOW\" || act==\"LIMIT\") ? 0 : 1; exit } END{exit result}' || $_var=fail; fi"
 }
 # 安全网片段里的 IPV6 开关判定，与 detect_ufw_ipv6_cfg 同口径：
 # 最后赋值胜出，认引号/空格/行尾注释/大小写；只 grep 任一
@@ -3067,7 +3201,11 @@ _exec_ssh_second_conn_evidence() {
     case ",$_EXEC_SSH_PEERS_BEFORE," in *",$p,"*) [ "$existing_ok" = existing ] || continue ;; esac
     client_port=${p##*:}
     ip=${p%:*}; ip=${ip#[}; ip=${ip%]}; ip=${ip#::ffff:}
-    [ "$ip:$client_port" != "$self_ip:$self_port" ] || continue
+    # existing（恢复旧入口）单会话就是当前会话本身，不排除 self；
+    # 非 existing 提交新配置才排除当前会话防拿旧连接充新连接。
+    if [ "$existing_ok" != "existing" ]; then
+      [ "$ip:$client_port" != "$self_ip:$self_port" ] || continue
+    fi
     case "$ip" in 127.*|::1|0.0.0.0|'') continue ;; esac
     case " $local_ips " in *" $ip "*) continue ;; esac
     peers="${peers:+$peers,}$ip:$client_port"
@@ -3222,6 +3360,12 @@ _exec_safety_cancel_state() { # statefile
 # _exec_safety_state_write <文件> <unit> <deadline_epoch> <restore_cmd> [额外行...]
 _exec_safety_state_write() {
   local file="$1" unit="$2" deadline="$3" restore_cmd="$4"; shift 4
+  # 字段含换行一律拒绝：状态文件逐行 key=value，开机脚本 sed 只取
+  # restore_cmd 第一行，多行会被截断；grep -Fxq 多行模式还会假通过。
+  local _fld
+  for _fld in "$unit" "$deadline" "$restore_cmd" "$@"; do
+    case "$_fld" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  done
   state_ensure_dir >/dev/null 2>&1 || return 1
   [ ! -L "$file" ] || return 1
   local tmp
@@ -3239,22 +3383,50 @@ _exec_safety_state_write() {
   grep -Fxq "unit=$unit" "$file" 2>/dev/null || return 1
   grep -Fxq "deadline_epoch=$deadline" "$file" 2>/dev/null || return 1
   grep -Fxq "restore_cmd=$restore_cmd" "$file" 2>/dev/null || return 1
+  # 行数必须恰为字段数：多一行都说明有字段被换行拆开
+  [ "$(wc -l < "$file" 2>/dev/null | tr -d ' ')" = "$((3 + $#))" ] || return 1
   [ "$(stat -c %a "$file" 2>/dev/null)" = "600" ] || return 1
   return 0
 }
+# 写入前复核安全网仍挂着：timer 真 active 且剩余 >=120 秒。
+# 竞态（timer 已触发/被停/deadline 已过）下绝不继续写。
+_exec_safety_still_armed() { # statefile [min_seconds]
+  local _sf="$1" _min="${2:-120}" _unit _dl _now
+  [ -f "$_sf" ] || return 1
+  _unit=$(sed -n 's/^unit=//p' "$_sf" 2>/dev/null | head -n1)
+  _dl=$(sed -n 's/^deadline_epoch=//p' "$_sf" 2>/dev/null | head -n1)
+  [ -n "$_unit" ] || return 1
+  case "$_dl" in ''|*[!0-9]*) return 1 ;; esac
+  _now=$(date +%s)
+  [ $((_dl - _now)) -ge "$_min" ] || return 1
+  [ "$(systemctl is-active "${_unit}.timer" 2>/dev/null | head -n1)" = "active" ]
+}
+# 删旧放行/取消安全网前的竞态复查：本事务 fired 标记已出现、状态
+# 文件已消失（回滚核验后自清）或剩余时间不足，都视为自动回滚已
+# 触发/即将触发，调用方必须停手不删、不取消。返回 0=已触发或
+# 剩余不足（停手），1=仍挂着且时间够（可继续）。
+_exec_safety_fired_or_low() { # statefile [min_seconds]
+  local _sf="$1" _min="${2:-30}" _unit
+  [ -f "$_sf" ] || return 0
+  _unit=$(sed -n 's/^unit=//p' "$_sf" 2>/dev/null | head -n1)
+  [ -n "$_unit" ] || return 0
+  [ -e "${_sf}.${_unit}.fired" ] && return 0
+  _exec_safety_still_armed "$_sf" "$_min" || return 0
+  return 1
+}
 # 状态写失败时取消刚挂的 timer 并验证已停；取消也失败明说 timer 还在
-_exec_safety_arm_abort() { # unit module
+_exec_safety_arm_abort() { # unit module [原因]
   _EXEC_SAFETY_NET_UNVERIFIED="yes"
   _EXEC_SSH_TIMER_VERIFIED="no"; _EXEC_SSH_TIMER_CANCELLED="no"
   if systemctl stop "$1.timer" >/dev/null 2>&1 \
      && { [ "$(_exec_safety_unit_state "$1.timer")" = "inactive" ] || [ "$(_exec_safety_unit_state "$1.timer")" = "failed" ]; } \
      && { [ "$(_exec_safety_unit_state "$1.service")" = "inactive" ] || [ "$(_exec_safety_unit_state "$1.service")" = "failed" ]; }; then
     _EXEC_SSH_TIMER_CANCELLED="yes"
-    echo "安全网状态写入/回读核验失败，已取消刚挂的自动恢复 timer 并验证已停，修改尚未开始，先查状态目录权限/磁盘再重跑。"
+    echo "${3:-安全网状态写入/回读核验失败}，已取消刚挂的自动恢复 timer 并验证已停，修改尚未开始，先查状态目录权限/磁盘再重跑。"
   else
-    echo "安全网状态写入/回读核验失败，修改尚未开始；但取消 timer 未验证，10 分钟后它可能自动还原一次，不要关窗口，等它还原或确认无误后再重跑（timer：$1.timer，状态可敲 vpsdazi doctor 查看）。"
+    echo "${3:-安全网状态写入/回读核验失败}，修改尚未开始；但取消 timer 未验证，10 分钟后它可能自动还原一次，不要关窗口，等它还原或确认无误后再重跑（timer：$1.timer，状态可敲 vpsdazi doctor 查看）。"
   fi
-  _exec_hist "$2" "warn" "安全网状态落盘/回读失败，已停手未修改（$1）"
+  _exec_hist "$2" "warn" "${3:-安全网状态落盘/回读失败}，已停手未修改（$1）"
 }
 
 # 安全网持久化：状态文件含 restore_cmd，开机检查服务在重启后若已过
@@ -3280,7 +3452,7 @@ for st in "$dir"/ssh-restore-*.state "$dir"/ufw-disable.state; do
     # 10 分钟内重启 timer 丢失：剩余时间内重挂 timer，不等 deadline 裸奔
     if [ "\$(systemctl is-active "\$unit.timer" 2>/dev/null)" != "active" ]; then
       remain=\$((deadline - now))
-      [ "\$remain" -gt 0 ] && systemd-run --collect --on-active="\${remain}s" --unit="\$unit" /bin/sh -c "\$cmd" >/dev/null 2>&1 || true
+      if [ "\$remain" -gt 0 ]; then systemd-run --collect --on-active="\${remain}s" --unit="\$unit" /bin/sh -c "\$cmd" >/dev/null 2>&1 || sh -c "\$cmd"; fi
     fi
   fi
 done
@@ -3466,15 +3638,16 @@ _exec_ssh_safety_net_arm() {
     _exec_safety_arm_abort "$unit" "$module"
     return 1
   fi
+  # 开机检查装不上 = 安全网不完整（重启即裸奔）：fail-closed，
+  # 取消刚挂 timer 并停手，绝不带着未验证安全网继续修改。
+  if ! _exec_safety_boot_install; then
+    _exec_safety_arm_abort "$unit" "$module" "安全网开机检查服务未验证（重启后可能不自动恢复）"
+    [ "${_EXEC_SSH_TIMER_CANCELLED:-}" = "yes" ] && rm -f "$statefile" 2>/dev/null
+    return 1
+  fi
   _EXEC_SSH_TIMER_VERIFIED="yes"
   _exec_ssh_timer_set "$module" "$unit"
-  _exec_safety_boot_install || true
-  if [ "${_EXEC_SAFETY_BOOT_VERIFIED:-no}" = "yes" ]; then
-    echo "安全网已在修改前启动并验证存在（含开机检查服务已启用）：10 分钟后会自动恢复原来的 SSH 配置（含防火墙/socket 状态）。"
-  else
-    _EXEC_SAFETY_NET_UNVERIFIED="yes"
-    echo "安全网 timer 已启动并验证存在；但开机检查服务未验证（重启后可能不自动恢复），10 分钟内不要重启机器。"
-  fi
+  echo "安全网已在修改前启动并验证存在（含开机检查服务已启用）：10 分钟后会自动恢复原来的 SSH 配置（含防火墙/socket 状态）。"
   _exec_hist "$module" "timed-restore" "修改前调度 10 分钟自动恢复并验证（$unit）"
   return 0
 }
@@ -3912,6 +4085,120 @@ step_ssh_pubkey() { # [no-verify]：一条龙第6步调用时只写入，最终�
 # 用户必须危险确认 + 输入 verified 表示已用新方式登录成功；
 # sshd -t 校验、reload、sshd -T 验证，任一失败还原并验证（验不过标未确认）；
 # 成功后挂 10 分钟自动恢复。
+# 管理账户枚举（B8）：目标用户+root+sudo/wheel 补充成员+主组为
+# sudo/wheel 者+sudoers/sudoers.d 直接授权用户与 %组展开。枚举不
+# 可信（getent 读不到、sudoers 不可读、ALL 授权、别名/外部 include
+# 解析不了）置 _EXEC_ADMIN_ENUM_UNKNOWN=yes，调用方 fail-closed；
+# 只查管理账户，不扩大到全部用户。结果走全局变量输出
+# （_EXEC_ADMIN_USERS 每行一个 + _EXEC_ADMIN_ENUM_UNKNOWN），
+# 调用方必须直接调用、不能用 $()——子 shell 里置的标志回不来。
+# @includedir /etc/sudoers.d 是发行版存量写法且该目录已被本函数
+# 逐文件扫过，豁免不判 unknown；指向别处的 include 仍 unknown。
+_EXEC_ADMIN_ENUM_UNKNOWN=""
+_EXEC_ADMIN_USERS=""
+_exec_admin_users() {
+  _EXEC_ADMIN_ENUM_UNKNOWN=""
+  _EXEC_ADMIN_USERS=""
+  local _users="" _groups="" _g _line _gid _members _passwd_all _f _spec
+  _users="$(_exec_target_user)
+root"
+  for _g in sudo wheel; do
+    _line=$(getent group "$_g" 2>/dev/null)
+    if [ -n "$_line" ]; then
+      _gid=$(printf '%s' "$_line" | cut -d: -f3)
+      _members=$(printf '%s' "$_line" | cut -d: -f4 | tr ',' '\n')
+      _users="$_users
+$_members"
+      [ -n "$_gid" ] && _groups="$_groups $_gid"
+    fi
+  done
+  _passwd_all=$(getent passwd 2>/dev/null)
+  if [ -z "$_passwd_all" ]; then
+    _EXEC_ADMIN_ENUM_UNKNOWN=yes
+  elif [ -n "$_groups" ]; then
+    _users="$_users
+$(printf '%s\n' "$_passwd_all" | awk -F: -v gids="$_groups" 'BEGIN{n=split(gids,a," "); for(i=1;i<=n;i++) g[a[i]]=1} $4 in g {print $1}')"
+  fi
+  # sudoers 直接授权
+  local _sudo_files="" _d
+  [ -e "$(sysroot_path /etc/sudoers)" ] && _sudo_files="$(sysroot_path /etc/sudoers)"
+  _d=$(sysroot_path /etc/sudoers.d)
+  if [ -e "$_d" ] && [ ! -d "$_d" ]; then _EXEC_ADMIN_ENUM_UNKNOWN=yes; fi
+  if [ -d "$_d" ]; then
+    for _f in "$_d"/*; do
+      if [ -L "$_f" ] && [ ! -e "$_f" ]; then _EXEC_ADMIN_ENUM_UNKNOWN=yes; continue; fi
+      [ -f "$_f" ] || continue
+      case "${_f##*/}" in *.*|*~) continue ;; esac
+      _sudo_files="$_sudo_files $_f"
+    done
+  fi
+  for _f in $_sudo_files; do
+    if [ ! -r "$_f" ]; then _EXEC_ADMIN_ENUM_UNKNOWN=yes; continue; fi
+    _spec=$(awk '
+      {
+        _l=$0; sub(/^[[:space:]]+/, "", _l)
+        if (_l ~ /^[#@]includedir[[:space:]]+/) {
+          _t=_l; sub(/^[#@]includedir[[:space:]]+/, "", _t)
+          sub(/[[:space:]].*$/, "", _t)
+          # 已逐文件扫过的 sudoers.d 豁免；别处目录没扫过，unknown
+          if (_t != "/etc/sudoers.d" && _t != "/etc/sudoers.d/") print "UNKNOWN"
+          next
+        }
+        if (_l ~ /^[#@]include[[:space:]]+/) { print "UNKNOWN"; next }
+      }
+      /^[[:space:]]*(#|$)/ { next }
+      /^[[:space:]]*(Defaults|Cmnd_Alias|Runas_Alias|Host_Alias)/ { next }
+      /^[[:space:]]*User_Alias/ { print "UNKNOWN"; next }
+      {
+        line=$0; sub(/#.*$/, "", line)
+        # 用户规格是第一个 = 之前、空白分隔的第一字段（逗号分隔多用户）
+        eq=index(line, "="); head=(eq>0?substr(line,1,eq-1):line)
+        n=split(head, f, /[[:space:]]+/)
+        spec=f[1]
+        m=split(spec, u, ",")
+        for (i=1;i<=m;i++) {
+          if (u[i]=="ALL") print "UNKNOWN"
+          else if (u[i] ~ /^%/) print "GROUP:" substr(u[i],2)
+          else if (u[i] ~ /^[A-Za-z_][A-Za-z0-9_.-]*$/) print "USER:" u[i]
+          else if (u[i]!="") print "UNKNOWN"
+        }
+      }' "$_f" 2>/dev/null) || { _EXEC_ADMIN_ENUM_UNKNOWN=yes; continue; }
+    local _tok
+    for _tok in $_spec; do
+      case "$_tok" in
+        UNKNOWN) _EXEC_ADMIN_ENUM_UNKNOWN=yes ;;
+        USER:*) _users="$_users
+${_tok#USER:}" ;;
+        GROUP:*)
+          _g="${_tok#GROUP:}"
+          _line=$(getent group "$_g" 2>/dev/null)
+          if [ -z "$_line" ]; then _EXEC_ADMIN_ENUM_UNKNOWN=yes; continue; fi
+          _gid=$(printf '%s' "$_line" | cut -d: -f3)
+          _users="$_users
+$(printf '%s' "$_line" | cut -d: -f4 | tr ',' '\n')"
+          if [ -n "$_passwd_all" ] && [ -n "$_gid" ]; then
+            _users="$_users
+$(printf '%s\n' "$_passwd_all" | awk -F: -v gid="$_gid" '$4==gid {print $1}')"
+          elif [ -z "$_passwd_all" ]; then
+            _EXEC_ADMIN_ENUM_UNKNOWN=yes
+          fi
+          ;;
+      esac
+    done
+  done
+  _EXEC_ADMIN_USERS=$(printf '%s\n' "$_users" | grep -v '^$' | sort -u)
+}
+# sshd 有效认证值快照（E1）：echo "password kbd"，读不到 echo unknown
+_exec_sshd_auth_values() {
+  local _t _pw _kbd
+  _t=$(sshd -T 2>/dev/null) || { echo unknown; return 0; }
+  _pw=$(printf '%s\n' "$_t" | awk '$1=="passwordauthentication"{print tolower($2)}' | head -n1)
+  _kbd=$(printf '%s\n' "$_t" | awk '$1=="kbdinteractiveauthentication"||$1=="challengeresponseauthentication"{print tolower($2)}' | sort -u | tr '\n' ',' )
+  case "$_pw" in yes|no) ;; *) echo unknown; return 0 ;; esac
+  case "$_kbd" in yes,|no,) ;; *) echo unknown; return 0 ;; esac
+  printf '%s %s\n' "$_pw" "${_kbd%,}"
+}
+
 step_ssh_password_off() {
   local conf content backup other ans listen_rc
   _exec_ssh_chain_reset
@@ -3934,10 +4221,14 @@ step_ssh_password_off() {
     _exec_home_strictmodes_blocked
     return 2
   fi
-  if [ "$(_d D_SSH_MATCH unknown)" = "yes" ]; then
+  if [ "$(_d D_SSH_MATCH unknown)" = "yes" ] || [ "$(_d D_SSH_MATCH unknown)" = "unknown" ]; then
     _EXEC_STEP_STATE="blocked"
-    echo "拒绝执行：SSH 配置有 Match 块且块内改了认证项，全局 sshd -T 评估不了"
-    echo "每个用户/地址的实际认证方式，关密码可能假报已关闭。先人工核对 Match 块"
+    if [ "$(_d D_SSH_MATCH unknown)" = "yes" ]; then
+      echo "拒绝执行：SSH 配置有 Match 块且块内改了认证项，全局 sshd -T 评估不了"
+    else
+      echo "拒绝执行：SSH Match/外部 Include 证据不完整，无法确认没有 Match 块改认证项，全局 sshd -T 评估不了"
+    fi
+    echo "每个用户/地址的实际认证方式，关密码可能假报已关闭。先人工核对 Match 块与 Include"
     echo "（可用 sshd -T -C user=用户,addr=地址,host=主机 逐个评估），再决定。"
     return 2
   fi
@@ -3983,7 +4274,15 @@ step_ssh_password_off() {
   local _adm _adm_home _adm_missing=""
   local _permit_root
   _permit_root=$(sshd -T 2>/dev/null | sed -n 's/^permitrootlogin //p' | head -n1)
-  for _adm in $( { _exec_target_user; echo root; getent group sudo wheel 2>/dev/null | cut -d: -f4 | tr ',' '\n' | tr ' ' '\n'; } | sort -u ); do
+  local _adm_list
+  _exec_admin_users
+  _adm_list="$_EXEC_ADMIN_USERS"
+  if [ "${_EXEC_ADMIN_ENUM_UNKNOWN:-}" = "yes" ] && [ "${VPSDAZI_TEST_MODE:-}" != "1" ]; then
+    _EXEC_STEP_STATE="blocked"
+    _exec_detail "管理账户枚举无法确认完整（sudoers/用户组证据不完整），禁止全局关闭密码登录防锁死；先人工核对 sudo 账户清单并确认都有公钥"
+    return 2
+  fi
+  for _adm in $_adm_list; do
     [ -n "$_adm" ] || continue
     # 本来就不能密码登录的账户不拦：root 被 PermitRootLogin 禁止/只许密钥，
     # 或账户密码已锁定——关密码不会把他们锁在外面（实机误拦证实）。
@@ -4015,9 +4314,17 @@ step_ssh_password_off() {
     return 2
   fi
   pre_backup="$_EXEC_BACKUP_RESULT"
+  local _orig_auth
+  _orig_auth=$(_exec_sshd_auth_values)
   _EXEC_SAFETY_EXPECT_PORTS="$(_exec_ssh_ports_known)"
   if ! _exec_ssh_safety_net_arm "$conf" "$pre_backup" "ssh-password-off"; then
     _EXEC_STEP_STATE="blocked"
+    return 2
+  fi
+  if ! _exec_safety_still_armed "$(_exec_ssh_state_file ssh-password-off)" 120; then
+    _EXEC_STEP_STATE="blocked"
+    _exec_detail "安全网 timer 未确认仍挂着或剩余时间不足，写入前已停手，没有修改配置"
+    _exec_ssh_safety_net_cancel "ssh-password-off" || true
     return 2
   fi
   content="# vpsdazi：关闭 SSH 密码登录，只允许密钥
@@ -4056,11 +4363,13 @@ ChallengeResponseAuthentication no
   if ! sshd -T 2>/dev/null | grep -qi '^passwordauthentication no' || ! _exec_kbd_disabled; then
     echo "验证失败：有效配置（sshd -T）里密码登录仍未关闭（可能被主配置覆盖），正在还原配置。"
     _exec_ssh_restore_verify "$conf" "$backup" "ssh-password-off" "$(_exec_ssh_ports_known)" reload
-    if [ "${_EXEC_ROLLBACK_VERIFIED:-}" = "yes" ] && \
-       ! sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'; then
+    # E1：与写入前记录的原值逐项比对；原值读不到保持 unconfirmed，
+    # 不拿「不再是 no」冒充回到原状态（原状态可能本就部分关闭）。
+    if [ "${_EXEC_ROLLBACK_VERIFIED:-}" = "yes" ] && [ "$_orig_auth" != "unknown" ] && \
+       [ "$(_exec_sshd_auth_values)" = "$_orig_auth" ]; then
       _EXEC_ROLLBACK_VERIFIED="yes"
       _EXEC_STEP_FAIL_CLASS="restored"
-      echo "配置已还原并验证：密码登录状态回到改之前。"
+      echo "配置已还原并验证：密码登录状态回到改之前（$_orig_auth）。"
     else
       _EXEC_ROLLBACK_VERIFIED="no"
       _EXEC_STEP_FAIL_CLASS="unconfirmed"
@@ -4124,9 +4433,11 @@ ChallengeResponseAuthentication no
 _EXEC_SSH_SOCKET_UNIT=""
 # 回滚真验证：文件恢复 + sshd -t + service/socket 生效 + 原端口
 # 真监听，全过才 _EXEC_ROLLBACK_VERIFIED=yes（之后才可取消安全网）。
-# _exec_ssh_restore_verify <conf> <backup> <module> <expect_ports> <reload|restart>
+# _exec_ssh_restore_verify <conf> <backup> <module> <expect_ports> <reload|restart> [listen_mode]
+# listen_mode 与正向路径同口径（socket 用 socket 模式、service 用
+# both），不无条件 both 也不默认 auto 漏验一族；reload 可 auto。
 _exec_ssh_restore_verify() {
-  local conf="$1" backup="$2" module="$3" expect="$4" mode="${5:-reload}" listen_rc
+  local conf="$1" backup="$2" module="$3" expect="$4" mode="${5:-reload}" listen_mode="${6:-auto}" listen_rc
   _EXEC_ROLLBACK_VERIFIED="no"
   _EXEC_SSH_KEY_VERIFIED=""  # 回滚清零：旧验证结论不再代表当前状态
   _exec_restore_file "$conf" "$backup" "$module"
@@ -4137,7 +4448,7 @@ _exec_ssh_restore_verify() {
   else
     _exec_ssh_reload || return 1
   fi
-  _exec_ssh_listen_check "$expect"; listen_rc=$?
+  _exec_ssh_listen_check "$expect" "$listen_mode"; listen_rc=$?
   [ "$listen_rc" -eq 0 ] || return 1
   _EXEC_ROLLBACK_VERIFIED="yes"
   return 0
@@ -4146,58 +4457,16 @@ _exec_ssh_restore_verify() {
 # 按规则顺序找第一条能决定新 TCP 连接去向的无限制规则——Oracle 等
 # 布局策略 ACCEPT 但末尾一条无条件 REJECT，同样挡新端口，只看
 # 策略 DROP 会漏检。来源/接口/ctstate/limit 等受限 accept 不算
-# 全放行，受限 drop 也不遮蔽。输出 allowed|blocked|open|unknown。
+# 全放行（记 restricted-only，绝不据此补全来源放行），受限 drop
+# 也不遮蔽。输出 allowed|restricted-only|blocked|open|unknown。
+# awk 程序必须单行：它会进安全网 restore_cmd，状态文件逐行存储、
+# 开机脚本 sed 只取一行，多行会被截断（A1）。
 # shellcheck disable=SC2016 # awk 程序字面量，恢复片段里同样单引号嵌入
-_EXEC_IPT_AWK='
-  function dmatch(v,   n,a,i,r) {
-    n=split(v,a,",")
-    for(i=1;i<=n;i++) {
-      if(a[i]==port) return 1
-      if(split(a[i],r,":")==2 && port>=r[1] && port<=r[2]) return 1
-    }
-    return 0
-  }
-  $1=="-P" && $2=="INPUT" { policy=$3; next }
-  /^:INPUT[[:space:]]/ { policy=$2; next }
-  $1=="-A" && $2=="INPUT" {
-    proto=""; dport=""; target=""; restricted=0; unknown_opt=0
-    for(i=3;i<=NF;i++) {
-      t=$i
-      eq=index(t,"="); val=""
-      if(eq>0 && substr(t,1,2)=="--") { val=substr(t,eq+1); t=substr(t,1,eq-1) }
-      if(t=="!") restricted=1
-      else if(t=="-p") { proto=(val!=""?val:$(i+1)); if(val=="") i++ }
-      else if(t=="-s") { v=(val!=""?val:$(i+1)); if(v!="0.0.0.0/0" && v!="::/0") restricted=1; if(val=="") i++ }
-      else if(t=="-d") { v=(val!=""?val:$(i+1)); if(v!="0.0.0.0/0" && v!="::/0") restricted=1; if(val=="") i++ }
-      else if(t=="-i" || t=="-o" || t=="--sport" || t=="--sports" || t=="--ctstate" || t=="--state" || t=="--tcp-flags" || t=="--limit" || t=="--limit-burst" || t=="--hashlimit" || t=="--hashlimit-burst" || t=="--hashlimit-mode" || t=="--hashlimit-name" || t=="--recent" || t=="--seconds" || t=="--hitcount" || t=="--name" || t=="--rsource" || t=="--rdest" || t=="--tcp-option" || t=="--mss" || t=="--length" || t=="--ttl-eq" || t=="--ttl-gt" || t=="--ttl-lt") { restricted=1; if(val=="") i++ }
-      else if(t=="--dport" || t=="--dports") { dport=(val!=""?val:$(i+1)); if(val=="") i++ }
-      else if(t=="-m") { m=(val!=""?val:$(i+1)); if(m!="tcp" && m!="udp" && m!="multiport" && m!="comment") restricted=1; if(val=="") i++ }
-      else if(t=="--comment") { if(val=="") { i++; if(substr($i,1,1)=="\"" && substr($i,length($i),1)!="\"") { while(i<NF && substr($(i+1),length($(i+1)),1)!="\"") i++; i++ } } }
-      else if(t=="--syn" || t=="-f" || t=="--fragment") restricted=1
-      else if(t=="-j" || t=="-g") { target=(val!=""?val:$(i+1)); if(t=="-g") unknown_opt=1; if(val=="") i++ }
-      else if(t=="--reject-with" || t=="--log-prefix" || t=="--log-level") { if(val=="") { i++; if(substr($i,1,1)=="\"" && substr($i,length($i),1)!="\"") { while(i<NF && substr($(i+1),length($(i+1)),1)!="\"") i++; i++ } } }
-      else if(t=="--log-tcp-options" || t=="--log-ip-options" || t=="--log-uid") { }
-      else unknown_opt=1
-    }
-    if(proto!="" && proto!="tcp" && proto!="all" && proto!="6") next
-    if(dport!="" && !dmatch(dport)) next
-    if(target=="LOG" || target=="NFLOG" || target=="ULOG" || target=="MARK" || target=="CONNMARK" || target=="SET" || target=="TEE" || target=="TRACE" || target=="AUDIT" || target=="CHECKSUM" || target=="DSCP" || target=="ECN" || target=="HL" || target=="RATEEST" || target=="SECMARK" || target=="SYNPROXY" || target=="TCPMSS" || target=="TOS" || target=="TTL") next
-    if(target!="ACCEPT" && target!="DROP" && target!="REJECT" && target!="RETURN" && target!="") { print "unknown"; decided=1; exit }
-    if(target=="RETURN" || target=="") next
-    if(unknown_opt) { print "unknown"; decided=1; exit }
-    if(restricted) next
-    print (target=="ACCEPT" ? "allowed" : "blocked"); decided=1; exit
-  }
-  END {
-    if(decided) exit
-    if(policy=="DROP" || policy=="REJECT") print "blocked"
-    else if(policy=="ACCEPT") print "open"
-    else print "unknown"
-  }'
+_EXEC_IPT_AWK='function dmatch(v,   n,a,i,r) { n=split(v,a,","); for(i=1;i<=n;i++) { if(a[i]==port) return 1; if(split(a[i],r,":")==2 && port>=r[1] && port<=r[2]) return 1 }; return 0 }; $1=="-P" && $2=="INPUT" { policy=$3; next }; /^:INPUT[[:space:]]/ { policy=$2; next }; $1=="-A" && $2=="INPUT" { proto=""; dport=""; target=""; restricted=0; unknown_opt=0; for(i=3;i<=NF;i++) { t=$i; eq=index(t,"="); val=""; if(eq>0 && substr(t,1,2)=="--") { val=substr(t,eq+1); t=substr(t,1,eq-1) }; if(t=="!") restricted=1; else if(t=="-p") { proto=(val!=""?val:$(i+1)); if(val=="") i++ } else if(t=="-s") { v=(val!=""?val:$(i+1)); if(v!="0.0.0.0/0" && v!="::/0") restricted=1; if(val=="") i++ } else if(t=="-d") { v=(val!=""?val:$(i+1)); if(v!="0.0.0.0/0" && v!="::/0") restricted=1; if(val=="") i++ } else if(t=="-i" || t=="-o" || t=="--sport" || t=="--sports" || t=="--ctstate" || t=="--state" || t=="--tcp-flags" || t=="--limit" || t=="--limit-burst" || t=="--hashlimit" || t=="--hashlimit-burst" || t=="--hashlimit-mode" || t=="--hashlimit-name" || t=="--seconds" || t=="--hitcount" || t=="--name" || t=="--mask" || t=="--tcp-option" || t=="--mss" || t=="--length" || t=="--ttl-eq" || t=="--ttl-gt" || t=="--ttl-lt") { restricted=1; if(val=="") i++ } else if(t=="--dport" || t=="--dports") { dport=(val!=""?val:$(i+1)); if(val=="") i++ } else if(t=="-m") { m=(val!=""?val:$(i+1)); if(m!="tcp" && m!="udp" && m!="multiport" && m!="comment") restricted=1; if(val=="") i++ } else if(t=="--comment") { if(val=="") { i++; if(substr($i,1,1)=="\"" && substr($i,length($i),1)!="\"") { while(i<NF && substr($(i+1),length($(i+1)),1)!="\"") i++; i++ } } } else if(t=="--syn" || t=="-f" || t=="--fragment" || t=="--rsource" || t=="--rdest" || t=="--set" || t=="--rcheck" || t=="--update" || t=="--remove" || t=="--reap" || t=="--rttl") restricted=1; else if(t=="-j" || t=="-g") { target=(val!=""?val:$(i+1)); if(t=="-g") unknown_opt=1; if(val=="") i++ } else if(t=="--reject-with" || t=="--log-prefix" || t=="--log-level") { if(val=="") { i++; if(substr($i,1,1)=="\"" && substr($i,length($i),1)!="\"") { while(i<NF && substr($(i+1),length($(i+1)),1)!="\"") i++; i++ } } } else if(t=="--log-tcp-options" || t=="--log-ip-options" || t=="--log-uid") { } else unknown_opt=1 }; if(proto!="" && proto!="tcp" && proto!="all" && proto!="6") next; if(dport!="" && !dmatch(dport)) next; if(target=="LOG" || target=="NFLOG" || target=="ULOG" || target=="MARK" || target=="CONNMARK" || target=="SET" || target=="TEE" || target=="TRACE" || target=="AUDIT" || target=="CHECKSUM" || target=="DSCP" || target=="ECN" || target=="HL" || target=="RATEEST" || target=="SECMARK" || target=="SYNPROXY" || target=="TCPMSS" || target=="TOS" || target=="TTL") next; if(unknown_opt) { print "unknown"; decided=1; exit }; if(target!="ACCEPT" && target!="DROP" && target!="REJECT" && target!="RETURN" && target!="") { print "unknown"; decided=1; exit }; if(target=="RETURN" || target=="") next; if(restricted) { if(target=="ACCEPT") restricted_accept=1; next }; if(target=="ACCEPT") { print "allowed"; decided=1; exit }; print (restricted_accept ? "restricted-only" : "blocked"); decided=1; exit }; END { if(decided) exit; if(policy=="DROP" || policy=="REJECT") print (restricted_accept ? "restricted-only" : "blocked"); else if(policy=="ACCEPT") print "open"; else print "unknown" }'
 _exec_iptables_first_match() { # port；stdin=-S INPUT 输出
   awk -v port="$1" "$_EXEC_IPT_AWK"
 }
-_exec_iptables_state() { # iptables|ip6tables port -> allowed|blocked|open|unknown
+_exec_iptables_state() { # iptables|ip6tables port -> allowed|restricted-only|blocked|open|unknown
   local _cmd="$1" _port="$2" _out
   command -v "$_cmd" >/dev/null 2>&1 || { echo unknown; return 0; }
   _out=$(LC_ALL=C "$_cmd" -S INPUT 2>/dev/null) || { echo unknown; return 0; }
@@ -4214,7 +4483,7 @@ _exec_iptables_verify_cmd() { # iptables|ip6tables port allowed|absent varname
   case "$_expect" in allowed|absent) ;; *) return 1 ;; esac
   case "$_var" in _fw|_af|_l|_v) ;; *) return 1 ;; esac
   # 工具失败/空输出/判定 unknown 一律失败，absent 不靠读不到假通过
-  printf '%s' "_iv_o=\$($_cmd -S INPUT 2>/dev/null); _iv_r=\$?; _iv_s=\$(printf '%s\n' \"\$_iv_o\" | awk -v port=$_port '$_EXEC_IPT_AWK'); if [ \"\$_iv_r\" -ne 0 ] || [ -z \"\$_iv_o\" ]; then $_var=fail; else case \"\$_iv_s\" in allowed) [ $_expect = allowed ] || $_var=fail ;; blocked|open) [ $_expect = absent ] || $_var=fail ;; *) $_var=fail ;; esac; fi"
+  printf '%s' "_iv_o=\$($_cmd -S INPUT 2>/dev/null); _iv_r=\$?; _iv_s=\$(printf '%s\n' \"\$_iv_o\" | awk -v port=$_port '$_EXEC_IPT_AWK'); if [ \"\$_iv_r\" -ne 0 ] || [ -z \"\$_iv_o\" ]; then $_var=fail; else case \"\$_iv_s\" in allowed) [ $_expect = allowed ] || $_var=fail ;; blocked|open|restricted-only) [ $_expect = absent ] || $_var=fail ;; *) $_var=fail ;; esac; fi"
 }
 # iptables/nft 运行时放行持久化判定：分族核对——需要哪族就哪族的
 # 落盘文件含无限制放行（首匹配模拟，来源限定不算）且持久化服务
@@ -4260,6 +4529,8 @@ _exec_iptables_rollback_new_port() { # port；0=IPv4和IPv6两边都回到原状
     [ "$_st" != "allowed" ] && [ "$_st" != "unknown" ] || ok=no
   elif [ "${_EXEC_SSH_IPT_V4_PRE:-}" = "yes" ]; then
     [ "$(_exec_iptables_state iptables "$port")" = "allowed" ] || ok=no
+  elif [ "${_EXEC_SSH_IPT_V4_PRE:-}" = "restricted" ]; then
+    [ "$(_exec_iptables_state iptables "$port")" = "restricted-only" ] || ok=no
   fi
   if [ "${_EXEC_SSH_IPT_V6_ADDED:-}" = "yes" ]; then
     if command -v ip6tables >/dev/null 2>&1; then
@@ -4271,6 +4542,8 @@ _exec_iptables_rollback_new_port() { # port；0=IPv4和IPv6两边都回到原状
     fi
   elif [ "${_EXEC_SSH_IPT_V6_PRE:-}" = "yes" ]; then
     [ "$(_exec_iptables_state ip6tables "$port")" = "allowed" ] || ok=no
+  elif [ "${_EXEC_SSH_IPT_V6_PRE:-}" = "restricted" ]; then
+    [ "$(_exec_iptables_state ip6tables "$port")" = "restricted-only" ] || ok=no
   fi
   [ "$ok" = "yes" ]
 }
@@ -4337,7 +4610,11 @@ _exec_ssh_port_rollback() { # conf backup new_port ufw_added old_ports
       fi
     fi
   fi
-  _exec_ssh_restore_verify "$conf" "$backup" "ssh-port" "$old_ports" restart
+  if [ "$(_exec_ssh_socket_mode)" = "yes" ]; then
+    _exec_ssh_restore_verify "$conf" "$backup" "ssh-port" "$old_ports" restart "$(_exec_ssh_socket_listen_mode)"
+  else
+    _exec_ssh_restore_verify "$conf" "$backup" "ssh-port" "$old_ports" restart both
+  fi
   if [ "$fw_ok" != "yes" ]; then
     _EXEC_STEP_FAIL_CLASS="partial"
     _EXEC_ROLLBACK_VERIFIED="no"
@@ -4382,8 +4659,7 @@ _exec_ssh_old_port_guidance() { # conf socket_mode old_ports new_port
 
 
 # ssh.socket 原端点保留：改端口只换端口号、不扩大监听范围。
-# 原来只听特定 IP 就新端口也只听该 IP；原来默认 [::] 单端点是
-# 发行版默认双栈意图（6.1.8 真机定版），展开为 0.0.0.0+[::] 不变；
+# 原来只听特定 IP 就新端口也只听该 IP；原单 [::] 端点原样保留不展开（展开会扩大监听面）；
 # ipv6.disable 时不写 [::]。端点读不到/解析不了 fail-closed，
 # 绝不猜通配地址扩大暴露面。自有 drop-in 用 zz-vpsdazi.conf
 # （排序晚于用户 override.conf），不覆盖用户 override。
@@ -4430,16 +4706,9 @@ EOF
   [ -n "$new_addrs" ] || new_addrs="$union"
   if _exec_ipv6_disabled; then
     case " $union " in *' ['*) return 1 ;; esac
-  elif [ "$union" = "[::]" ]; then
-    # 发行版默认单 [::] 端点：双栈意图，展开为 v4+v6 通配（6.1.8 不变）
-    local _expanded=""
-    for _e in $endpoints; do
-      _ep_port="${_e%%|*}"
-      _expanded="${_expanded:+$_expanded }$_ep_port|0.0.0.0 $_ep_port|[::]"
-    done
-    endpoints="$_expanded"
-    new_addrs="0.0.0.0 [::]"
   fi
+  # 原单 [::] 端点原样保留：BindIPv6Only 下它可能只听 IPv6，
+  # 展开成 0.0.0.0+[::] 会扩大监听面，绝不展开（D4）。
   _EXEC_SSH_SOCKET_ENDPOINTS="$endpoints"
   _EXEC_SSH_SOCKET_NEW_ADDRS="$new_addrs"
   return 0
@@ -4542,9 +4811,9 @@ _exec_ssh_close_old_offer() { # conf socket_mode old_ports new_port
     _exec_ssh_old_port_guidance "$conf" "$socket_mode" "$old_ports" "$new_port"
     return 0
   fi
-  if [ $((_dl - _now)) -lt 120 ]; then
-    _EXEC_CHAIN_EXTRA_MISSING="旧端口未关闭（安全网剩余时间不足）"
-    echo "安全网剩余时间不足 2 分钟，不关闭旧端口以免与自动恢复冲突。双监听保留，安全网到时自动恢复原端口后重跑这步。"
+  if [ $((_dl - _now)) -lt 120 ] || ! _exec_safety_still_armed "$(_exec_ssh_state_file ssh-port)" 120; then
+    _EXEC_CHAIN_EXTRA_MISSING="旧端口未关闭（安全网剩余时间不足或 timer 未确认仍在）"
+    echo "安全网剩余时间不足 2 分钟或 timer 未确认仍挂着，不关闭旧端口以免与自动恢复冲突。双监听保留，确认安全网状态后重跑这步。"
     return 0
   fi
   if ! _exec_is_tty; then
@@ -4631,13 +4900,17 @@ Port $new_port
   else
     _exec_ssh_listen_check "$new_port" both; rc_new=$?
   fi
-  _exec_ssh_listen_check "$old_ports" any; rc_old=$?
-  if [ "$apply_ok" != "yes" ] || [ "$eff_ok" = "no" ] || [ "$rc_new" -eq 2 ] || [ "$rc_old" -eq 0 ]; then
+  _exec_ssh_listen_check "$old_ports" absent; rc_old=$?
+  if [ "$apply_ok" != "yes" ] || [ "$eff_ok" = "no" ] || [ "$rc_new" -eq 2 ] || [ "$rc_old" -eq 2 ]; then
     echo "关旧端口本机复检没过（新端口监听/旧端口关闭没核对齐），正在还原双监听，旧端口 $old_ports 恢复可用。"
     if [ "$eff_ok" = "no" ] && [ "$socket_mode" != "yes" ]; then
       echo "常见原因：主配置或其他 drop-in 里还写着 Port $old_ports，只改搭子片段关不掉。"
     fi
-    _exec_ssh_restore_verify "$conf" "$backup" "ssh-port-close" "${old_ports},${new_port}" restart
+    if [ "$socket_mode" = "yes" ]; then
+      _exec_ssh_restore_verify "$conf" "$backup" "ssh-port-close" "${old_ports},${new_port}" restart "$(_exec_ssh_socket_listen_mode)"
+    else
+      _exec_ssh_restore_verify "$conf" "$backup" "ssh-port-close" "${old_ports},${new_port}" restart both
+    fi
     if [ "${_EXEC_ROLLBACK_VERIFIED:-}" = "yes" ]; then
       _EXEC_SSH_LISTEN_OK="yes"
       echo "双监听已还原并验证（新旧端口都真在听），旧端口 $old_ports 与新端口 $new_port 都保留。"
@@ -4652,7 +4925,7 @@ Port $new_port
     return 0
   fi
   if [ "$eff_ok" = "match-unverifiable" ]; then _EXEC_SSH_EFFECTIVE_OK="unknown"; else _EXEC_SSH_EFFECTIVE_OK="yes"; fi
-  if [ "$rc_new" -eq 0 ] && [ "$rc_old" -eq 2 ]; then
+  if [ "$rc_new" -eq 0 ] && [ "$rc_old" -eq 0 ]; then
     _EXEC_SSH_LISTEN_OK="yes"
     echo "本机复检通过：新端口 $new_port 在听，旧端口 $old_ports 已关闭。"
   else
@@ -4694,7 +4967,7 @@ _exec_ssh_port_early_cleanup() { # new_port kind ufw_preexisting(yes=IPv4和IPv6
     ufw)
       if [ -n "${_EXEC_SSH_UFW_V4_PRE:-}${_EXEC_SSH_UFW_V6_PRE:-}" ]; then
         # 只删非原有栈（本次可能新增的），原有栈绝不误删
-        if [ "${_EXEC_SSH_UFW_V4_PRE:-}" != "yes" ]; then
+        if [ "${_EXEC_SSH_UFW_V4_PRE:-}" = "no" ]; then
           _exec_ufw_delete_allow_rules "$new_port" tcp v4only || still=yes
         fi
         if [ "${_EXEC_SSH_UFW_V6_PRE:-}" = "no" ]; then
@@ -4726,21 +4999,59 @@ _exec_ssh_port_early_cleanup() { # new_port kind ufw_preexisting(yes=IPv4和IPv6
 # Fail2ban jail 端口同步并验生效：写文件不算数——回读 port 行、
 # 重启后服务 active、且进程生效端口（逐 action 查）与期望恰好一致，
 # 才算同步成功；任一对不上返回 1，调用方明说未确认不冒充生效。
-_exec_f2b_sync_jail_ports() { # ports_csv；0 已验证 1 未确认 2 无 jail
-  local ports="$1" jail content eff want
+_exec_f2b_sync_jail_ports() { # ports_csv；0 已验证 1 未确认 2 无 jail/非自管
+  local ports="$1" jail content eff want orig was_active_state was_enabled
   jail=$(sysroot_path /etc/fail2ban/jail.d/vpsdazi-sshd.local)
   [ -f "$jail" ] || return 2
+  # D7：只改自管 jail（归属标记），别人的 jail 不动
+  grep -q '^# vpsdazi' "$jail" 2>/dev/null || return 2
+  orig=$(cat "$jail" 2>/dev/null) || return 1
+  was_active_state=$(_exec_service_active_state fail2ban)
+  was_enabled=$(_exec_f2b_enabled_snapshot_state)
   if grep -q '^port = ' "$jail" 2>/dev/null; then
     content=$(sed "s/^port = .*/port = $ports/" "$jail" 2>/dev/null) || return 1
   else
-    content=$(cat "$jail" 2>/dev/null) || return 1
-    content="${content}"$'\n'"port = $ports"
+    content="${orig}"$'\n'"port = $ports"
   fi
   [ -n "$content" ] || return 1
-  _exec_write_file "$jail" "ssh-port" 644 "$content" || return 1
-  grep -qFx "port = $ports" "$jail" 2>/dev/null || return 1
-  systemctl restart fail2ban >/dev/null 2>&1 || return 1
-  command -v fail2ban-client >/dev/null 2>&1 || return 1
+  # 失败统一恢复：原配置 + 原服务双维状态，恢复也失败明说
+  _f2b_sync_restore() {
+    _exec_write_file "$jail" "ssh-port" 644 "$orig" >/dev/null 2>&1 \
+      && _exec_f2b_restore_service "$was_active_state" "$was_enabled" "$([ "$was_active_state" = "yes" ] && echo yes)" >/dev/null 2>&1
+  }
+  if ! _exec_write_file "$jail" "ssh-port" 644 "$content" || ! grep -qFx "port = $ports" "$jail" 2>/dev/null; then
+    _f2b_sync_restore || echo "警告：Fail2ban jail 端口同步失败且原配置/服务状态恢复未确认，请手动核对 $jail 与 fail2ban 服务。" >&2
+    return 1
+  fi
+  # 预检：配置语法不过不重启，恢复原样
+  if command -v fail2ban-client >/dev/null 2>&1 && ! fail2ban-client -t >/dev/null 2>&1; then
+    _f2b_sync_restore || echo "警告：Fail2ban 配置预检失败且原配置/服务状态恢复未确认，请手动核对 $jail 与 fail2ban 服务。" >&2
+    return 1
+  fi
+  # D7：原服务已停时成功路径不拉起——只验文件回读+语法预检+
+  # 仍确证已停，端口同步落盘即成功，下次启动自然加载新端口。
+  # 原状态 unknown 不猜：恢复原样返回未确认，绝不 restart 试探。
+  case "$was_active_state" in
+    no)
+      if ! command -v fail2ban-client >/dev/null 2>&1; then
+        _f2b_sync_restore || echo "警告：Fail2ban 客户端缺失无法预检且原配置/服务状态恢复未确认，请手动核对 $jail。" >&2
+        return 1
+      fi
+      if [ "$(_exec_service_active_state fail2ban)" != "no" ]; then
+        _f2b_sync_restore || echo "警告：Fail2ban 原已停但同步后状态变化且恢复未确认，请手动核对 fail2ban 服务。" >&2
+        return 1
+      fi
+      return 0 ;;
+    yes) ;;
+    *)
+      _f2b_sync_restore || echo "警告：Fail2ban 原运行状态无法确认且原配置/服务状态恢复未确认，请手动核对 $jail 与 fail2ban 服务。" >&2
+      return 1 ;;
+  esac
+  if ! systemctl restart fail2ban >/dev/null 2>&1; then
+    _f2b_sync_restore || echo "警告：Fail2ban 重启失败且原配置/服务状态恢复未确认，请手动核对 $jail 与 fail2ban 服务。" >&2
+    return 1
+  fi
+  command -v fail2ban-client >/dev/null 2>&1 || { _f2b_sync_restore; return 1; }
   want=$(printf '%s' "$ports" | tr ',' '\n' | sort -un | paste -sd, -)
   # restart 返回时服务已 active，但 fail2ban.sock 尚未就绪，
   # 立即查询必失败（Ubuntu 24.04 真机复现：首查 socket 不存在、
@@ -4754,6 +5065,7 @@ _exec_f2b_sync_jail_ports() { # ports_csv；0 已验证 1 未确认 2 无 jail
     fi
     [ "$_try" -lt 15 ] && sleep 1
   done
+  _f2b_sync_restore || echo "警告：Fail2ban jail 端口同步未验证且原配置/服务状态恢复未确认，请手动核对 $jail 与 fail2ban 服务。" >&2
   return 1
 }
 
@@ -4954,25 +5266,32 @@ step_ssh_port() {
     local _pre_rc
     if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
        || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then ufw_need_v6=yes; fi
-    _exec_ufw_allow_in_anywhere "$new_port" tcp; _pre_rc=$?
-    case "$_pre_rc" in
-      0) _EXEC_SSH_UFW_V4_PRE=yes ;;
-      1) _EXEC_SSH_UFW_V4_PRE=no ;;
-      3) _EXEC_STEP_STATE="blocked"; _exec_detail "新端口 $new_port/tcp IPv4 被更靠前 DENY/REJECT 遮蔽，改过去也连不上，已停止未改配置。先处理那条拒绝规则。"; return 2 ;;
+    case "$(_exec_ufw_allow_class "$new_port" tcp)" in
+      anywhere) _EXEC_SSH_UFW_V4_PRE=yes ;;
+      restricted-only) _EXEC_SSH_UFW_V4_PRE=restricted ;;
+      none) _EXEC_SSH_UFW_V4_PRE=no ;;
+      blocked) _EXEC_STEP_STATE="blocked"; _exec_detail "新端口 $new_port/tcp IPv4 被更靠前 DENY/REJECT 遮蔽，改过去也连不上，已停止未改配置。先处理那条拒绝规则。"; return 2 ;;
       *) _EXEC_STEP_STATE="blocked"; _exec_detail "新端口 $new_port/tcp IPv4 放行规则读不到（UFW 状态无法确认），读不到不等于无规则，已停止未改配置。先手动 ufw status numbered 核对。"; return 2 ;;
     esac
     if [ "$ufw_need_v6" = "yes" ]; then
-      _exec_ufw_allow_in_anywhere "$new_port" tcp v6only; _pre_rc=$?
-      case "$_pre_rc" in
-        0) _EXEC_SSH_UFW_V6_PRE=yes ;;
-        1) _EXEC_SSH_UFW_V6_PRE=no ;;
-        3) _EXEC_STEP_STATE="blocked"; _exec_detail "新端口 $new_port/tcp IPv6 被更靠前 DENY/REJECT 遮蔽，改过去 IPv6 连不上，已停止未改配置。先处理那条拒绝规则。"; return 2 ;;
+      case "$(_exec_ufw_allow_class "$new_port" tcp v6only)" in
+        anywhere) _EXEC_SSH_UFW_V6_PRE=yes ;;
+        restricted-only) _EXEC_SSH_UFW_V6_PRE=restricted ;;
+        none) _EXEC_SSH_UFW_V6_PRE=no ;;
+        blocked) _EXEC_STEP_STATE="blocked"; _exec_detail "新端口 $new_port/tcp IPv6 被更靠前 DENY/REJECT 遮蔽，改过去 IPv6 连不上，已停止未改配置。先处理那条拒绝规则。"; return 2 ;;
         *) _EXEC_STEP_STATE="blocked"; _exec_detail "新端口 $new_port/tcp IPv6 放行规则读不到，已停止未改配置。先手动 ufw status numbered 核对。"; return 2 ;;
       esac
     else
       _EXEC_SSH_UFW_V6_PRE="na"
     fi
-    if [ "$_EXEC_SSH_UFW_V4_PRE" = "yes" ] && { [ "$_EXEC_SSH_UFW_V6_PRE" = "yes" ] || [ "$_EXEC_SSH_UFW_V6_PRE" = "na" ]; }; then
+    # 一族来源限定、另一族无规则：ufw allow 会同时扩大受限族，停手
+    if { [ "$_EXEC_SSH_UFW_V4_PRE" = "restricted" ] && [ "$_EXEC_SSH_UFW_V6_PRE" = "no" ]; } \
+       || { [ "$_EXEC_SSH_UFW_V6_PRE" = "restricted" ] && [ "$_EXEC_SSH_UFW_V4_PRE" = "no" ]; }; then
+      _EXEC_STEP_STATE="blocked"
+      _exec_detail "新端口 $new_port/tcp 一族只有来源限定放行、另一族无放行，自动补放行会扩大受限族来源，已停止未改配置。先手动按族核对 ufw status numbered，保留限制或自行决定放宽。"
+      return 2
+    fi
+    if [ "$_EXEC_SSH_UFW_V4_PRE" != "no" ] && [ "$_EXEC_SSH_UFW_V6_PRE" != "no" ]; then
       ufw_preexisting=yes
     fi
     # 安全网撤销只删本次将新增的栈
@@ -4996,6 +5315,7 @@ step_ssh_port() {
       _ipt_st=$(_exec_iptables_state iptables "$new_port")
       case "$_ipt_st" in
         blocked) ipt_v4_drop=yes; _EXEC_SSH_IPT_V4_PRE=no ;;
+        restricted-only) ipt_v4_drop=yes; _EXEC_SSH_IPT_V4_PRE=restricted ;;
         allowed) ipt_v4_drop=yes; _EXEC_SSH_IPT_V4_PRE=yes ;;
         open) _EXEC_SSH_IPT_V4_PRE=na ;;
         *) if command -v nft >/dev/null 2>&1 && [ -n "$(_exec_nft_drop_chains)" ]; then _EXEC_SSH_IPT_V4_PRE=na;
@@ -5006,6 +5326,7 @@ step_ssh_port() {
       _ipt_st=$(_exec_iptables_state ip6tables "$new_port")
       case "$_ipt_st" in
         blocked) ipt_v6_drop=yes; _EXEC_SSH_IPT_V6_PRE=no ;;
+        restricted-only) ipt_v6_drop=yes; _EXEC_SSH_IPT_V6_PRE=restricted ;;
         allowed) ipt_v6_drop=yes; _EXEC_SSH_IPT_V6_PRE=yes ;;
         open) _EXEC_SSH_IPT_V6_PRE=na ;;
         *) if command -v nft >/dev/null 2>&1 && [ -n "$(_exec_nft_drop_chains)" ]; then _EXEC_SSH_IPT_V6_PRE=na;
@@ -5042,14 +5363,14 @@ step_ssh_port() {
     if [ "$ipt_v4_drop" = "yes" ]; then
       if [ "$_EXEC_SSH_IPT_V4_PRE" = "yes" ]; then
         _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_iptables_verify_cmd iptables "$new_port" allowed _fw)"
-      else
+      elif [ "$_EXEC_SSH_IPT_V4_PRE" = "no" ]; then
         _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_iptables_verify_cmd iptables "$new_port" absent _fw)"
       fi
     fi
     if [ "$ipt_v6_drop" = "yes" ]; then
       if [ "$_EXEC_SSH_IPT_V6_PRE" = "yes" ]; then
         _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_iptables_verify_cmd ip6tables "$new_port" allowed _fw)"
-      else
+      elif [ "$_EXEC_SSH_IPT_V6_PRE" = "no" ]; then
         _EXEC_SAFETY_FW_VERIFY_CMD="$_EXEC_SAFETY_FW_VERIFY_CMD; $(_exec_iptables_verify_cmd ip6tables "$new_port" absent _fw)"
       fi
     fi
@@ -5062,7 +5383,20 @@ step_ssh_port() {
     _EXEC_STEP_STATE="blocked"
     return 2
   fi
-  if [ "$fw_active" = "yes" ]; then
+  if ! _exec_safety_still_armed "$(_exec_ssh_state_file ssh-port)" 120; then
+    _EXEC_STEP_STATE="blocked"
+    _exec_detail "安全网 timer 未确认仍挂着或剩余时间不足，写入前已停手，没有修改配置"
+    _exec_ssh_safety_net_cancel "ssh-port" || true
+    return 2
+  fi
+  if [ "$fw_active" = "yes" ] && [ "$ufw_preexisting" = "yes" ]; then
+    if [ "${_EXEC_SSH_UFW_V4_PRE:-}" = "restricted" ] || [ "${_EXEC_SSH_UFW_V6_PRE:-}" = "restricted" ]; then
+      echo "新端口 $new_port 已有来源限定放行，保留原有限制，不补全来源放行扩大访问；新连接须从被允许来源验证。"
+    else
+      echo "新端口 $new_port 已有 UFW 放行，保留不算本次新增。"
+    fi
+    _exec_hist "ssh-port" "ufw-allow" "$new_port/tcp 原有放行保留（v4=${_EXEC_SSH_UFW_V4_PRE} v6=${_EXEC_SSH_UFW_V6_PRE}），未补全来源"
+  elif [ "$fw_active" = "yes" ]; then
     echo "UFW 已启用，先放行新端口 $new_port，避免改完连不上。"
     if ! ufw allow "$new_port/tcp"; then
       echo "UFW 放行新端口失败，这一步中止，SSH 配置未改。"
@@ -5105,7 +5439,9 @@ step_ssh_port() {
     _EXEC_SSH_FW_TYPE=iptables
     local _ipt_ok=yes
     if [ "$ipt_v4_drop" = "yes" ]; then
-      if [ "$_EXEC_SSH_IPT_V4_PRE" = "yes" ]; then
+      if [ "$_EXEC_SSH_IPT_V4_PRE" = "restricted" ]; then
+        echo "iptables（IPv4）新端口 $new_port 已有来源限定放行，保留限制不补全来源 ACCEPT；新连接须从被允许来源验证。"
+      elif [ "$_EXEC_SSH_IPT_V4_PRE" = "yes" ]; then
         echo "iptables（IPv4）已有 $new_port 放行规则，保留不算本次新增。"
       elif iptables -I INPUT -p tcp --dport "$new_port" -j ACCEPT 2>/dev/null; then
         # 插入即置标志：验证失败清理时也要删掉这条，不能漏清理
@@ -5120,7 +5456,9 @@ step_ssh_port() {
       fi
     fi
     if [ "$_ipt_ok" = "yes" ] && [ "$ipt_v6_drop" = "yes" ]; then
-      if [ "$_EXEC_SSH_IPT_V6_PRE" = "yes" ]; then
+      if [ "$_EXEC_SSH_IPT_V6_PRE" = "restricted" ]; then
+        echo "ip6tables（IPv6）新端口 $new_port 已有来源限定放行，保留限制不补全来源 ACCEPT；新连接须从被允许来源验证。"
+      elif [ "$_EXEC_SSH_IPT_V6_PRE" = "yes" ]; then
         echo "ip6tables（IPv6）已有 $new_port 放行规则，保留不算本次新增。"
       elif ip6tables -I INPUT -p tcp --dport "$new_port" -j ACCEPT 2>/dev/null; then
         _EXEC_SSH_IPT_V6_ADDED=yes; ufw_added=yes
@@ -5668,10 +6006,20 @@ _exec_ufw_ipv6_restore() {
   echo "警告：IPV6 配置恢复未验证（备份 ${bak:-无}），请手动核对 /etc/default/ufw 的 IPV6 设置。" >&2
   return 1
 }
-_EXEC_UFW_RULES_BAK_USER=""; _EXEC_UFW_RULES_BAK_USER6=""
+_EXEC_UFW_RULES_BAK_USER=""; _EXEC_UFW_RULES_BAK_USER6=""; _EXEC_UFW_RULES_BAK_DEF=""
+_EXEC_UFW_BOOT_WAS=""; _EXEC_UFW_WAS_ACTIVE=""
 _exec_ufw_rules_snapshot() {
-  # 启用前快照 user/user6 规则文件，回滚时精确恢复（不留本次新增规则）
-  _EXEC_UFW_RULES_BAK_USER=""; _EXEC_UFW_RULES_BAK_USER6=""
+  # 启用前快照 user/user6 规则文件+/etc/default/ufw（默认策略在
+  # 这里，D9）+开机自启原状，回滚时精确恢复（不留本次新增规则）
+  _EXEC_UFW_RULES_BAK_USER=""; _EXEC_UFW_RULES_BAK_USER6=""; _EXEC_UFW_RULES_BAK_DEF=""
+  _EXEC_UFW_BOOT_WAS=$(systemctl is-enabled ufw 2>/dev/null | head -n1)
+  case "$_EXEC_UFW_BOOT_WAS" in enabled|disabled|masked) ;; *) _EXEC_UFW_BOOT_WAS=unknown ;; esac
+  if [ -f "$(sysroot_path /etc/default/ufw)" ]; then
+    _exec_backup_or_stop "$(sysroot_path /etc/default/ufw)" "ufw-rules" || return 1
+    _EXEC_UFW_RULES_BAK_DEF="$_EXEC_BACKUP_RESULT"
+  else
+    _EXEC_UFW_RULES_BAK_DEF="none"
+  fi
   local f
   for f in user.rules user6.rules; do
     if [ -f "$(sysroot_path "/etc/ufw/$f")" ]; then
@@ -5697,10 +6045,40 @@ _exec_ufw_rules_restore() {
       ok=no
     fi
   done
-  _EXEC_UFW_RULES_BAK_USER=""; _EXEC_UFW_RULES_BAK_USER6=""
+  if [ -n "${_EXEC_UFW_RULES_BAK_DEF:-}" ]; then
+    if [ "$_EXEC_UFW_RULES_BAK_DEF" = "none" ]; then
+      rm -f "$(sysroot_path /etc/default/ufw)" 2>/dev/null
+      [ ! -e "$(sysroot_path /etc/default/ufw)" ] || ok=no
+    elif _exec_restore_file "$(sysroot_path /etc/default/ufw)" "$_EXEC_UFW_RULES_BAK_DEF" "ufw-rules"; then
+      [ "${_EXEC_RESTORE_VERIFIED:-}" = "yes" ] || ok=no
+    else
+      ok=no
+    fi
+  fi
+  # 恢复开机自启原状；masked 不自动 unmask，unknown 不猜
+  case "${_EXEC_UFW_BOOT_WAS:-}" in
+    enabled) systemctl enable ufw >/dev/null 2>&1; [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "enabled" ] || ok=no ;;
+    disabled) systemctl disable ufw >/dev/null 2>&1; [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "disabled" ] || ok=no ;;
+    masked) [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "masked" ] || ok=no ;;
+  esac
+  _EXEC_UFW_RULES_BAK_USER=""; _EXEC_UFW_RULES_BAK_USER6=""; _EXEC_UFW_RULES_BAK_DEF=""
   [ "$ok" = "yes" ]
 }
 _exec_ufw_rollback_disable() {
+  # D2：原 UFW 已启用/状态 unknown 时绝不 disable（会关掉用户原有
+  # 防火墙）；只恢复规则文件并明说。确证原未启用才关闭并验证。
+  if [ "${_EXEC_UFW_WAS_ACTIVE:-}" = "yes" ] || [ "${_EXEC_UFW_WAS_ACTIVE:-}" = "unknown" ]; then
+    if _exec_ufw_rules_restore; then
+      _EXEC_STEP_FAIL_CLASS="partial"
+      echo "UFW 原状态为 $([ "$_EXEC_UFW_WAS_ACTIVE" = yes ] && echo 已启用 || echo 无法确认)，未关闭 UFW，规则已恢复启用前原样；请手动核对 ufw status。"
+    else
+      _EXEC_STEP_FAIL_CLASS="unconfirmed"
+      echo "UFW 原状态为 $([ "$_EXEC_UFW_WAS_ACTIVE" = yes ] && echo 已启用 || echo 无法确认)，未关闭 UFW，规则恢复未完全确认；不要关当前窗口，手动核对 ufw status。"
+    fi
+    _exec_ufw_timer_cancel || true
+    _exec_ufw_ipv6_restore || true
+    return 0
+  fi
   # 先真关闭并验证，再恢复启用前规则、取消安全网；没验证前安全网留着兜底
   ufw disable >/dev/null 2>&1 || true
   if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
@@ -5731,12 +6109,28 @@ _exec_ufw_rollback_disable() {
 # 失败，2 无 systemd-run。unit 名记在 _EXEC_UFW_TIMER_UNIT。
 _EXEC_UFW_TIMER_UNIT=""
 _exec_ufw_timed_disable() {
-  local unit state hist restore_cmd
+  # 口径：调用方挂网前必须按实际 ufw status 写 _EXEC_UFW_WAS_ACTIVE
+  # （yes=原已启用/no=确证原未启用/unknown=读不到）。本函数只读
+  # 这一个值裁决：只有显式 no 才自动 disable；yes 不关闭；
+  # unknown/空/其他陈旧值一律按 unknown 不关闭，绝不把没写过
+  # 或上次事务残留的值当 no。
+  local unit state hist restore_cmd was_active="${_EXEC_UFW_WAS_ACTIVE:-unknown}"
+  case "$was_active" in yes|no|unknown) ;; *) was_active=unknown ;; esac
   _EXEC_UFW_TIMER_UNIT=""
   if ! _exec_has_systemd_run; then return 2; fi
   unit="vpsdazi-ufw-restore-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')-$$"
   hist="$(state_dir)/history.log"
-  restore_cmd="ufw disable; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$(state_dir)/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
+  local _fired="$(state_dir)/ufw-disable.state.${unit}.fired"
+  rm -f "$(state_dir)/ufw-disable.state".*.fired 2>/dev/null || true
+  # D2：原已启用/unknown 不 disable；确证原未启用才自动关闭。
+  # B3：触发先落 fired 标记，取消/核查能分辨已触发与未触发。
+  if [ "$was_active" = "yes" ]; then
+    restore_cmd="touch '$_fired' 2>/dev/null; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then _v=verified; rm -f '$(state_dir)/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动回退核验（原已启用不关闭）：%s\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
+  elif [ "$was_active" = "unknown" ]; then
+    restore_cmd="touch '$_fired' 2>/dev/null; _v=unverified; printf '%s|ufw|timed-restore-fired|自动回退未执行：UFW 原状态无法确认，不关闭\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" >> '$hist' 2>/dev/null || true"
+  else
+    restore_cmd="touch '$_fired' 2>/dev/null; ufw disable; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$(state_dir)/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
+  fi
   if ! systemd-run --collect --on-active=10min --unit="$unit" /bin/sh -c "$restore_cmd" >/dev/null 2>&1; then
     echo "警告：UFW 自动回退调度失败，没有安全网。"
     _exec_hist "ufw" "warn" "自动回退调度失败"
@@ -5750,19 +6144,24 @@ _exec_ufw_timed_disable() {
   fi
   # 落盘 state+回读核验（同 SSH 安全网）：失败停手取消 timer、不启用
   if ! _exec_safety_state_write "$(state_dir)/ufw-disable.state" "$unit" \
-      "$(( $(date +%s) + 600 ))" "$restore_cmd" "action=ufw disable"; then
+      "$(( $(date +%s) + 600 ))" "$restore_cmd" "action=ufw-restore" "was_active=$was_active"; then
     _EXEC_UFW_TIMER_UNIT=""
     _exec_safety_arm_abort "$unit" "ufw"
     return 1
   fi
-  _EXEC_UFW_TIMER_UNIT="$unit"
-  if _exec_safety_boot_install; then
-    echo "安全网已启动并验证存在（含开机检查）：10 分钟后会自动关闭 UFW。"
-  else
-    _EXEC_SAFETY_NET_UNVERIFIED="yes"
-    echo "安全网已启动并验证存在，但开机检查未验证：10 分钟内不要重启机器，重启后自动关闭可能不执行。"
+  if ! _exec_safety_boot_install; then
+    _EXEC_UFW_TIMER_UNIT=""
+    _exec_safety_arm_abort "$unit" "ufw" "安全网开机检查未验证（重启后自动关闭可能不执行）"
+    [ "${_EXEC_SSH_TIMER_CANCELLED:-}" = "yes" ] && rm -f "$(state_dir)/ufw-disable.state" 2>/dev/null
+    return 1
   fi
-  _exec_hist "ufw" "timed-restore" "10 分钟自动关闭 UFW 已调度并验证（$unit）"
+  _EXEC_UFW_TIMER_UNIT="$unit"
+  case "$was_active" in
+    yes) echo "安全网已启动并验证存在（含开机检查）：UFW 原已启用，10 分钟后只核验仍启用、不关闭。" ;;
+    no) echo "安全网已启动并验证存在（含开机检查）：10 分钟后会自动关闭 UFW。" ;;
+    *) echo "安全网已启动并验证存在（含开机检查）：UFW 原状态无法确认，10 分钟后不自动关闭，只记录未执行。" ;;
+  esac
+  _exec_hist "ufw" "timed-restore" "UFW 限时回退已调度并验证（$unit，原状态 $was_active）"
   return 0
 }
 
@@ -5859,7 +6258,7 @@ _exec_ufw_saved_anomalies() { # ssh_ports_csv [status_out]
     _ssh_deny=$(printf '%s\n' "$status_out" | awk -v ports=",$ports," '
       { line=$0; sub(/[[:space:]]#.*$/, "", line); $0=line
         sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", line); $0=line
-        act=""; for (i=1;i<=NF;i++) if ($i=="DENY" || $i=="REJECT") { act=$i; if ($(i+1)=="OUT") act=""; break }
+        act=""; for (i=1;i<=NF;i++) if ($i=="DENY" || $i=="REJECT") { act=$i; if ($(i+1)=="OUT" || $(i+1)=="FWD") act=""; break }
         if (act=="") next
         tgt=$1; sub(/\/(tcp|udp)$/, "", tgt)
         if (tgt=="OpenSSH" || tgt=="ssh") tgt="22"
@@ -6029,6 +6428,9 @@ _exec_step6_target_ok() {
   if [ "$(_d D_SSH_MATCH unknown)" = "yes" ]; then
     _EXEC_TARGET_REASON="SSH 有 Match 块改认证项，全局值评估不了每用户实际方式"; return 1
   fi
+  if [ "$(_d D_SSH_MATCH unknown)" = "unknown" ]; then
+    _EXEC_TARGET_REASON="SSH Match/外部 Include 证据不完整，无法确认没有 Match 改认证项，不当已符合"; return 1
+  fi
   if [ "$(_d D_SSH_PASSWORD unknown)" != "no" ]; then
     _EXEC_TARGET_REASON="密码登录未确认关闭（检测 $(_exec_zh "$(_d D_SSH_PASSWORD unknown)")）"; return 1
   fi
@@ -6084,6 +6486,9 @@ _exec_step7_target_ok() {
   elif [ "$rc" -eq 2 ]; then
     _EXEC_TARGET_REASON="SSH 放行无法确认，不当已符合${_EXEC_ENTRY_DOCKER_NOTE:+。$_EXEC_ENTRY_DOCKER_NOTE}"
     return 1
+  elif [ "$rc" -eq 3 ]; then
+    _EXEC_TARGET_REASON="SSH ${_EXEC_UFW_SSH_RESTRICTED}/tcp 只有来源限定放行，保留限制不补全来源；不当 anywhere 已符合，须从被允许来源新连接验证${_EXEC_ENTRY_DOCKER_NOTE:+。$_EXEC_ENTRY_DOCKER_NOTE}"
+    return 1
   fi
   local old_ifs="${IFS-$' \t\n'}"; IFS=','
   # shellcheck disable=SC2206
@@ -6096,7 +6501,10 @@ _exec_step7_target_ok() {
       0) ;;
       3) _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH $p/tcp 被更靠前 DENY/REJECT 遮蔽，新连接会被拦，有失联风险"; return 1 ;;
       2) _EXEC_TARGET_REASON="SSH $p/tcp 放行规则读不到"; return 1 ;;
-      *) _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH $p/tcp 无入站 ALLOW Anywhere，新连接会被拦，有失联风险"; return 1 ;;
+      *) if [ "$(_exec_ufw_allow_class "$p" tcp)" = "restricted-only" ]; then
+           _EXEC_TARGET_REASON="SSH $p/tcp 只有来源限定放行，保留限制不补全来源；须从被允许来源新连接验证"; return 1
+         fi
+         _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH $p/tcp 无入站 ALLOW Anywhere，新连接会被拦，有失联风险"; return 1 ;;
     esac
     if [ "$ipv6_cfg" = "yes" ] || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then
       _exec_ufw_allow_in_anywhere "$p" tcp v6only; rc=$?
@@ -6145,33 +6553,48 @@ EOF
   n=$(( n & mask ))
   printf '%d.%d.%d.%d/%d\n' $(( (n>>24)&255 )) $(( (n>>16)&255 )) $(( (n>>8)&255 )) $(( n&255 )) "$bits"
 }
-_exec_f2b_ignoreip_verified() { # expected_tokens...
+_exec_f2b_ignoreip_verified() { # expected_tokens...；集合相等才过（D6）
   local eff tok resolved eff_norm e
   eff=$(_exec_f2b_effective_ignoreip) || return 1
   [ -n "$eff" ] || return 1
   eff_norm=""
-  for e in $eff; do eff_norm="$eff_norm
-$(_exec_cidr_network "$e")"; done
+  for e in $eff; do
+    e=$(_exec_cidr_network "$e")
+    case "
+$eff_norm
+" in *"
+$e
+"*) ;; *) eff_norm="${eff_norm:+$eff_norm
+}$e" ;; esac
+  done
   for tok in "$@"; do
     [ -n "$tok" ] || continue
-    if printf '%s\n' "$eff_norm" | grep -Fxq "$(_exec_cidr_network "$tok")"; then continue; fi
+    local _norm
+    _norm=$(_exec_cidr_network "$tok")
+    if printf '%s\n' "$eff_norm" | grep -Fxq "$_norm"; then
+      eff_norm=$(printf '%s\n' "$eff_norm" | grep -Fxv "$_norm")
+      continue
+    fi
     case "$tok" in
       *[!A-Za-z0-9._-]*|'') return 1 ;;
       *)
         resolved=$(getent hosts "$tok" 2>/dev/null | awk '{print $1}')
         [ -n "$resolved" ] || return 1
-        # 多 IP 逐个试：首个不匹配不能定生死，任一匹配才算（标志变量）
         local _found=0 _ip
         while IFS= read -r _ip; do
           [ -n "$_ip" ] || continue
-          if printf '%s\n' "$eff_norm" | grep -Fxq "$(_exec_cidr_network "$_ip")"; then _found=1; break; fi
+          if printf '%s\n' "$eff_norm" | grep -Fxq "$(_exec_cidr_network "$_ip")"; then
+            eff_norm=$(printf '%s\n' "$eff_norm" | grep -Fxv "$(_exec_cidr_network "$_ip")")
+            _found=1
+          fi
         done <<EOF2
 $resolved
 EOF2
         [ "$_found" -eq 1 ] || return 1 ;;
     esac
   done
-  return 0
+  # 生效值多出期望之外的白名单 = 扩大，集合不等不过
+  [ -z "$(printf '%s' "$eff_norm" | tr -d '[:space:]')" ]
 }
 _exec_step9_target_ok() {
   _EXEC_TARGET_REASON=""
@@ -6215,8 +6638,21 @@ _exec_step9_target_ok() {
     ig=$(sed -n 's/^ignoreip = //p' "$conf" | head -n1)
     # shellcheck disable=SC2086
     if [ -n "$ig" ] && ! _exec_f2b_ignoreip_verified $ig; then
-      _EXEC_TARGET_REASON="ignoreip未确认包含配置里的地址（$ig）"; return 1
+      _EXEC_TARGET_REASON="ignoreip与生效值集合不一致（配置 $ig）"; return 1
     fi
+  fi
+  # B5：封禁后端必须真验证能生效，unknown/contradicted 不当已符合
+  local _ba="" _ba_state
+  if [ "$jail_ours" = "1" ]; then
+    _ba=$(sed -n 's/^banaction = //p' "$conf" | head -n1 | sed 's/\[.*$//;s/[[:space:]]*$//')
+  fi
+  [ -n "$_ba" ] || _ba=$(_exec_f2b_actions | head -n1)
+  if [ -z "$_ba" ]; then
+    _EXEC_TARGET_REASON="Fail2ban 封禁动作读不到，无法确认封禁能生效"; return 1
+  fi
+  _ba_state=$(_exec_f2b_banaction_state "$_ba")
+  if [ "$_ba_state" != "verified" ]; then
+    _EXEC_TARGET_REASON="Fail2ban 封禁方式 $_ba 未验证能生效（状态 $(_exec_zh "$_ba_state")），不当已符合"; return 1
   fi
   return 0
 }
@@ -6224,23 +6660,41 @@ _exec_step9_target_ok() {
 # 已保存 UFW 规则单族状态（user.rules/user6.rules 的 tuple 行）：
 # anywhere=全来源放行，restricted=来源/目标限定放行，
 # blocked=全来源拒绝在前，none=无相关规则。首条相关 tuple 裁决。
+# covering 判定与 commands 分类器同口径：范围（8000:8010）、
+# 多端口（22,80）、dport=any 都覆盖目标端口——范围/多端口的
+# 受限规则判 restricted，绝不判 none 后补全来源 anywhere。
 _exec_ufw_saved_acl_state() { # file port proto
   local f="$1"
   [ -f "$f" ] || { echo none; return 0; }
+  [ -r "$f" ] || { echo unknown; return 0; }
   # 真机 tuple：### tuple ### allow tcp 22 ::/0 any ::/0 OpenSSH - in
   # （应用名在 src 后、dir 前，dir 可带 _接口 后缀如 in_eth0）；
   # 普通规则无应用字段 dir 紧跟 src。旧式 allow OpenSSH ::/0 any
   # ::/0 in 一并认。全来源须 dst/src 都是 any、sport=any、dir 恰
   # 为 in（带接口=受限，out/fwd 与入站无关跳过）。
   awk -v port="$2" -v proto="$3" '
+    function covers(dport,   n,parts,rp,i,seg) {
+      if (dport=="any") return 1
+      if (dport ~ /^[0-9]+$/) return (dport+0==port+0)
+      if (dport ~ /^[0-9]+:[0-9]+$/) { split(dport, parts, ":"); return (parts[1]+0<=port+0 && port+0<=parts[2]+0) }
+      if (dport ~ /,/) {
+        n=split(dport, parts, ",")
+        for (i=1;i<=n;i++) {
+          seg=parts[i]
+          if (seg ~ /^[0-9]+$/ && seg+0==port+0) return 1
+          if (seg ~ /^[0-9]+:[0-9]+$/) { split(seg, rp, ":"); if (rp[1]+0<=port+0 && port+0<=rp[2]+0) return 1 }
+        }
+      }
+      return 0
+    }
     $1=="###" && $2=="tuple" && $3=="###" {
       act=$4; dst=""; src=""; dir=""; sport=""
       if (($5=="OpenSSH" || $5=="ssh") && port==22 && proto=="tcp") {
         dst=$6; sport=$7; src=$8; dir=$9
-      } else if (($5==proto || $5=="any") && $6==port) {
+      } else if (($5==proto || $5=="any") && covers($6)) {
         dst=$7; sport=$8; src=$9
         if ($10=="in" || $10=="out" || $10=="fwd" || $10 ~ /^(in|out|fwd)_/) dir=$10
-        else dir=$12
+        else dir=$NF
       } else next
       if (dir=="out" || dir=="fwd" || dir ~ /^(out|fwd)_/) next
       anywhere = (dir=="in") && (sport=="any") && \
@@ -6251,7 +6705,7 @@ _exec_ufw_saved_acl_state() { # file port proto
         print "restricted"; found=1; exit
       }
     }
-    END { if (!found) print "none" }' "$f" 2>/dev/null || echo none
+    END { if (!found) print "none" }' "$f" 2>/dev/null || echo unknown
 }
 
 # 模块 2 UFW：已开不关、只提示放行必要关不必要（不动规则）；
@@ -6282,10 +6736,19 @@ step_ufw() {
   _exec_ssh_snapshot_peers "$ports"
   status=""
   command -v ufw >/dev/null 2>&1 && status=$(LC_ALL=C ufw status 2>/dev/null | head -n 1)
+  # D2 三态：实际 status 裁决，读不到=unknown 不被检测值降级；
+  # ufw 未安装确证未启用。unknown 不启用不关闭，fail-closed。
   case "$status" in
-    *"Status: active"*) was_active=1 ;;
-    *"Status: inactive"*) was_active=0 ;;
-    *) [ "$(_d D_FW unknown)" = "ufw-active" ] && was_active=1 ;;
+    *"Status: active"*) was_active=1; _EXEC_UFW_WAS_ACTIVE=yes ;;
+    *"Status: inactive"*) was_active=0; _EXEC_UFW_WAS_ACTIVE=no ;;
+    *)
+      if command -v ufw >/dev/null 2>&1; then
+        _EXEC_UFW_WAS_ACTIVE=unknown
+        _EXEC_STEP_STATE="blocked"
+        _exec_detail "UFW 实际状态读不到（检测 $(_exec_zh "$(_d D_FW unknown)")），无法确认原状态，不启用也不关闭防误关原有防火墙；手动 ufw status 核对后再重跑"
+        return 2
+      fi
+      was_active=0; _EXEC_UFW_WAS_ACTIVE=no ;;
   esac
   if [ "$was_active" -eq 1 ]; then
     local _rules _ipv6
@@ -6432,6 +6895,13 @@ step_ufw() {
     _exec_detail "没有可信的限时自动回退安全网，拒绝启用 UFW（已尝试恢复 IPV6 原配置，恢复结果以上面输出为准，未验证时按警告手动核对）；先确认云控制台救援可用再人工启用"
     return 2
   fi
+  if ! _exec_safety_still_armed "$(state_dir)/ufw-disable.state" 120; then
+    _exec_ufw_ipv6_restore || true
+    _EXEC_STEP_STATE="blocked"
+    _exec_detail "安全网 timer 未确认仍挂着或剩余时间不足，写入前已停手，没有启用 UFW"
+    _exec_ufw_timer_cancel || true
+    return 2
+  fi
   # 顺序：先放行所选清单，再默认策略，最后启用。
   # allow_list 每条带协议 "端口/tcp|udp"：SSH 只 tcp，80/443 只
   # tcp，保留业务按各自协议；重复项去重（如 SSH 本身在 443）。
@@ -6480,6 +6950,9 @@ step_ufw() {
     _acl_v6=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user6.rules)" "$_saved_port" "$_saved_proto")
     _acl_states+=("$_acl_v4/$_acl_v6")
     case "$_acl_v4/$_acl_v6" in
+      *unknown*)
+        _acl_anomalies="${_acl_anomalies:+$_acl_anomalies、}$p 已保存规则读不到（IPv4:$_acl_v4 IPv6:$_acl_v6），未补放行，须新连接验证"
+        ;;
       *restricted*|*blocked*)
         _exec_print_dim "端口 $p 已有来源限制或拒绝规则（IPv4:$_acl_v4 IPv6:$_acl_v6），保留原访问限制，不扩大来源范围。" 2
         _acl_anomalies="${_acl_anomalies:+$_acl_anomalies、}$p 保留来源限制（IPv4:$_acl_v4 IPv6:$_acl_v6），未补全来源放行，须新连接验证"
@@ -6522,7 +6995,8 @@ step_ufw() {
     _exec_hist "ufw" "rollback" "默认策略失败，恢复结果：$_EXEC_STEP_FAIL_CLASS，stderr：$_ufw_err"
     return 1
   fi
-  systemctl enable ufw >/dev/null 2>&1 || true
+  local _boot_enable_ok=yes
+  systemctl enable ufw >/dev/null 2>&1 || _boot_enable_ok=no
   if ! _ufw_err=$(ufw --force enable 2>&1 >/dev/null); then
     _exec_ufw_rollback_disable
     _exec_detail "启用 UFW 失败，已关闭并验证（$_EXEC_STEP_FAIL_CLASS）。UFW 原始报错：${_ufw_err:-无输出}。下一步：常见是规则文件损坏或内核模块缺失，先按报错修好再重跑这步，不要反复强开"
@@ -6543,7 +7017,7 @@ step_ufw() {
   local _acl_idx=0
   for p in "${_orig_allow[@]}"; do
     case "${_acl_states[$_acl_idx]:-}" in
-      *restricted*|*blocked*) ;;
+      *restricted*|*blocked*|*unknown*) ;;
       *)
         if ! _exec_ufw_allow_in_anywhere "${p%/*}" "${p#*/}"; then
           _exec_ufw_rollback_disable
@@ -6585,8 +7059,9 @@ step_ufw() {
     deny|reject) _anomalies="${_anomalies:+$_anomalies、}出站默认不是放行（$_def_out），机器往外连可能受影响" ;;
     *) _anomalies="${_anomalies:+$_anomalies、}出站默认策略读不到" ;;
   esac
-  if [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "enabled" ]; then
-    _anomalies="${_anomalies:+$_anomalies、}UFW 开机自启未确认（重启后可能不启用）"
+  local _boot_anomaly=""
+  if [ "$_boot_enable_ok" != "yes" ] || [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "enabled" ]; then
+    _boot_anomaly="UFW 开机自启未设上（当前 $(systemctl is-enabled ufw 2>/dev/null | head -n1)，重启后可能不启用；搭子不自动 unmask，如被 mask 请手动 systemctl unmask ufw 后再 systemctl enable ufw）"
   fi
   # 已保存规则异常（DENY/REJECT、before/after 自定义拦截、来源
   # 限定拒绝覆盖 SSH）：命中保留安全网走第二连接，不自动生效
@@ -6616,6 +7091,18 @@ step_ufw() {
     *) _choice_zh="$_ufw_choice" ;;
   esac
   _exec_hist "ufw" "enable" "$_choice_zh：$_allow_summary，默认拒绝入站"
+  if [ -z "$_anomalies" ] && [ -n "$_boot_anomaly" ]; then
+    # F2：只有开机自启没设上——降 partial、如实警告、取消安全网
+    # 快速返回，不为自启问题保留安全网拖住入口验证。取消失败
+    # 必须明说警告：timer 还在，10 分钟后可能自动关闭 UFW。
+    local _timer_cancel_note=""
+    _exec_ufw_timer_cancel || _timer_cancel_note="；警告：取消安全网未确认，10 分钟后可能自动关闭 UFW，不要关当前窗口，先确认 SSH 能登录"
+    _EXEC_STEP_STATE="unknown"; _EXEC_STEP_FAIL_CLASS="partial"
+    _exec_detail "UFW 已启用且本机规则核验通过，但$_boot_anomaly$_timer_cancel_note。本次标部分完成，不冒充全通过。"
+    _EXEC_UFW_RULES_BAK_USER=""; _EXEC_UFW_RULES_BAK_USER6=""; _EXEC_UFW_RULES_BAK_DEF=""
+    return 0
+  fi
+  [ -n "$_boot_anomaly" ] && _anomalies="${_anomalies:+$_anomalies、}$_boot_anomaly"
   if [ -z "$_anomalies" ]; then
     # 正常路径零次新登录：本机规则核验全过即取消安全网正式生效
     if _exec_ufw_timer_cancel; then
@@ -6751,12 +7238,12 @@ _exec_f2b_banaction_state() { # banaction
   printf '%s' "$state"
 }
 
-# 已有 ignoreip ignoreip合并：按段解析，只认 [DEFAULT] 与 [sshd]
-# 两段（其他 jail 的 ignoreip 不串进来），按 fail2ban 覆盖序
+# 已有 ignoreip 有效值：按段解析，只认 [DEFAULT] 与 [sshd] 两段
+# （其他 jail 的 ignoreip 不串进来），按 fail2ban 覆盖序
 # （jail.conf -> jail.d/*.conf -> jail.local -> jail.d/*.local）
-# 每段后写覆盖先写，最后两段取并集去重——我们写进 [sshd] 的
-# ignoreip 会覆盖 [DEFAULT]，不合并就会丢掉 DEFAULT 的ignoreip。
-# 支持逗号分隔、行尾注释、缩进续行。输出空格分隔原始 token。
+# 每段后写覆盖先写；[sshd] 有值时它覆盖 [DEFAULT]，取有效值
+# 本身，绝不两段取并集——并集会把已被覆盖掉的白名单重新加回，
+# 扩大白名单（D6）。支持逗号分隔、行尾注释、缩进续行。
 _exec_f2b_ignoreip_merged() {
   local _f _def="" _sshd="" _pair _sec _val
   for _f in "$(sysroot_path /etc/fail2ban/jail.conf)" \
@@ -6794,7 +7281,9 @@ $(awk '
 ' "$_f" 2>/dev/null)
 EOF
   done
-  printf '%s %s' "$_def" "$_sshd" | tr ',' ' ' | awk '
+  local _eff="$_sshd"
+  [ -n "$_eff" ] || _eff="$_def"
+  printf '%s' "$_eff" | tr ',' ' ' | awk '
     { for (i=1;i<=NF;i++) if (!seen[$i]++) out=out (out ? " " : "") $i }
     END { printf "%s", out }'
 }
@@ -6862,6 +7351,23 @@ step_fail2ban() {
     was_active_state="yes"
   fi
   [ "$was_active_state" = "yes" ] && was_active=1
+  # F5 前置门（确认前、已符合判定前）：fail2ban 已被 mask（运行时/
+  # 持久/符号链接三来源）时不自动 unmask、不建归属事务，明说手动
+  # 解除命令后重跑。active+masked 也拦：正在跑不等于重启/自启
+  # 能过，文案同样给 unmask 命令，不标已符合蒙混。
+  local _f2b_masked_pre=no
+  [ "$(systemctl is-enabled fail2ban 2>/dev/null | head -n1)" = "masked" ] && _f2b_masked_pre=yes
+  [ "$(readlink "$(sysroot_path /etc/systemd/system/fail2ban.service)" 2>/dev/null)" = "/dev/null" ] && _f2b_masked_pre=yes
+  [ "$(readlink "$(sysroot_path /run/systemd/system/fail2ban.service)" 2>/dev/null)" = "/dev/null" ] && _f2b_masked_pre=yes
+  if [ "$_f2b_masked_pre" = "yes" ]; then
+    _EXEC_STEP_STATE="blocked"
+    if [ "$was_active_state" = "yes" ]; then
+      _exec_detail "Fail2ban 正在运行但服务已被 mask（屏蔽）：重启和开机自启会被拦，搭子不自动解除、不标已符合。确认要继续后手动执行：systemctl unmask fail2ban.service，再重跑这步"
+    else
+      _exec_detail "Fail2ban 服务已被 mask（屏蔽），搭子不自动解除。确认要启用后手动执行：systemctl unmask fail2ban.service，再重跑这步"
+    fi
+    return 2
+  fi
   conf=$(sysroot_path /etc/fail2ban/jail.d/vpsdazi-sshd.local)
   if [ -f "$conf" ]; then
     jail_port=$(sed -n 's/^port = //p' "$conf" | head -n 1 | tr -d ' ' | sed 's/^ssh$/22/;s/,ssh,/,22,/g;s/^ssh,/22,/;s/,ssh$/,22/')
@@ -6872,8 +7378,14 @@ step_fail2ban() {
       jail_bantime=$(sed -n 's/^bantime = //p' "$conf" | head -n 1 | tr -d ' ')
     fi
   fi
-  if [ "$(_d D_FW unknown)" = "ufw-active" ] || { command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; }; then
-    banaction="ufw"  # D_FW=ufw-active 为主判
+  # C6：D_FW 与实际 ufw status 互验，检测说 ufw-active 但实际没
+  # 启用时不选 ufw 后端（封禁落不了地），按实际重新判。
+  local _ufw_actual=no
+  if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
+    _ufw_actual=yes
+  fi
+  if [ "$_ufw_actual" = "yes" ]; then
+    banaction="ufw"
   elif [ "$(_d D_FW unknown)" = "nftables" ]; then
     banaction="nftables-multiport"
   elif [ "$(_d D_FW unknown)" = "iptables" ]; then
@@ -6892,9 +7404,13 @@ step_fail2ban() {
   fi
   # 已有自管 jail 的 banaction 是实际封禁后端，不按全新机器重新猜，
   # 否则已符合判定会因后端对不上误报、还可能改掉正在工作的后端。
+  # 例外（C6 死局）：旧值 ufw 但 UFW 实际未启用时后端落不了地，
+  # 用上面按实际状态新判的 banaction，不拿 contradicted 当通用门。
   if [ "$jail_ours" = "1" ]; then
     local _jail_ba; _jail_ba=$(sed -n 's/^banaction = //p' "$conf" | head -n1 | sed 's/\[.*$//;s/[[:space:]]*$//')
-    [ -n "$_jail_ba" ] && banaction="$_jail_ba"
+    if [ -n "$_jail_ba" ] && ! { [ "$_jail_ba" = "ufw" ] && [ "$_ufw_actual" != "yes" ]; }; then
+      banaction="$_jail_ba"
+    fi
   fi
   if [ "$(_d D_FAIL2BAN unknown)" = "active" ]; then
     local jail_status_ok=no effective_port="" covers=yes pp
@@ -6903,7 +7419,7 @@ step_fail2ban() {
       # 逐动作查有效端口（默认 jail 写 port = ssh，映射为 22 再校验覆盖）
       effective_port=$(_exec_f2b_effective_ports)
     fi
-    [ -n "$effective_port" ] || effective_port="$jail_port"
+    # B5：有效端口读不到就是 unknown，不回退到 jail 文件值冒充生效
     if [ -z "$effective_port" ]; then
       covers=unknown
     else
@@ -6927,8 +7443,8 @@ step_fail2ban() {
       if [ -n "$_conf_ig" ] && ! _exec_f2b_ignoreip_verified $_conf_ig; then _params_ok=no; fi
     fi
     local _f2b_ba_state="unknown"
-    [ "$jail_ours" = "1" ] && _f2b_ba_state=$(_exec_f2b_banaction_state "$banaction")
-    if [ "$jail_status_ok" = "yes" ] && [ "$covers" = "yes" ] && [ "$_params_ok" = "yes" ] && [ "$_f2b_ba_state" != "contradicted" ] && \
+    _f2b_ba_state=$(_exec_f2b_banaction_state "$banaction")
+    if [ "$jail_status_ok" = "yes" ] && [ "$covers" = "yes" ] && [ "$_params_ok" = "yes" ] && [ "$_f2b_ba_state" = "verified" ] && \
        { [ "$jail_ours" != "1" ] || { [ "$jail_port" = "$port_csv" ] && [ "$jail_maxretry" = "10" ] && [ "$jail_findtime" = "600" ] && [ "$jail_bantime" = "3600" ]; }; }; then
       if [ "$_f2b_enabled" != "enabled" ]; then
         # 在跑但没设开机自启：补上自启并验证，不冒充已符合
@@ -7165,7 +7681,7 @@ ignorecache =
   if [ "$_f2b_ok" != "yes" ]; then
     _exec_restore_file "$conf" "$backup" "fail2ban"
     local _f2b_restore_svc=no
-    if _exec_f2b_restore_service "$was_active_state" "$was_enabled" "$([ "$was_active_state" = "yes" ] && echo restart)"; then
+    if _exec_f2b_restore_service "$was_active_state" "$was_enabled" "$([ "$was_active_state" = "yes" ] && echo yes)"; then
       _f2b_restore_svc=yes
       # 原本运行中还要验 jail 真加载，不只进程 active
       if [ "$was_active_state" = "yes" ] && ! fail2ban-client status sshd >/dev/null 2>&1; then
@@ -7209,9 +7725,17 @@ ignorecache =
     echo '存在已有自定义防误封策略或未能设置临时保护，未覆盖原策略。'
   fi
   if [ -n "$session_ip" ]; then
-    _exec_detail "Fail2ban 已启用：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败封 1 小时，封禁方式 $banaction 已验证能生效：$(_exec_zh "$_f2b_ba_state2")；当前会话 IP $session_ip 不写进永久白名单，白名单 ${f2b_ignoreip:-127.0.0.0/8 ::1}"
+    if [ "$_f2b_ba_state2" = "verified" ]; then
+      _exec_detail "Fail2ban 已启用：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败封 1 小时，封禁方式 $banaction 已验证能生效；当前会话 IP $session_ip 不写进永久白名单，白名单 ${f2b_ignoreip:-127.0.0.0/8 ::1}"
+    else
+      _exec_detail "Fail2ban 已启用但封禁方式 $banaction 未能验证能生效（状态 $(_exec_zh "$_f2b_ba_state2")）：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败封 1 小时；当前会话 IP $session_ip 不写进永久白名单，白名单 ${f2b_ignoreip:-127.0.0.0/8 ::1}"
+    fi
   else
-    _exec_detail "Fail2ban 已启用（开机自启：$(_exec_zh "$_f2b_enabled2")）：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败封 1 小时，封禁方式 $banaction 已验证能生效：$(_exec_zh "$_f2b_ba_state2")，ignoreip ${f2b_ignoreip:-127.0.0.0/8 ::1}（查看 fail2ban-client status sshd / get sshd actions）"
+    if [ "$_f2b_ba_state2" = "verified" ]; then
+      _exec_detail "Fail2ban 已启用（开机自启：$(_exec_zh "$_f2b_enabled2")）：保护 SSH 实际端口 $port_csv，10 分钟内 10 次失败封 1 小时，封禁方式 $banaction 已验证能生效，ignoreip ${f2b_ignoreip:-127.0.0.0/8 ::1}（查看 fail2ban-client status sshd / get sshd actions）"
+    else
+      _exec_detail "Fail2ban 已启用（开机自启：$(_exec_zh "$_f2b_enabled2")）但封禁方式 $banaction 未能验证能生效（状态 $(_exec_zh "$_f2b_ba_state2")），ignoreip ${f2b_ignoreip:-127.0.0.0/8 ::1}（查看 fail2ban-client status sshd / get sshd actions）"
+    fi
   fi
   return 0
 }
@@ -7341,13 +7865,15 @@ _exec_f2b_enabled_snapshot_state() {
   fi
 }
 # Fail2ban 双维还原：active 与 enabled 独立四象限，只 stop 不 disable
-# 会留开机自启。unknown 维不动不猜、整体未验证。restart=yes 时
+# 会留开机自启。unknown 维不动不猜、整体未验证。第三参 restart=yes 时
 # active 维强制重启加载已还原配置。双维复读都对才返回 0。
-_exec_f2b_restore_service() { # was_active(yes/no/unknown) was_enabled(enabled/disabled/unknown) [restart]
+_exec_f2b_restore_service() { # was_active(yes/no/unknown) was_enabled(enabled/disabled/unknown) [restart=yes]
+  # 第三参口径统一：yes=强制重启加载已还原配置（旧写法 restart
+  # 同义兼容），空=只在未运行时拉起。调用方一律传 yes。
   local want_active="$1" want_enabled="$2" restart="${3:-}" ok=yes try=0
   case "$want_active" in
     yes)
-      if [ "$restart" = "yes" ] || [ "$(_exec_service_active_state fail2ban)" != "yes" ]; then
+      if [ "$restart" = "yes" ] || [ "$restart" = "restart" ] || [ "$(_exec_service_active_state fail2ban)" != "yes" ]; then
         systemctl restart fail2ban >/dev/null 2>&1 || true
         while [ "$try" -lt 8 ] && [ "$(_exec_service_active_state fail2ban)" != "yes" ]; do
           try=$((try + 1)); sleep 1
@@ -7437,6 +7963,7 @@ EOF
     printf 'mode=%s\n' "$(_exec_mode_name)"
     printf 'ssh_ports=%s\n' "$(_d D_SSH_PORTS unknown)"
     printf 'ufw_enabled=%s\n' "$(_exec_ufw_enabled_state)"
+    printf 'ufw_boot_enabled=%s\n' "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" 
     printf 'fail2ban_active=%s\n' "$(_exec_service_active_state fail2ban)"
     printf 'fail2ban_enabled=%s\n' "$(_exec_f2b_enabled_snapshot_state)"
     printf 'apt_daily_timer=%s\n' "$(_exec_timer_enabled_state apt-daily.timer)"
@@ -7834,6 +8361,11 @@ _exec_snapshot_preview() { # dir；只读预览将恢复/删除/不变
     esac
   done < "$dir/manifest.tsv"
   echo "  服务状态一并恢复：UFW $(case "$(_exec_snapshot_meta "$dir" ufw_enabled)" in yes) echo 已启用 ;; no) echo 未启用 ;; *) echo 无法确认 ;; esac)、Fail2ban $(case "$(_exec_snapshot_meta "$dir" fail2ban_active)" in yes) echo 运行中 ;; no) echo 未运行 ;; *) echo 无法确认 ;; esac)/$(case "$(_exec_snapshot_meta "$dir" fail2ban_enabled)" in enabled) echo 开机自启 ;; disabled) echo 未设自启 ;; *) echo 自启无法确认 ;; esac)、自动更新定时器 $(case "$(_exec_snapshot_meta "$dir" apt_daily_timer)" in enabled) echo 启用 ;; disabled) echo 停用 ;; *) echo 无法确认 ;; esac)/$(case "$(_exec_snapshot_meta "$dir" apt_daily_upgrade_timer)" in enabled) echo 启用 ;; disabled) echo 停用 ;; *) echo 无法确认 ;; esac)（无法确认的项不动并明说）。"
+  local _snap_ports _cur_ports
+  _snap_ports=$(_exec_snapshot_meta "$dir" ssh_ports); _cur_ports=$(_d D_SSH_PORTS unknown)
+  if [ "$_snap_ports" != "$_cur_ports" ]; then
+    _exec_print_danger "入口将变：SSH 端口将从当前 $_cur_ports 恢复为快照的 $_snap_ports。云安全组/外部防火墙必须先放行恢复后的端口 $_snap_ports，机器内放行不等于云层放行；云层没放行恢复后会连不上。先在云控制台放行 $_snap_ports 再继续。" 2
+  fi
   echo "  不做的事：不卸载已装的包、不删业务数据、不动 authorized_keys 密钥、不关正在用的 Swap。"
   echo "  注意：apt 升级/新装的软件包不在快照里，不能靠这个回滚退回旧版本；这里只恢复本次优化改过的配置。"
   local _conflicts
@@ -7888,7 +8420,8 @@ _exec_snapshot_ssh_apply() { # dir
   echo "SSH 已恢复并验证监听：端口 $snap_ports。"
   return 0
 }
-_exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败
+_EXEC_SNAP_UFW_BOOT_PARTIAL=""
+_exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败/3 仅开机自启 partial（保留 active）
   local dir="$1" want snap_ports cur_ports p rc fail="" need_v6=no ports_list
   want=$(_exec_snapshot_meta "$dir" ufw_enabled)
   case "$want" in
@@ -7898,6 +8431,11 @@ _exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败
     no)
       if command -v ufw >/dev/null 2>&1; then
         ufw disable >/dev/null 2>&1
+        # D9：开机自启恢复原状（masked 不自动 unmask）
+        case "$(_exec_snapshot_meta "$dir" ufw_boot_enabled)" in
+          disabled) systemctl disable ufw >/dev/null 2>&1 || true ;;
+          enabled) systemctl enable ufw >/dev/null 2>&1 || true ;;
+        esac
         if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
           echo "UFW 已恢复为未启用并验证。"
           return 0
@@ -7912,9 +8450,6 @@ _exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败
         echo "快照里 UFW 是启用状态，但现在找不到 ufw 命令，无法恢复启用。" >&2
         return 1
       fi
-      # 安全网：启用前逐个 SSH 端口（快照+当前）allow 并逐条验
-      # ALLOW 行（IPv4 必验；UFW IPv6 开或有全局 IPv6 时 IPv6 同验），
-      # 任一失败/读不到/被 DENY 遮蔽都不启用，防把自己关门外。
       snap_ports=$(_exec_snapshot_meta "$dir" ssh_ports)
       cur_ports=$(_d D_SSH_PORTS unknown)
       ports_list=$(printf '%s,%s' "$snap_ports" "$cur_ports" | tr ',' '\n' | grep -E '^[0-9]+$' | sort -un)
@@ -7924,47 +8459,84 @@ _exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败
       fi
       if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
          || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then need_v6=yes; fi
+      local _ufw_cur=unknown _cls _acl
+      if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then _ufw_cur=active;
+      elif LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _ufw_cur=inactive; fi
+      # B4/B2：inactive 时 anywhere 核验必失败——先用已保存规则
+      # （tuple + ufw show added）预验，来源限定保留不补全来源；
+      # 确证无规则才 allow（写入保存规则），启用后再复验。
       for p in $ports_list; do
-        if ! ufw allow "$p/tcp" >/dev/null 2>&1; then
-          fail="${fail:+$fail、}$p/tcp allow 命令失败"
-          continue
-        fi
-        _exec_ufw_allow_in_anywhere "$p" tcp; rc=$?
-        case "$rc" in
-          0) ;;
-          3) fail="${fail:+$fail、}$p/tcp 被 DENY/REJECT 遮蔽" ;;
-          2) fail="${fail:+$fail、}$p/tcp 放行读不到" ;;
-          *) fail="${fail:+$fail、}$p/tcp 无 IPv4 ALLOW 行" ;;
-        esac
-        if [ "$need_v6" = "yes" ]; then
-          _exec_ufw_allow_in_anywhere "$p" tcp v6only; rc=$?
-          case "$rc" in
-            0) ;;
-            3) fail="${fail:+$fail、}$p/tcp IPv6 被 DENY/REJECT 遮蔽" ;;
-            2) fail="${fail:+$fail、}$p/tcp IPv6 放行读不到" ;;
-            *) fail="${fail:+$fail、}$p/tcp 无 IPv6 ALLOW 行" ;;
+        if [ "$_ufw_cur" = "active" ]; then
+          _cls=$(_exec_ufw_allow_class "$p" tcp)
+          case "$_cls" in
+            anywhere|restricted-only) ;;
+            none)
+              ufw allow "$p/tcp" >/dev/null 2>&1 || fail="${fail:+$fail、}$p/tcp allow 命令失败"
+              [ "$(_exec_ufw_allow_class "$p" tcp)" = "anywhere" ] || fail="${fail:+$fail、}$p/tcp 无 IPv4 ALLOW 行" ;;
+            *) fail="${fail:+$fail、}$p/tcp 放行状态 $_cls" ;;
           esac
+          if [ "$need_v6" = "yes" ]; then
+            _cls=$(_exec_ufw_allow_class "$p" tcp v6only)
+            case "$_cls" in
+              anywhere|restricted-only) ;;
+              none) fail="${fail:+$fail、}$p/tcp 无 IPv6 ALLOW 行" ;;
+              *) fail="${fail:+$fail、}$p/tcp IPv6 放行状态 $_cls" ;;
+            esac
+          fi
+        elif [ "$_ufw_cur" = "inactive" ]; then
+          _acl=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user.rules)" "$p" tcp)
+          case "$_acl" in
+            anywhere|restricted) ;;
+            none)
+              if LC_ALL=C ufw show added 2>/dev/null | grep -Eq "ufw allow( from [^ ]+)?( to any)? port $p( proto tcp)?$|ufw allow $p/tcp$"; then
+                : # show added 有记录，启用后复验裁决
+              elif ufw allow "$p/tcp" >/dev/null 2>&1; then
+                [ "$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user.rules)" "$p" tcp)" = "anywhere" ] \
+                  || fail="${fail:+$fail、}$p/tcp 保存规则预验无 IPv4 放行"
+              else
+                fail="${fail:+$fail、}$p/tcp allow 命令失败"
+              fi ;;
+            *) fail="${fail:+$fail、}$p/tcp 保存规则状态 $_acl" ;;
+          esac
+          if [ "$need_v6" = "yes" ]; then
+            _acl=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user6.rules)" "$p" tcp)
+            case "$_acl" in
+              anywhere|restricted) ;;
+              none) fail="${fail:+$fail、}$p/tcp 保存规则无 IPv6 放行" ;;
+              *) fail="${fail:+$fail、}$p/tcp IPv6 保存规则状态 $_acl" ;;
+            esac
+          fi
+        else
+          fail="${fail:+$fail、}$p/tcp UFW 当前状态无法确认"
         fi
       done
       if [ -n "$fail" ]; then
         echo "UFW SSH 放行逐条核对失败（$fail），没有启用 UFW，避免锁死；先处理上面问题再手动启用并核对。" >&2
         return 1
       fi
-      systemctl enable ufw >/dev/null 2>&1 || true
+      # D9/F2：恢复开机自启原状；enable 失败只标 partial、保留
+      # active 状态、不自动 unmask、不为此保留安全网。
+      local _boot_want _boot_ok=yes
+      _boot_want=$(_exec_snapshot_meta "$dir" ufw_boot_enabled)
+      case "$_boot_want" in
+        enabled|'') systemctl enable ufw >/dev/null 2>&1 || _boot_ok=no ;;
+        disabled) systemctl disable ufw >/dev/null 2>&1 || _boot_ok=no ;;
+        masked) _boot_ok=no ;;
+        *) systemctl enable ufw >/dev/null 2>&1 || _boot_ok=no ;;
+      esac
       ufw --force enable >/dev/null 2>&1
       if ! LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
         echo "UFW 启用未验证，已关闭 UFW 避免锁死，请手动核对 ufw status 后再启用。" >&2
         ufw disable >/dev/null 2>&1 || true
         return 1
       fi
-      # 启用后再逐条复验 ALLOW 行，启用动作本身不证明放行还在
       fail=""
       for p in $ports_list; do
-        _exec_ufw_allow_in_anywhere "$p" tcp; rc=$?
-        [ "$rc" -eq 0 ] || fail="${fail:+$fail、}$p/tcp IPv4 ALLOW 复验失败(rc=$rc)"
+        _cls=$(_exec_ufw_allow_class "$p" tcp)
+        case "$_cls" in anywhere|restricted-only) ;; *) fail="${fail:+$fail、}$p/tcp IPv4 放行复验 $_cls" ;; esac
         if [ "$need_v6" = "yes" ]; then
-          _exec_ufw_allow_in_anywhere "$p" tcp v6only; rc=$?
-          [ "$rc" -eq 0 ] || fail="${fail:+$fail、}$p/tcp IPv6 ALLOW 复验失败(rc=$rc)"
+          _cls=$(_exec_ufw_allow_class "$p" tcp v6only)
+          case "$_cls" in anywhere|restricted-only) ;; *) fail="${fail:+$fail、}$p/tcp IPv6 放行复验 $_cls" ;; esac
         fi
       done
       if [ -n "$fail" ]; then
@@ -7972,7 +8544,12 @@ _exec_snapshot_ufw_apply() { # dir；返回 0 完成/1 部分失败
         ufw disable >/dev/null 2>&1 || true
         return 1
       fi
-      echo "UFW 已恢复启用并逐条验证 SSH ALLOW 行（端口 $(printf '%s' "$ports_list" | paste -sd, -)）。"
+      if [ "$_boot_ok" != "yes" ] || { [ "$_boot_want" = "enabled" ] && [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "enabled" ]; }; then
+        echo "UFW 已恢复启用并逐条验证 SSH 放行，但开机自启未设上（当前 $(systemctl is-enabled ufw 2>/dev/null | head -n1)，重启后可能不启用；搭子不自动 unmask，如被 mask 请手动 systemctl unmask ufw 后再 systemctl enable ufw）。标部分完成，UFW 保持启用不关闭。" >&2
+        _EXEC_SNAP_UFW_BOOT_PARTIAL=yes
+        return 3
+      fi
+      echo "UFW 已恢复启用并逐条验证 SSH 放行（端口 $(printf '%s' "$ports_list" | paste -sd, -)）。"
       return 0 ;;
     *) echo "快照里 UFW 启用状态不认识（$want），这项不动且不算恢复完成。" >&2; return 1 ;;
   esac
@@ -7984,7 +8561,7 @@ _exec_snapshot_services_apply() { # dir；Fail2ban+自动更新定时器
   case "$want_en" in enabled|disabled) ;; *) want_en="unknown" ;; esac
   case "$want" in yes|no) ;; *) want="unknown" ;; esac
   # 四象限双维还原；旧快照无 fail2ban_enabled=unknown 不猜不动该维
-  if _exec_f2b_restore_service "$want" "$want_en" "$([ "$want" = "yes" ] && echo restart)"; then
+  if _exec_f2b_restore_service "$want" "$want_en" "$([ "$want" = "yes" ] && echo yes)"; then
     echo "Fail2ban 已恢复为 $([ "$want" = "yes" ] && echo 运行中 || echo 未运行)/$([ "$want_en" = "enabled" ] && echo 开机自启 || echo 未设自启) 并双维验证（包不卸载）。"
   else
     if [ "$want" = "unknown" ] || [ "$want_en" = "unknown" ]; then
@@ -8017,6 +8594,151 @@ _exec_snapshot_services_apply() { # dir；Fail2ban+自动更新定时器
 }
 # 一键回滚入口：验完整→预览→危险确认→备份现状→恢复文件→
 # SSH 语法/监听→UFW→Fail2ban/定时器→复检真实状态报告。
+# POSIX 单引号转义：把任意字符串包成独立 sh 可安全插值的单引号
+# 字面量（内部单引号写成 '\''），安全网 restore_cmd 拼路径/目标
+# 时一律走它，不裸拼 '$var'（路径含单引号/空格会截断或注入）。
+_exec_sh_sq() { # string -> 'quoted'
+  local _v="$1"
+  _v=${_v//\'/\'\\\'\'}
+  printf "'%s'" "$_v"
+}
+# 快照恢复安全网（B1）：入口将变时先挂限时回滚到 pre-restore。
+# restore_cmd 自包含单行：恢复 pre 快照的 SSH/UFW 入口文件、加回
+# 当前端口放行、重启 SSH 并验监听，全过才清状态。挂不上拒绝恢复。
+_EXEC_SNAP_SAFETY_ARMED=""
+_exec_snapshot_safety_arm() { # pre_dir cur_ports
+  local pre_dir="$1" cur_ports="$2" unit hist statefile fired restore_cmd=""
+  local logical type sha mode target owner actual mirror
+  _EXEC_SNAP_SAFETY_ARMED=""
+  _exec_has_systemd_run || return 1
+  case "$pre_dir$cur_ports" in *$'\n'*|*$'\r'*) echo "拒绝恢复：快照路径/端口含换行，安全网不挂，入口未改。" >&2; return 1 ;; esac
+  [ -r "$pre_dir/manifest.tsv" ] || { echo "拒绝恢复：pre-restore 快照清单读不到，安全网不挂，入口未改。" >&2; return 1; }
+  unit="vpsdazi-snapshot-restore-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')-$$"
+  hist="$(state_dir)/history.log"
+  statefile=$(_exec_ssh_state_file snapshot)
+  fired="${statefile}.${unit}.fired"
+  rm -f "${statefile}.fired" "${statefile}".*.fired 2>/dev/null || true
+  restore_cmd="touch $(_exec_sh_sq "$fired") 2>/dev/null; _v=verified"
+  while IFS="$(printf '\t')" read -r logical type sha mode target owner; do
+    # 未知 type 一律拒绝挂网（不只入口文件）：清单口径变了还硬拼
+    # 恢复命令等于猜，入口未改前停手。
+    case "$type" in
+      absent|symlink|file) ;;
+      *) echo "拒绝恢复：快照清单含未知类型「$type」（$logical），安全网不挂，入口未改。" >&2; return 1 ;;
+    esac
+    case "$logical" in
+      /etc/ssh/*|/etc/systemd/system/ssh.socket.d/*|/etc/systemd/system/sshd.socket.d/*|/etc/ufw/user.rules|/etc/ufw/user6.rules|/etc/ufw/ufw.conf|/etc/default/ufw) ;;
+      *) continue ;;
+    esac
+    actual=$(sysroot_path "$logical"); mirror="$pre_dir/files$logical"
+    case "$type" in
+      absent) restore_cmd="$restore_cmd; rm -f $(_exec_sh_sq "$actual") || _v=unverified" ;;
+      symlink) restore_cmd="$restore_cmd; mkdir -p $(_exec_sh_sq "$(dirname "$actual")") && rm -f $(_exec_sh_sq "$actual") && ln -s $(_exec_sh_sq "$target") $(_exec_sh_sq "$actual") || _v=unverified" ;;
+      # cp 前先 rm：actual 是软链接时 cp -a 会写穿到链接目标
+      file) restore_cmd="$restore_cmd; mkdir -p $(_exec_sh_sq "$(dirname "$actual")") && rm -f $(_exec_sh_sq "$actual") && cp -a $(_exec_sh_sq "$mirror") $(_exec_sh_sq "$actual") || _v=unverified" ;;
+    esac
+  done < "$pre_dir/manifest.tsv"
+  # 先加回当前端口放行再切监听（顺序铁律），UFW 原启用才 force enable
+  local _pre_ufw _p _oifs="${IFS-$' \t\n'}"
+  _pre_ufw=$(_exec_snapshot_meta "$pre_dir" ufw_enabled)
+  case "$cur_ports" in ''|unknown|*[!0-9,]*) ;;
+    *)
+      IFS=','
+      # shellcheck disable=SC2206
+      local -a _cparr=($cur_ports)
+      IFS="$_oifs"
+      for _p in "${_cparr[@]}"; do
+        _p=$(printf '%s' "$_p" | tr -d ' ')
+        _exec_is_number "$_p" || continue
+        restore_cmd="$restore_cmd; if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then ufw allow $_p/tcp >/dev/null 2>&1 || _v=unverified; fi"
+      done
+      ;;
+  esac
+  if [ "$_pre_ufw" = "yes" ]; then
+    restore_cmd="$restore_cmd; ufw --force enable >/dev/null 2>&1; LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active' || _v=unverified"
+  elif [ "$_pre_ufw" = "no" ]; then
+    restore_cmd="$restore_cmd; ufw disable >/dev/null 2>&1; LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive' || _v=unverified"
+  else
+    restore_cmd="$restore_cmd; _v=unverified"
+  fi
+  restore_cmd="$restore_cmd; $(_exec_ssh_apply_cmd); [ \"\$_a\" = ok ] || _v=unverified"
+  case "$cur_ports" in ''|unknown|*[!0-9,]*) restore_cmd="$restore_cmd; _v=unverified" ;;
+    *)
+      IFS=','
+      # shellcheck disable=SC2206
+      local -a _cparr2=($cur_ports)
+      IFS="$_oifs"
+      for _p in "${_cparr2[@]}"; do
+        _p=$(printf '%s' "$_p" | tr -d ' ')
+        _exec_is_number "$_p" || continue
+        restore_cmd="$restore_cmd; _l=ok; $(_exec_listen_verify_cmd "$_p" _l); [ \"\$_l\" = ok ] || _v=unverified"
+      done
+      ;;
+  esac
+  # 回滚末尾核验：sshd -t 语法 + 放行分类（UFW 启用时当前端口
+  # 须首条全来源相关规则 ALLOW/LIMIT，covering 同口径；被 DENY
+  # 遮蔽/无放行判 unverified）。任一不过不清状态文件，留待核查。
+  restore_cmd="$restore_cmd; $(_exec_sshd_syntax_cmd); [ \"\$_t\" = ok ] || _v=unverified"
+  case "$cur_ports" in ''|unknown|*[!0-9,]*) ;;
+    *)
+      IFS=','
+      # shellcheck disable=SC2206
+      local -a _cparr3=($cur_ports)
+      IFS="$_oifs"
+      for _p in "${_cparr3[@]}"; do
+        _p=$(printf '%s' "$_p" | tr -d ' ')
+        _exec_is_number "$_p" || continue
+        restore_cmd="$restore_cmd; if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then $(_exec_ufw_verify_cmd "$_p" v4 allow _v); if $(_exec_ufw_ipv6_yes_cmd); then $(_exec_ufw_verify_cmd "$_p" v6 allow _v); fi; fi"
+      done
+      ;;
+  esac
+  restore_cmd="$restore_cmd; printf '%s|snapshot|timed-restore-fired|快照恢复安全网自动回滚核验：%s\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" >> $(_exec_sh_sq "$hist") 2>/dev/null || true; if [ \"\$_v\" = verified ]; then rm -f $(_exec_sh_sq "$statefile") 2>/dev/null; fi"
+  case "$restore_cmd" in *$'\n'*) return 1 ;; esac
+  if ! systemd-run --collect --on-active=10min --unit="$unit" /bin/sh -c "$restore_cmd" >/dev/null 2>&1; then
+    echo "拒绝恢复：快照安全网调度失败，入口未改。" >&2
+    return 1
+  fi
+  if [ "$(systemctl is-active "${unit}.timer" 2>/dev/null | head -n1)" != "active" ]; then
+    echo "拒绝恢复：快照安全网 timer 注册后验证不存在，入口未改。" >&2
+    return 1
+  fi
+  if ! _exec_safety_state_write "$statefile" "$unit" "$(( $(date +%s) + 600 ))" "$restore_cmd" \
+      "module=snapshot" "pre_dir=$pre_dir" "expect_ports=$cur_ports"; then
+    _exec_safety_arm_abort "$unit" "snapshot"
+    return 1
+  fi
+  if ! _exec_safety_boot_install; then
+    _exec_safety_arm_abort "$unit" "snapshot" "安全网开机检查服务未验证（重启后可能不自动恢复）"
+    [ "${_EXEC_SSH_TIMER_CANCELLED:-}" = "yes" ] && rm -f "$statefile" 2>/dev/null
+    return 1
+  fi
+  _EXEC_SSH_TIMER_UNIT="$unit"
+  _EXEC_SNAP_SAFETY_ARMED=yes
+  echo "安全网已挂：10 分钟内新连接验证不过将自动回滚到恢复前现状（pre-restore）。"
+  _exec_hist "snapshot" "timed-restore" "恢复前挂限时回滚到 $pre_dir（$unit）"
+  return 0
+}
+_exec_snapshot_entry_will_change() { # dir cur_ports
+  local dir="$1" cur_ports="$2" snap_ports logical type sha mode target owner actual
+  snap_ports=$(_exec_snapshot_meta "$dir" ssh_ports)
+  [ "$snap_ports" != "$cur_ports" ] && return 0
+  case "$snap_ports" in ''|unknown|*[!0-9,]*) return 0 ;; esac
+  while IFS="$(printf '\t')" read -r logical type sha mode target owner; do
+    case "$logical" in
+      /etc/ssh/*|/etc/systemd/system/ssh.socket.d/*|/etc/systemd/system/sshd.socket.d/*|/etc/ufw/*|/etc/default/ufw) ;;
+      *) continue ;;
+    esac
+    actual=$(sysroot_path "$logical")
+    case "$type" in
+      absent) [ -e "$actual" ] || [ -L "$actual" ] && return 0 ;;
+      symlink) [ -L "$actual" ] && [ "$(readlink "$actual" 2>/dev/null)" = "$target" ] || return 0 ;;
+      file) [ ! -L "$actual" ] && [ -f "$actual" ] && [ "$(_exec_sha256_of "$actual")" = "$sha" ] || return 0 ;;
+    esac
+  done < "$dir/manifest.tsv"
+  [ "$(_exec_snapshot_meta "$dir" ufw_enabled)" != "$(_exec_ufw_enabled_state)" ] && return 0
+  return 1
+}
+
 exec_snapshot_restore() { # dir
   local dir="${1:-}" owned=0 rc=0 pre_dir
   if [ -z "$dir" ] || [ ! -d "$dir" ]; then
@@ -8065,17 +8787,33 @@ _exec_snapshot_restore_locked() {
   snap_ports=$(_exec_snapshot_meta "$dir" ssh_ports)
   union_ports=$(printf '%s,%s' "$snap_ports" "$cur_ports" | tr ',' '\n' | grep -E '^[0-9]+$' | sort -un | paste -sd, -)
   _exec_ssh_snapshot_peers "$union_ports"
+  # B1：入口将变先挂限时回滚到 pre-restore，挂不上拒绝恢复
+  _EXEC_SNAP_SAFETY_ARMED=""
+  if _exec_snapshot_entry_will_change "$dir" "$cur_ports"; then
+    if ! _exec_snapshot_safety_arm "$pre_dir" "$cur_ports"; then
+      _exec_print_danger "快照恢复安全网挂不上，已拒绝恢复，没有覆盖任何文件；先确认 systemd-run 可用、云控制台救援可用再重跑。" 2
+      _exec_hist "snapshot" "restore-blocked" "安全网挂不上拒绝恢复"
+      return 1
+    fi
+    if ! _exec_safety_still_armed "$(_exec_ssh_state_file snapshot)" 120; then
+      _exec_print_danger "快照恢复安全网 timer 未确认仍挂着，写入前已停手，没有覆盖任何文件。" 2
+      _exec_ssh_safety_net_cancel "snapshot" || true
+      return 1
+    fi
+  fi
   if [ -n "$union_ports" ] && ! _exec_ufw_ensure_ssh_allow "$union_ports"; then
     _exec_print_danger "严重警告：恢复前给 SSH 端口 $union_ports 加 UFW 放行/验证失败，已停止恢复，没有覆盖文件；保留全部放行，不要关当前窗口，手动 ufw status numbered 核对。" 2
     _exec_hist "snapshot" "restore-blocked" "恢复前放行加/验失败 $union_ports"
+    [ "${_EXEC_SNAP_SAFETY_ARMED:-}" = "yes" ] && { _exec_ssh_safety_net_cancel "snapshot" || true; }
     return 1
   fi
   if ! _exec_snapshot_apply_files "$dir"; then
     echo "文件恢复未全部成功，尝试退回恢复前现状……" >&2
     if _exec_snapshot_apply_files "$pre_dir" && _exec_snapshot_ssh_apply "$pre_dir"; then
       echo "已退回恢复前现状并验证。现状快照保留：$pre_dir"
+      [ "${_EXEC_SNAP_SAFETY_ARMED:-}" = "yes" ] && { _exec_ssh_safety_net_cancel "snapshot" || true; }
     else
-      echo "退回现状未完全验证，不要关当前窗口，人工核对 SSH 能否登录；现状快照在 $pre_dir" >&2
+      echo "退回现状未完全验证，安全网保留将自动回滚；不要关当前窗口，人工核对 SSH 能否登录；现状快照在 $pre_dir" >&2
     fi
     _exec_hist "snapshot" "restore-failed" "$(basename "$dir") 文件恢复失败"
     return 1
@@ -8084,37 +8822,57 @@ _exec_snapshot_restore_locked() {
   # 规则文件已被快照覆盖：切 SSH 监听前再加/验快照+当前放行，
   # 防 user.rules 恢复删掉唯一 SSH 放行（原机事故同类）。
   if [ -n "$union_ports" ] && ! _exec_ufw_ensure_ssh_allow "$union_ports"; then
-    _exec_print_danger "严重警告：文件恢复后 SSH 端口 $union_ports 放行加/验失败，不切 SSH 监听；保留全部放行，不要关当前窗口，手动补放行并另开终端验证。现状快照：$pre_dir" 2
-    _exec_hist "snapshot" "restore-partial" "文件恢复后放行加/验失败 $union_ports"
+    # E2：中间失败退回 pre-restore 并复验 ensure 并集，不留半恢复
+    _exec_print_danger "严重警告：文件恢复后 SSH 端口 $union_ports 放行加/验失败，正在退回恢复前现状；不要关当前窗口。现状快照：$pre_dir" 2
+    if _exec_snapshot_apply_files "$pre_dir" && _exec_snapshot_ssh_apply "$pre_dir" \
+       && { [ -z "$union_ports" ] || _exec_ufw_ensure_ssh_allow "$union_ports"; }; then
+      echo "已退回恢复前现状并验证 SSH 监听与放行并集。现状快照保留：$pre_dir"
+      [ "${_EXEC_SNAP_SAFETY_ARMED:-}" = "yes" ] && { _exec_ssh_safety_net_cancel "snapshot" || true; }
+    else
+      echo "退回恢复前现状未完全验证（回滚失败），安全网保留将自动回滚；不要关当前窗口，先确认 SSH 能登录，人工核对放行。现状快照：$pre_dir" >&2
+    fi
+    _exec_hist "snapshot" "restore-partial" "文件恢复后放行加/验失败已退回 $union_ports"
     return 1
   fi
   if ! _exec_snapshot_ssh_apply "$dir"; then
     echo "SSH 恢复验证未通过，退回恢复前现状（不锁死优先）……" >&2
     if _exec_snapshot_apply_files "$pre_dir" && _exec_snapshot_ssh_apply "$pre_dir"; then
       echo "已退回恢复前现状并验证 SSH 监听。现状快照保留：$pre_dir"
+      [ "${_EXEC_SNAP_SAFETY_ARMED:-}" = "yes" ] && { _exec_ssh_safety_net_cancel "snapshot" || true; }
     else
-      echo "退回现状未完全验证，不要关当前窗口，先确认 SSH 能登录；现状快照在 $pre_dir" >&2
+      echo "退回现状未完全验证，安全网保留将自动回滚；不要关当前窗口，先确认 SSH 能登录；现状快照在 $pre_dir" >&2
     fi
     _exec_hist "snapshot" "restore-ssh-failed" "$(basename "$dir") SSH 验证失败已退回"
     return 1
   fi
-  _exec_snapshot_ufw_apply "$dir" || rc=1
+  _EXEC_SNAP_UFW_BOOT_PARTIAL=""
+  _exec_snapshot_ufw_apply "$dir"; local _ufw_rc=$?
+  [ "$_ufw_rc" -eq 0 ] || rc=1
   _exec_snapshot_services_apply "$dir" || rc=1
-  # 完成门：新连接验证成功才算恢复完成；验证不了保留当前端口放行不删。
-  if [ "$rc" -eq 0 ]; then
-    ev=$(_exec_ssh_second_conn_evidence "$snap_ports" any "$(_exec_target_user)" existing)
+  # 完成门：只认非 existing 的新连接证据（同端口也须另开终端新
+  # 登录，当前会话本身不算）；前面 rc=1 也不跳过验证门（B1），
+  # 验证不了保留当前端口放行与安全网不删。existing 只用于恢复
+  # 旧入口（改端口回滚）那条路径，快照完成门不用。
+  if true; then
+    ev=$(_exec_ssh_second_conn_evidence "$snap_ports" any "$(_exec_target_user)")
     if [ "$ev" != "yes" ] && _exec_is_tty; then
-      echo "最后验证：不要关当前窗口，另开终端用恢复后的 SSH 端口 $snap_ports 登录一次，登录成功且保持连接再回来。"
+      echo "最后验证：不要关当前窗口，另开终端用恢复后的 SSH 端口 $snap_ports 新登录一次（同端口也要新连接，当前窗口不算），登录成功且保持连接再回来。"
       _exec_prompt '新连接已登录请输入 1（回车=未验证，保留旧放行）：'
       _exec_read_line && ans="$_EXEC_READ_ANS" || ans=""
       if [ "$ans" = "1" ]; then
         ev=$(_exec_ssh_second_conn_evidence "$snap_ports" any "$(_exec_target_user)")
-        [ "$ev" = "yes" ] || ev=$(_exec_ssh_second_conn_evidence "$snap_ports" any "$(_exec_target_user)" existing)
       fi
     fi
     if [ "$ev" = "yes" ]; then
-      echo "新连接验证通过：已核对到恢复后端口 $snap_ports 的成功登录证据。"
-      if _exec_ufw_ensure_ssh_allow "$snap_ports"; then
+      echo "新连接验证通过：已核对到恢复后端口 $snap_ports 的新连接成功登录证据。"
+      if [ "${_EXEC_SNAP_SAFETY_ARMED:-}" = "yes" ] \
+         && _exec_safety_fired_or_low "$(_exec_ssh_state_file snapshot)" 30; then
+        # 删旧放行前复查：安全网已触发/剩余不足就停手不删，
+        # 恢复结果以自动回滚为准（已触发的已自动回滚到恢复前
+        # 现状，未触发的到点自动回滚），不与回滚抢删规则。
+        echo "安全网已触发或剩余时间不足：停手不删旧放行、不取消安全网，恢复结果以自动回滚到恢复前现状为准（已触发的已自动回滚，未触发的到点自动回滚）。不要关当前窗口，等回滚完成后再复检入口。" >&2
+        rc=1
+      elif _exec_ufw_ensure_ssh_allow "$snap_ports"; then
         local _oifs3="${IFS-$' \t\n'}"; IFS=','
         # shellcheck disable=SC2206
         local -a _curarr=($cur_ports)
@@ -8140,6 +8898,21 @@ _exec_snapshot_restore_locked() {
       _exec_ufw_ensure_ssh_allow "$union_ports" || true
       echo "新连接还没验证成功（证据：$ev），恢复不算完成：保留当前端口 $cur_ports 放行不删。不要关当前窗口，另开终端用 $snap_ports 登录成功后再清理旧放行。"
       rc=1
+    fi
+  fi
+  if [ "${_EXEC_SNAP_SAFETY_ARMED:-}" = "yes" ]; then
+    if [ "${ev:-}" = "yes" ] && _exec_safety_fired_or_low "$(_exec_ssh_state_file snapshot)" 5; then
+      echo "取消安全网前复查：安全网已触发或剩余时间不足，停手不取消，恢复结果以自动回滚到恢复前现状为准（已触发的已自动回滚，未触发的到点自动回滚）。不要关当前窗口。" >&2
+      rc=1
+    elif [ "${ev:-}" = "yes" ]; then
+      if _exec_ssh_safety_net_cancel "snapshot"; then
+        echo "新连接验证通过，快照恢复安全网已取消并验证。"
+      else
+        echo "新连接验证通过，但取消安全网未确认，10 分钟后可能自动回滚到恢复前现状；不要关当前窗口。" >&2
+        rc=1
+      fi
+    else
+      echo "新连接未验证，安全网保留：10 分钟后自动回滚到恢复前现状。不要关当前窗口，先另开终端验证恢复后端口能登录。"
     fi
   fi
   if command -v detect_collect >/dev/null 2>&1; then detect_collect; fi
@@ -8213,7 +8986,11 @@ _exec_handover_text() {
   echo "下次登录：用 SSH 端口 $_login_port$(case "$_pw_state" in no) echo '，密码已关，必须用密钥（私钥文件）登录，记好私钥放哪' ;; yes) echo '，密码登录还开着' ;; *) echo '，密码开关无法确认，先别关当前窗口，另开终端验证能登录再关' ;; esac)。"
   local _login_cmd
   if _login_cmd=$(_exec_ssh_login_example "$_login_port"); then
-    echo "登录命令：$_login_cmd"
+    case "$_login_cmd" in
+      *" -i "*) echo "登录命令（图形客户端请在连接设置里选择私钥文件，不要只填地址和端口）：" ;;
+      *) echo "登录命令（图形客户端请在连接设置里选择私钥文件，不要只填地址和端口；终端用私钥登录请在 ssh 后加 -i 私钥文件路径）：" ;;
+    esac
+    echo "$_login_cmd"
   fi
   local _ufw_user_n="无法确认"
   if [ "$(_d D_FW unknown)" = "ufw-active" ] && command -v ufw >/dev/null 2>&1; then
@@ -8256,7 +9033,10 @@ _exec_handover_emit() {
   text=$(_exec_handover_text); gen_rc=$?
   echo ""
   printf '%s\n' "$text" | while IFS= read -r _hl; do
-    _exec_print_line "$_hl" 2
+    case "$_hl" in
+      ssh\ *) printf '  %s\n' "$_hl" ;;  # 登录命令独立一行不折行
+      *) _exec_print_line "$_hl" 2 ;;
+    esac
   done
   _EXEC_HANDOVER_PATH=""
   if [ "$gen_rc" -ne 0 ] || [ -z "$text" ]; then
@@ -8598,9 +9378,9 @@ _exec_step_current() {
       if [ "$_EXEC_PKG_CHECK" != "ok" ]; then
         echo "系统 $(_d D_OS_PRETTY 未知)，无法确认基础包缺失"
       elif [ "${#_EXEC_MISSING_PKGS[@]}" -eq 0 ]; then
-        echo "系统 $(_d D_OS_PRETTY 未知)，极简基础包齐全$([ "$(_d D_HOSTNAME_IN_HOSTS unknown)" = "no" ] && echo "，主机名 $(_d D_HOSTNAME 未知) 主机名没被本机认出")$([ "$(_d D_PROTECT_MODE no)" = "yes" ] && echo '')"
+        echo "系统 $(_d D_OS_PRETTY 未知)，极简基础包齐全$([ "$(_d D_HOSTNAME_IN_HOSTS unknown)" = "no" ] && echo "，主机名 $(_d D_HOSTNAME 未知) 没被本机认出")$([ "$(_d D_PROTECT_MODE no)" = "yes" ] && echo '')"
       else
-        echo "系统 $(_d D_OS_PRETTY 未知)，极简基础包缺：${_EXEC_MISSING_PKGS[*]}$([ "$(_d D_HOSTNAME_IN_HOSTS unknown)" = "no" ] && echo "，主机名主机名没被本机认出")$([ "$(_d D_PROTECT_MODE no)" = "yes" ] && echo '')"
+        echo "系统 $(_d D_OS_PRETTY 未知)，极简基础包缺：${_EXEC_MISSING_PKGS[*]}$([ "$(_d D_HOSTNAME_IN_HOSTS unknown)" = "no" ] && echo "，主机名没被本机认出")$([ "$(_d D_PROTECT_MODE no)" = "yes" ] && echo '')"
       fi
       ;;
     2) echo "时区 $(_exec_val "$(_d D_TIMEZONE unknown)")，时间同步 $(case "$(_d D_TIMESYNC unknown)" in yes) echo 已同步 ;; no) echo 未同步 ;; *) echo 无法确认 ;; esac)" ;;
@@ -8985,6 +9765,10 @@ step_unattended_optional() {
       return 1
     fi
   fi
+  # D10：先写配置并验有效值，验过才启用定时器；验不过恢复备份、
+  # 原定时器状态一字不动，不先启用再验。
+  local _uu_backup="" _uu_timer_was
+  _uu_timer_was="$(_exec_timer_enabled_state apt-daily.timer)/$(_exec_timer_enabled_state apt-daily-upgrade.timer)"
   # 只写搭子自己的 drop-in：原有 20/50 等文件一字不改，软件源策略沿用现有
   if ! _exec_write_file "$conf52" "unattended" 644 '// vpsdazi：开启周期安全更新，沿用现有软件源策略，只锁不自动重启、不自动删旧内核
 APT::Periodic::Update-Package-Lists "1";
@@ -8993,26 +9777,44 @@ Unattended-Upgrade::Automatic-Reboot "false";
 Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
 '; then
     _EXEC_STEP_FAIL_CLASS="partial"
-    _exec_detail "自动安全更新配置写入失败，未开启"
+    _exec_detail "自动安全更新配置写入失败，未开启，定时器原状态未改（$_uu_timer_was）"
+    return 1
+  fi
+  _uu_backup="$_EXEC_LAST_BACKUP"
+  _exec_unattended_effective
+  # D10 恢复结果分文案：恢复并验证才说已恢复；未验证明说手动核对，
+  # 不拿恢复动作冒充恢复结果。定时器原状态两分支都不动。
+  local _uu_restore_note=""
+  if [ "$_EXEC_UU_PERIODIC" = "unknown" ]; then
+    _exec_restore_file "$conf52" "$_uu_backup" "unattended" || true
+    if [ "${_EXEC_RESTORE_VERIFIED:-}" = "yes" ]; then
+      _uu_restore_note="已恢复原配置并验证"
+    else
+      _uu_restore_note="原配置恢复未验证（备份 ${_uu_backup:-无}，手动核对 $conf52）"
+      _EXEC_STEP_FAIL_CLASS="unconfirmed"
+    fi
+    _EXEC_STEP_STATE="unknown"
+    _exec_detail "自动安全更新配置已写但读不到 apt 有效值（apt-config 不可用），无法确认真开启，$_uu_restore_note、定时器原状态未改（$_uu_timer_was）；请 apt-config dump 核对 Periodic 两项"
+    _exec_hist "unattended" "unknown" "apt-config 有效值读不到，$_uu_restore_note"
+    return 0
+  fi
+  if [ "$_EXEC_UU_PERIODIC" != "on" ] || [ "$_EXEC_UU_LOCKS" != "ok" ]; then
+    _exec_restore_file "$conf52" "$_uu_backup" "unattended" || true
+    if [ "${_EXEC_RESTORE_VERIFIED:-}" = "yes" ]; then
+      _uu_restore_note="已恢复原配置并验证"
+      _EXEC_STEP_FAIL_CLASS="partial"
+    else
+      _uu_restore_note="原配置恢复未验证（备份 ${_uu_backup:-无}，手动核对 $conf52）"
+      _EXEC_STEP_FAIL_CLASS="unconfirmed"
+    fi
+    _exec_detail "自动安全更新没真开启：写完后实际仍不对，多半有排在后面的 apt 配置把它覆盖了；$_uu_restore_note、定时器原状态未改（$_uu_timer_was）；可用 apt-config dump 核对"
+    _exec_hist "unattended" "fail" "有效值未开启 periodic=$_EXEC_UU_PERIODIC locks=$_EXEC_UU_LOCKS，$_uu_restore_note"
     return 1
   fi
   if ! systemctl enable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1; then
     _EXEC_STEP_FAIL_CLASS="partial"
-    _exec_detail "自动安全更新配置已写，但启用 apt-daily/apt-daily-upgrade 定时器失败，可能不按时跑；手动 systemctl enable --now apt-daily.timer apt-daily-upgrade.timer"
-    _exec_hist "unattended" "fail" "timer enable 失败"
-    return 1
-  fi
-  _exec_unattended_effective
-  if [ "$_EXEC_UU_PERIODIC" = "unknown" ]; then
-    _EXEC_STEP_STATE="unknown"
-    _exec_detail "自动安全更新配置已写，但读不到 apt 有效值（apt-config 不可用），无法确认真开启，请 apt-config dump 核对 Periodic 两项"
-    _exec_hist "unattended" "unknown" "apt-config 有效值读不到"
-    return 0
-  fi
-  if [ "$_EXEC_UU_PERIODIC" != "on" ] || [ "$_EXEC_UU_LOCKS" != "ok" ]; then
-    _EXEC_STEP_FAIL_CLASS="partial"
-    _exec_detail "自动安全更新没真开启：写完后实际仍不对，多半有排在后面的 apt 配置把它覆盖了；可用 apt-config dump 核对"
-    _exec_hist "unattended" "fail" "有效值未开启 periodic=$_EXEC_UU_PERIODIC locks=$_EXEC_UU_LOCKS"
+    _exec_detail "自动安全更新配置已写且有效值已验证，但启用 apt-daily/apt-daily-upgrade 定时器失败，不会按时跑；手动 systemctl enable --now apt-daily.timer apt-daily-upgrade.timer"
+    _exec_hist "unattended" "fail" "timer enable 失败（配置已验证）"
     return 1
   fi
   if _exec_unattended_timers_active; then
@@ -9393,7 +10195,8 @@ step_tcpfit() {
   # Swap 交回 tcpfit 官方脚本自己检测/询问/建立，搭子不预建、不替用户选大小。
   # 测速服务守护：记录原状态，跑后只停本次新启的（静默处理，
   # 不在界面加额外文案；只有停不掉的残留才用通用说法提醒）
-  if declare -F tool_iperf3_guard_begin >/dev/null 2>&1; then tool_iperf3_guard_begin; fi
+  local _guard_begin_rc=0
+  if declare -F tool_iperf3_guard_begin >/dev/null 2>&1; then tool_iperf3_guard_begin; _guard_begin_rc=$?; fi
   # 进入前快照：tcpfit 退出码 0 不等于调了优——进菜单直接选 0 退出
   # 也是 0。跑后与快照比（拥塞算法/Swap/tcpfit 配置文件），没变化
   # 就如实记保持现状，不冒充调优成功。
@@ -9407,16 +10210,25 @@ step_tcpfit() {
   local _iperf_note="" _guard_note="" _guard_bad=""
   # 引用计数接口：内层 tool_run 的 guard_end 只减计数不收尾，
   # 外层这里捕获最终结论进结果单；拿不到结论按无法确认降级。
+  local _guard_rc=0
   if declare -F tool_iperf3_guard_end >/dev/null 2>&1; then
     # 不用 $(...) 捕获：子 shell 里减引用计数不回写主进程；重定向保状态
+    # B9：必须捕获 guard 退出码，非零=清理/状态无法确认，不假成功；
+    # 跑前状态无法确认时不自动停 iperf3（toolbox 口径），明说警告。
     local _guard_tmp; _guard_tmp=$(mktemp 2>/dev/null || echo "")
     if [ -n "$_guard_tmp" ]; then
-      tool_iperf3_guard_end > "$_guard_tmp" 2>/dev/null
+      tool_iperf3_guard_end > "$_guard_tmp" 2>/dev/null; _guard_rc=$?
       _iperf_note=$(cat "$_guard_tmp" 2>/dev/null); rm -f "$_guard_tmp"
     else
-      _iperf_note=$(tool_iperf3_guard_end)
+      _iperf_note=$(tool_iperf3_guard_end); _guard_rc=$?
     fi
     [ -n "$_iperf_note" ] || _iperf_note="iperf3 测速服务：状态无法确认（守护检查无结论），不要当成 5201 未监听；手动 ss -nltp | grep 5201 复核。"
+    if [ "$_guard_rc" -ne 0 ] || [ "$_guard_begin_rc" -ne 0 ]; then
+      case "$_iperf_note" in
+        *无法确认*|*仍在监听*) ;;
+        *) _iperf_note="${_iperf_note} iperf3 测速服务清理状态无法确认（守护退出码 begin=$_guard_begin_rc end=$_guard_rc），未自动停止无法确认的 iperf3；手动 ss -nltp | grep 5201 复核。" ;;
+      esac
+    fi
   fi
   # iperf3 检查结论固定进结果单（报平安/原有/无法确认都不丢弃）；
   # 只有仍监听/无法确认才算待确认，平安句不拉低成功判定。
@@ -10197,7 +11009,8 @@ _run_oneclick_locked() {
         else
           local _extra_now _biz_now=no
           _extra_now=$(_exec_ufw_extra_listeners)
-          if _exec_is_business || [ "$_extra_now" != "none" ]; then _biz_now=yes; fi
+          _exec_ufw_block_reason >/dev/null 2>&1 || true
+          if _exec_is_business || [ "$_extra_now" != "none" ] || { [ "${_EXEC_UFW_BLOCK_STATE:-}" = "blocked" ] && [ "${_EXEC_MODE_OVERRIDE:-}" != "new" ]; }; then _biz_now=yes; fi
           _exec_print_step_header "$n" '默认开启防火墙，放行 SSH 实际端口+80/443；已有规则保留不扩大'
           _exec_ufw_prompt_choice "$(_d D_SSH_PORTS unknown)" "$_extra_now" "$_biz_now"
           if [ "$_EXEC_UFW_CHOICE" = "skip" ]; then

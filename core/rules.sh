@@ -211,7 +211,11 @@ plan_generate() {
   if [ "$journal_mb" != "unknown" ] && [ "$journal_mb" -ge 512 ] 2>/dev/null; then
     journal_big=yes
   fi
-  if [ "$journal_limit" = "unset" ]; then
+  if [ "$journal_limit" != "unset" ] && [ "$journal_limit" != "unknown" ] \
+     && ! printf '%s' "$journal_limit" | grep -Eq '^[0-9]+(\.[0-9]+)?[BKMGTPE]?$'; then
+    # 小写单位等 systemd 不认的写法不洗白成有效上限（同 plan_actions）
+    echo "later|系统日志|现有 journal 上限写法「${journal_limit}」无法确认（systemd 只认大写单位），先确认再决定是否调整"
+  elif [ "$journal_limit" = "unset" ]; then
     echo "suggest|系统日志|journal 没设上限（当前约 ${journal_mb} MB），建议按磁盘大小设上限（小盘 64M 起，大盘最高 500M），只写配置片段；当前占用超过上限时第 3 步会问你要不要清理到上限内，不默认删旧日志"
   elif [ "$journal_big" = "yes" ]; then
     echo "suggest|系统日志|journal 占用约 ${journal_mb} MB 已超过上限 ${journal_limit}，第 3 步可选清理到上限内（只清系统日志的归档部分），也可只限额等它自己轮转；占用异常大先查大日志来源，3x-ui/Docker 日志另查"
@@ -267,7 +271,7 @@ plan_generate() {
   case "${D_SSH_PASSWORD:-unknown}" in
     yes)
       if [ "${D_SSH_PUBKEY:-unknown}" = "yes" ]; then
-        echo "suggest|SSH 认证|密码登录开着且已有公钥，建议关密码后用新连接验证密钥登录（只验一次）"
+        echo "suggest|SSH 认证|密码登录开着，服务端已允许公钥登录，但未确认已有可用公钥；先验证密钥登录成功，再考虑关密码（只验一次）"
       else
         echo "suggest|SSH 认证|密码登录开着，建议配公钥并验证成功后再考虑关闭密码；不要粘贴私钥到服务器"
       fi
@@ -501,12 +505,27 @@ plan_actions() {
   if [ -n "$disk_gb" ]; then
     limit_mb=$(journal_limit_mb_for_disk_gb "$disk_gb")
   fi
+  # 与 systemd 容量单位对齐：只接受大写单位（或纯字节数）；小写
+  # 单位（如 500m）systemd 不认，绝不归一化洗白成有效上限，
+  # 按无法确认处理，不套参数、不假报大于/小于建议值。
+  local journal_limit_valid=yes
   case "$journal_limit" in
+    unset|unknown) ;;
+    *)
+      if ! printf '%s' "$journal_limit" | grep -Eq '^[0-9]+(\.[0-9]+)?[BKMGTPE]?$'; then
+        journal_limit_valid=no
+      fi
+      ;;
+  esac
+  case "$journal_limit" in
+    *T) current_mb=$(printf '%s' "$journal_limit" | sed 's/[^0-9.]//g' | awk '{printf "%d", $1*1048576}') ;;
     *G) current_mb=$(printf '%s' "$journal_limit" | sed 's/[^0-9.]//g' | awk '{printf "%d", $1*1024}') ;;
     *M) current_mb=$(printf '%s' "$journal_limit" | sed 's/[^0-9.]//g' | awk '{printf "%d", $1}') ;;
     *K) current_mb=0 ;;
   esac
-  if [ -z "$disk_gb" ]; then
+  if [ "$journal_limit_valid" = "no" ]; then
+    echo "unknown|journal|系统日志上限|现有 journal 上限写法「${journal_limit}」无法确认（systemd 只认大写单位），先确认再调整，不自动套参数"
+  elif [ -z "$disk_gb" ]; then
     echo "unknown|journal|系统日志上限|无法确认磁盘大小，不套参数"
   elif [ "$journal_limit" = "unset" ]; then
     echo "apply|journal|系统日志上限|journal 没设上限，按磁盘大小设 ${limit_mb}M；当前占用超限时可选清理到上限内，不默认删旧日志"
