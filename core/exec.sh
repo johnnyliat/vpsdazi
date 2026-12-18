@@ -3619,7 +3619,10 @@ _exec_ufw_verify_cmd() { # port v4|v6 allow|absent|allow-restricted varname [sha
   # shellcheck disable=SC2016 # awk 程序本体，$ 是 awk 字段不是 shell 变量
   _rest='function covers(tgt,base,pp,n,parts,rp,i,seg){ if((tgt=="OpenSSH"||tgt=="ssh")&&port==22) return 1; if(tgt=="Anywhere"||tgt=="(all)") return 1; base=tgt; pp=""; if(base ~ /\/(tcp|udp)$/){pp=substr(base,length(base)-2,3); base=substr(base,1,length(base)-4)} else if(base ~ /\//) return 0; if(pp!=""&&pp!="tcp") return 0; if(base ~ /^[0-9]+$/) return (base+0==port+0); if(base ~ /^[0-9]+:[0-9]+$/){split(base,parts,":"); return (parts[1]+0<=port+0&&port+0<=parts[2]+0)} if(base ~ /,/) { n=split(base,parts,","); for(i=1;i<=n;i++){seg=parts[i]; if(seg ~ /^[0-9]+$/&&seg+0==port+0) return 1; if(seg ~ /^[0-9]+:[0-9]+$/){split(seg,rp,":"); if(rp[1]+0<=port+0&&port+0<=rp[2]+0) return 1}} } return 0 } function is_ip(t,n,parts){ if(t ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) return 1; if(t !~ /^[0-9A-Fa-f:.]+(\/[0-9]+)?$/) return 0; n=split(t,parts,":"); return n>=3 } BEGIN{result=(expect=="absent"?0:1)} { line=$0; sub(/[[:space:]]#.*$/, "", line); $0=line; sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", line); $0=line; act=""; ai=0; for(i=1;i<=NF;i++) if($i=="ALLOW"||$i=="LIMIT"||$i=="DENY"||$i=="REJECT"){act=$i; ai=i; break} if(act=="") next; if($(ai+1)=="OUT"||$(ai+1)=="FWD") next; src=""; ss=ai+1; if($(ai+1)=="IN") ss=ai+2; for(i=ss;i<=NF;i++) src=src (src==""?"":" ") $i; iface=""; dest=""; for(i=1;i<ai;i++){ if($i=="on"){iface=$(i+1); i++; continue} if(is_ip($i)) dest=$i } anywhere_src=(src=="Anywhere" || src=="Anywhere (v6)"); tgt=$1; tlim=0; if(!covers(tgt) && covers($2)){tgt=$2; tlim=1} if(!covers(tgt)) next; isv6=($2=="(v6)" || src ~ /\(v6\)/ || src ~ /:[^ ]*:/ || $1 ~ /:[^ ]*:/); if(fam=="v6" && !isv6) next; if(fam=="v4" && isv6) next; if(iface=="lo") next; restricted=(!anywhere_src || iface!="" || tlim || dest!=""); if(expect!="allow-restricted" && restricted) next; if(expect=="absent"){ if(act=="ALLOW" || act=="LIMIT") result=1; next } if(expect=="allow-restricted"){ if(act=="ALLOW" || act=="LIMIT"){ if(!restricted){result=0; exit} clean=1; for(di=1;di<=nd;di++) if(ov_dims_overlap(deny_src[di],deny_dst[di],deny_if[di],src,dest,iface)!=0) clean=0; if(clean) r_allow=1; next } if(!restricted){result=(r_allow?0:1); exit} nd++; deny_src[nd]=src; deny_dst[nd]=dest; deny_if[nd]=iface; next } result=(act=="ALLOW" || act=="LIMIT") ? 0 : 1; exit } END{if(expect=="allow-restricted" && result!=0) result=(r_allow?0:1); exit result}'
   if [ "$_expect" != "allow-restricted" ]; then
-    _awk="$_rest"
+    # allow/absent 分支永不调用 ov_dims_overlap，但 _rest 文本含该
+    # 调用，mawk 解析期就因未定义函数报错使核验恒失败；前置桩
+    # 定义只为过解析，返回值永不被用。allow-restricted 用真定义。
+    _awk="function ov_dims_overlap(a,b,c,d,e,f){return 0} $_rest"
   elif [ "$_shared" = "shared" ]; then
     # shellcheck disable=SC2016 # $_uv_ov 是片段运行时变量字面量，不在此展开
     _awk=$(printf "'\"%s\"'%s" '$_uv_ov' "$_rest")
@@ -8769,9 +8772,9 @@ step_ufw() {
     _exec_hist "ufw" "keep" "已启用只提示，不动规则（目标核对：${_EXEC_TARGET_REASON:-通过}）"
     return 0
   fi
-  # 外来默认策略守卫：UFW 未启用但 iptables/ip6tables INPUT/FORWARD
+  # 外来默认策略守卫：UFW 未启用但 iptables/ip6tables INPUT/FORWARD/OUTPUT
   # 已是 DROP/REJECT（或读不到）时停手。回滚/安全网的 ufw disable 会
-  # 把默认策略改回 ACCEPT，拆掉原有防护；不给四选一绕过，指路手动迁移。
+  # 把默认策略改回 ACCEPT，拆掉原有防护；不给四选一绕过，保持现有防火墙不变。
   # ufw 还没装时先不查：全新机可能连 iptables 命令都没有，装 ufw
   # 会带上它，挂网前复查仍会守卫；已装 ufw 时这里先拦免得白选。
   if command -v ufw >/dev/null 2>&1; then
@@ -10414,7 +10417,7 @@ _exec_f2b_restore_service() { # was_active(yes/no/unknown) was_enabled(enabled/d
 # 中途失败不留半份冒充完整快照。成功设 _EXEC_SNAPSHOT_DIR/ID。
 _exec_snapshot_capture() { # label
   local label="${1:-oneclick}" root tmp dest ts n logical actual mirror
-  local type sha mode target owner
+  local type sha mode target owner _ufw_boot
   _EXEC_SNAPSHOT_ERROR=""
   label=$(printf '%s' "$label" | tr -cd 'a-zA-Z0-9-')
   [ -n "$label" ] || label="oneclick"
@@ -10470,13 +10473,19 @@ _exec_snapshot_capture() { # label
   done <<EOF
 $(_exec_snapshot_files)
 EOF
+  _ufw_boot=$(systemctl is-enabled ufw 2>/dev/null | head -n1)
+  # ufw 未安装时 is-enabled 为空：记 disabled，不留空值让恢复侧
+  # 误判自启无法确认报部分；ufw 已装却读不到保持空（真 unknown）。
+  if [ -z "$_ufw_boot" ] && ! command -v ufw >/dev/null 2>&1; then
+    _ufw_boot=disabled
+  fi
   {
     printf 'created_at=%s\n' "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')"
     printf 'label=%s\n' "$label"
     printf 'mode=%s\n' "$(_exec_mode_name)"
     printf 'ssh_ports=%s\n' "$(_d D_SSH_PORTS unknown)"
     printf 'ufw_enabled=%s\n' "$(_exec_ufw_enabled_state)"
-    printf 'ufw_boot_enabled=%s\n' "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" 
+    printf 'ufw_boot_enabled=%s\n' "$_ufw_boot"
     printf 'fail2ban_active=%s\n' "$(_exec_service_active_state fail2ban)"
     printf 'fail2ban_enabled=%s\n' "$(_exec_f2b_enabled_snapshot_state)"
     printf 'apt_daily_timer=%s\n' "$(_exec_timer_enabled_state apt-daily.timer)"
@@ -10957,9 +10966,10 @@ _exec_snapshot_ufw_pre_files_restore() { # pre_dir -> 恢复 pre UFW 文件+自�
       *) ok=no ;;
     esac
   done < "$pre_dir/manifest.tsv"
+  # 旧快照 boot 空值（拍时 ufw 未装）同按 disabled，不报无法确认
   case "$(_exec_snapshot_meta "$pre_dir" ufw_boot_enabled)" in
     enabled) systemctl enable ufw >/dev/null 2>&1; [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "enabled" ] || ok=no ;;
-    disabled) systemctl disable ufw >/dev/null 2>&1; [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "disabled" ] || ok=no ;;
+    disabled|'') systemctl disable ufw >/dev/null 2>&1; [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "disabled" ] || ok=no ;;
     masked) [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "masked" ] || ok=no ;;
     *) ok=no ;;
   esac
@@ -11024,7 +11034,7 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
     no)
       if command -v ufw >/dev/null 2>&1; then
         # 当前已 inactive 跳过 disable 只核验：disable 会把外来
-        # INPUT/FORWARD 默认策略改回 ACCEPT，拆掉原有防护
+        # INPUT/FORWARD/OUTPUT 默认策略改回 ACCEPT，拆掉原有防护
         local _snap_disabled=no
         if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
           ufw disable >/dev/null 2>&1
@@ -11032,6 +11042,7 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
         fi
         local _boot_want_no _boot_ok_no=yes
         _boot_want_no=$(_exec_snapshot_meta "$dir" ufw_boot_enabled)
+        [ -n "$_boot_want_no" ] || _boot_want_no=disabled
         case "$_boot_want_no" in
           disabled) systemctl disable ufw >/dev/null 2>&1 || _boot_ok_no=no ;;
           enabled) systemctl enable ufw >/dev/null 2>&1 || _boot_ok_no=no ;;
@@ -11135,8 +11146,9 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
       fi
       local _boot_want _boot_ok=yes
       _boot_want=$(_exec_snapshot_meta "$dir" ufw_boot_enabled)
+      [ -n "$_boot_want" ] || _boot_want=disabled
       case "$_boot_want" in
-        enabled|'') systemctl enable ufw >/dev/null 2>&1 || _boot_ok=no ;;
+        enabled) systemctl enable ufw >/dev/null 2>&1 || _boot_ok=no ;;
         disabled) systemctl disable ufw >/dev/null 2>&1 || _boot_ok=no ;;
         masked) _boot_ok=no ;;
         *) systemctl enable ufw >/dev/null 2>&1 || _boot_ok=no ;;
@@ -11294,7 +11306,7 @@ _exec_snapshot_safety_arm() { # pre_dir cur_ports
   _pre_boot=$(_exec_snapshot_meta "$pre_dir" ufw_boot_enabled)
   case "$_pre_boot" in
     enabled) restore_cmd="$restore_cmd; systemctl enable ufw >/dev/null 2>&1; [ \"\$(systemctl is-enabled ufw 2>/dev/null | head -n1)\" = enabled ] || _v=unverified" ;;
-    disabled) restore_cmd="$restore_cmd; systemctl disable ufw >/dev/null 2>&1; [ \"\$(systemctl is-enabled ufw 2>/dev/null | head -n1)\" = disabled ] || _v=unverified" ;;
+    disabled|'') restore_cmd="$restore_cmd; systemctl disable ufw >/dev/null 2>&1; [ \"\$(systemctl is-enabled ufw 2>/dev/null | head -n1)\" = disabled ] || _v=unverified" ;;
     masked) restore_cmd="$restore_cmd; [ \"\$(systemctl is-enabled ufw 2>/dev/null | head -n1)\" = masked ] || _v=unverified" ;;
     *) restore_cmd="$restore_cmd; _v=unverified" ;;
   esac
@@ -12588,9 +12600,9 @@ _exec_existing_key_gate() {
 # 只验证一次且验最终状态：先关密码/键盘交互（备份+安全网先行），
 # 再用私钥新开一个连接验证；失败原窗口立即恢复或安全网自动恢复。
 # 生成/复用/粘贴/当前已密钥会话四条路径统一走这一次验证。
-step_ssh_key_optional() {
+step_ssh_key_optional() { # [no-verify]：私钥不在手递归时跳过 verify 项
   local choice key_dir pub port ans
-  local _ak _akn=0
+  local _ak _akn=0 _skip_verify="${1:-}" _has_verify=0
   _EXEC_FP_SHOWN=""
   _ak=$(_exec_authorized_keys)
   # 只数可正常登录的公钥：受限行（如云厂商网页 SSH 的 command=
@@ -12631,10 +12643,13 @@ step_ssh_key_optional() {
       return 2
     fi
     # _gate_rc=3：私钥不在手且无临时私钥可下载，落到下面
-    # 生成/粘贴菜单，不跳过、不让用户重跑找不存在的入口。
+    # 生成/粘贴菜单，不跳过、不让用户重跑找不存在的入口；
+    # verify 项已确认走不通，菜单不再出现它（防选回 verify 循环）。
+    _skip_verify="no-verify"
   fi
   local _key_action="" _key_max=3
-  if [ "${_akn:-0}" -gt 0 ]; then
+  if [ "${_akn:-0}" -gt 0 ] && [ "$_skip_verify" != "no-verify" ]; then
+    _has_verify=1
     # 已有公钥时 [1] 验证已有，绝不默认再生成一把塞进
     # authorized_keys（多一把没人管的钥匙是风险不是方便）。
     _key_max=4
@@ -12659,10 +12674,10 @@ step_ssh_key_optional() {
     fi
     choice="$_EXEC_READ_ANS"
     case "${choice:-1}" in
-      1) if [ "${_akn:-0}" -gt 0 ]; then _key_action="verify"; else _key_action="generate"; fi; break ;;
-      2) if [ "${_akn:-0}" -gt 0 ]; then _key_action="generate"; else _key_action="paste"; fi; break ;;
-      3) if [ "${_akn:-0}" -gt 0 ]; then _key_action="paste"; else _key_action="skip"; fi; break ;;
-      4) [ "${_akn:-0}" -gt 0 ] && { _key_action="skip"; break; }
+      1) if [ "$_has_verify" = "1" ]; then _key_action="verify"; else _key_action="generate"; fi; break ;;
+      2) if [ "$_has_verify" = "1" ]; then _key_action="generate"; else _key_action="paste"; fi; break ;;
+      3) if [ "$_has_verify" = "1" ]; then _key_action="paste"; else _key_action="skip"; fi; break ;;
+      4) [ "$_has_verify" = "1" ] && { _key_action="skip"; break; }
          echo "没看懂「$choice」：回车选推荐项，或输入上面选项的数字。" ;;
       *) echo "没看懂「$choice」：回车选推荐项，或输入上面选项的数字。" ;;
     esac
@@ -12688,7 +12703,7 @@ step_ssh_key_optional() {
         # 私钥不在手：回菜单改选生成/粘贴，不跳过。
         local _saved_force="${_EXEC_FORCE_RECONFIG:-}"
         _EXEC_FORCE_RECONFIG="yes"
-        step_ssh_key_optional; local _re_rc=$?
+        step_ssh_key_optional no-verify; local _re_rc=$?
         _EXEC_FORCE_RECONFIG="$_saved_force"
         return "$_re_rc"
       elif [ "$_gate_rc2" -ne 0 ]; then

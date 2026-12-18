@@ -585,7 +585,10 @@ if [ "$*" = "-S INPUT" ] || [ "$*" = "-S" ]; then
   else
     echo "-P INPUT $(cat "${FAKE_STATE:?}/ipt_input_policy" 2>/dev/null || echo ACCEPT)"
   fi
-  [ "$*" = "-S" ] && echo "-P FORWARD $(cat "${FAKE_STATE:?}/ipt_forward_policy" 2>/dev/null || echo ACCEPT)"
+  if [ "$*" = "-S" ]; then
+    echo "-P FORWARD $(cat "${FAKE_STATE:?}/ipt_forward_policy" 2>/dev/null || echo ACCEPT)"
+    echo "-P OUTPUT $(cat "${FAKE_STATE:?}/ipt_output_policy" 2>/dev/null || echo ACCEPT)"
+  fi
   exit 0
 fi
 exit "$(cat "${FAKE_STATE:?}/iptables_rc" 2>/dev/null || echo 1)"
@@ -600,7 +603,10 @@ if [ "$*" = "-S INPUT" ] || [ "$*" = "-S" ]; then
   else
     echo "-P INPUT $(cat "${FAKE_STATE:?}/ip6_input_policy" 2>/dev/null || echo ACCEPT)"
   fi
-  [ "$*" = "-S" ] && echo "-P FORWARD $(cat "${FAKE_STATE:?}/ip6_forward_policy" 2>/dev/null || echo ACCEPT)"
+  if [ "$*" = "-S" ]; then
+    echo "-P FORWARD $(cat "${FAKE_STATE:?}/ip6_forward_policy" 2>/dev/null || echo ACCEPT)"
+    echo "-P OUTPUT $(cat "${FAKE_STATE:?}/ip6_output_policy" 2>/dev/null || echo ACCEPT)"
+  fi
   exit 0
 fi
 exit 1

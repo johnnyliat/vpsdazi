@@ -35,7 +35,7 @@ assert_exit() { # name expected actual
 }
 
 # 1 语法与静态检查全部脚本
-SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh scripts/check-upstreams.sh scripts/test-safety-net.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh tests/test-golden.sh tests/test-fault.sh tests/test-compat.sh tests/test-safety.sh tests/test-v6-regression.sh tests/test-v61-regression.sh tests/test-v703-group1.sh tests/test-v703-group2.sh tests/test-v703-group3.sh tests/test-v703-seams.sh tests/test-v704.sh)
+SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics.sh core/exec.sh core/toolbox.sh core/ui.sh core/commands.sh install.sh scripts/gen-manifest.sh scripts/check-release.sh scripts/check-upstreams.sh scripts/test-safety-net.sh tests/run.sh tests/test-detect.sh tests/test-exec.sh tests/test-install.sh tests/test-toolbox.sh tests/test-commands.sh tests/test-golden.sh tests/test-fault.sh tests/test-compat.sh tests/test-safety.sh tests/test-v6-regression.sh tests/test-v61-regression.sh tests/test-v703-group1.sh tests/test-v703-group2.sh tests/test-v703-group3.sh tests/test-v703-seams.sh tests/test-v704.sh tests/test-v705.sh)
 for f in "${SCRIPTS[@]}"; do
   if bash -n "$f" 2>/dev/null; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
@@ -402,7 +402,7 @@ if [ "${VPSDAZI_SKIP_VERSION_CHECK:-}" = "1" ]; then
 else
   if [ -n "$bin_ver" ] && [ "$install_ver" = "$bin_ver" ]; then ok "版本一致 install=$bin_ver"; else bad "版本一致 install（bin=$bin_ver install=$install_ver）"; fi
   if [ -n "$bin_ver" ] && [ "$changelog_ver" = "$bin_ver" ]; then ok "版本一致 CHANGELOG 顶部=$bin_ver"; else bad "版本一致 CHANGELOG 顶部（bin=$bin_ver CHANGELOG=$changelog_ver）"; fi
-  if [ "$bin_ver" = "7.0.4" ]; then ok "版本 7.0.4"; else bad "版本 7.0.4（实际 $bin_ver）"; fi
+  if [ "$bin_ver" = "7.0.5" ]; then ok "版本 7.0.5"; else bad "版本 7.0.5（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
 if [ -n "$bin_ver" ] && grep -qF "$bin_ver" README.md; then bad "README 不绑定固定版本号 $bin_ver"; else ok "README 不绑定固定版本号"; fi
@@ -679,7 +679,7 @@ assert_contains "巡检只报告不自动改" "$_up_out" "只报告不自动改"
 rm -rf "$_up_tmp"
 
 # 14 子测试串联：检测 / 执行 / 安装器 / 工具箱 / 黄金屏 / 故障注入 / 兼容矩阵
-for sub in test-detect test-exec test-install test-toolbox test-commands test-golden test-fault test-compat test-safety test-v6-regression test-v61-regression test-v703-group1 test-v703-group2 test-v703-group3 test-v703-seams test-v704; do
+for sub in test-detect test-exec test-install test-toolbox test-commands test-golden test-fault test-compat test-safety test-v6-regression test-v61-regression test-v703-group1 test-v703-group2 test-v703-group3 test-v703-seams test-v704 test-v705; do
   echo ""
   echo "== 子测试 $sub =="
   if bash "tests/$sub.sh"; then ok "子测试 $sub"; else bad "子测试 $sub"; fi

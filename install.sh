@@ -1,5 +1,5 @@
 #!/bin/bash
-# VPS 搭子 vpsdazi 7.0.4 一行安装入口：用户只敲一行命令，不用克隆仓库。
+# VPS 搭子 vpsdazi 7.0.5 一行安装入口：用户只敲一行命令，不用克隆仓库。
 #   bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 # 做什么：下载固定版本、逐文件校验、装到独立版本目录、原子切换 current、
 #       切换后自检（--version + doctor），打开中文菜单。
@@ -27,7 +27,7 @@
 set -eu
 
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
-VPSDAZI_RELEASE_VERSION="7.0.4"
+VPSDAZI_RELEASE_VERSION="7.0.5"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
 VPSDAZI_PIN_COMMIT="9f525670dde6b348bc2490f81d7e0c01896caed2"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，

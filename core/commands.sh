@@ -2095,7 +2095,7 @@ vpscmd_fw_ufw_enable() {
     return 0
   fi
   # 外来默认策略守卫（与一条龙共用 helper）：UFW 未启用但
-  # iptables/ip6tables INPUT/FORWARD 已是 DROP/REJECT（或读不到）
+  # iptables/ip6tables INPUT/FORWARD/OUTPUT 已是 DROP/REJECT（或读不到）
   # 时停手，启用后回滚/安全网 disable 会把默认策略改回 ACCEPT。
   detect_ufw_foreign_policy_state inactive >/dev/null
   if [ "$DETECT_UFW_POLICY_STATE" != "ok" ]; then

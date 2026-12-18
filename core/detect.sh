@@ -110,18 +110,22 @@ detect_ufw_input_jump_state() { # [v4|v6|both]
   echo "$_result"
 }
 # UFW 启用前外来默认策略守卫（exec 一条龙/commands 命令集共用一处）：
-# UFW 原未启用时，iptables/ip6tables 的 INPUT/FORWARD 默认策略若已是
+# UFW 原未启用时，iptables/ip6tables 的 INPUT/FORWARD/OUTPUT 默认策略若已是
 # DROP/REJECT，那是别的防火墙/手工规则在设防；ufw disable 会把默认
 # 策略改回 ACCEPT，启用失败回滚或安全网自动关闭就会把原有防护拆掉。
 # 所以启用前直接查 policy（不复用 D_FW 分类：只有 policy、没有 -A
-# 规则时 D_FW 会写 ufw-inactive，是盲区）：任一 DROP/REJECT 停手并
-# 指路手动迁移；读不到/缺行/不认识一律 unknown 停手；全 ACCEPT 放行。
+# 规则时 D_FW 会写 ufw-inactive，是盲区）：任一 DROP/REJECT 停手，
+# 保持现有防火墙不变（不指导停用原防火墙/改默认策略，确需迁移由
+# 熟悉防火墙的管理员独立完成）；读不到/缺行/不认识一律 unknown
+# 停手；全 ACCEPT 放行。ip6tables 地址族不支持（内核关 IPv6）该族
+# 没有规则层可拆，跳过不计 unknown，与 exec
+# _exec_ip6_family_unsupported 同口径；真读不到仍 unknown。
 # UFW 原已启用时 policy DROP 是 UFW 自有策略，不受影响直接放行。
 # $1=active|inactive|unknown；输出 ok|blocked|unknown，详情在
 # DETECT_UFW_POLICY_DETAIL（调用方不要用 $(...) 捕获，否则全局丢失）。
 DETECT_UFW_POLICY_STATE=""; DETECT_UFW_POLICY_DETAIL=""
 detect_ufw_foreign_policy_state() { # ufw_state
-  local _cmd _out _rc _chain _pol _blocked="" _unknown=""
+  local _cmd _out _rc _chain _pol _blocked="" _unknown="" _err _errtxt
   DETECT_UFW_POLICY_STATE=""; DETECT_UFW_POLICY_DETAIL=""
   case "${1:-unknown}" in
     active)
@@ -137,12 +141,22 @@ detect_ufw_foreign_policy_state() { # ufw_state
       _unknown="${_unknown:+$_unknown；}$_cmd 命令不存在，读不到默认策略"
       continue
     fi
-    _out=$(LC_ALL=C "$_cmd" -S 2>/dev/null); _rc=$?
+    _err=$(mktemp 2>/dev/null) || _err=""
+    _out=$(LC_ALL=C "$_cmd" -S 2>"${_err:-/dev/null}"); _rc=$?
     if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then
+      _errtxt=""; [ -n "$_err" ] && _errtxt=$(cat "$_err" 2>/dev/null)
+      [ -n "$_err" ] && rm -f "$_err"
+      if [ "$_cmd" = "ip6tables" ]; then
+        case "$_errtxt" in
+          *"Address family not supported"*|*"Protocol not supported"*|*"Table does not exist"*)
+            continue ;;
+        esac
+      fi
       _unknown="${_unknown:+$_unknown；}$_cmd -S 读不到默认策略"
       continue
     fi
-    for _chain in INPUT FORWARD; do
+    [ -n "$_err" ] && rm -f "$_err"
+    for _chain in INPUT FORWARD OUTPUT; do
       _pol=$(printf '%s\n' "$_out" | sed -n "s/^-P $_chain \\([A-Z]*\\).*/\\1/p" | head -n1)
       case "$_pol" in
         ACCEPT) ;;
@@ -153,12 +167,12 @@ detect_ufw_foreign_policy_state() { # ufw_state
   done
   if [ -n "$_blocked" ]; then
     DETECT_UFW_POLICY_STATE="blocked"
-    DETECT_UFW_POLICY_DETAIL="UFW 现在没启用，但 $_blocked，是 UFW 之外的防火墙/手工规则在设防。现在启用 UFW 后若回滚或安全网自动关闭，ufw disable 会把默认策略改回 ACCEPT，原有防护就没了，所以先停手不启用。请手动迁移：先用 iptables -S 与 ip6tables -S 记录现有放行，把需要的放行（含当前 SSH 端口）逐条加成 UFW 规则并核对，再停用原防火墙管理方式、把 INPUT/FORWARD 默认策略改回 ACCEPT（iptables -P INPUT ACCEPT、iptables -P FORWARD ACCEPT，IPv6 同理用 ip6tables），确认 SSH 还能新登录后重跑本步；拿不准就保持现状不要改，云控制台救援先确认可用"
+    DETECT_UFW_POLICY_DETAIL="UFW 现在没启用，但 $_blocked，是 UFW 之外的防火墙/手工规则在设防。现在启用 UFW 后若回滚或安全网自动关闭，ufw disable 会把默认策略改回 ACCEPT，原有防护就没了，所以先停手不启用。保持现有防火墙不变；确需迁移到 UFW，由熟悉防火墙的管理员独立完成并确认 SSH 还能新登录后再重跑本步，搭子不代做迁移。云控制台救援先确认可用"
     echo "blocked"; return 0
   fi
   if [ -n "$_unknown" ]; then
     DETECT_UFW_POLICY_STATE="unknown"
-    DETECT_UFW_POLICY_DETAIL="$_unknown，无法确认启用后回滚会不会改掉原有默认策略，先停手不启用。手动运行 iptables -S 与 ip6tables -S，确认 INPUT/FORWARD 默认策略都是 ACCEPT（或先按手动迁移处理 DROP/REJECT）后再重跑"
+    DETECT_UFW_POLICY_DETAIL="$_unknown，无法确认启用后回滚会不会改掉原有默认策略，先停手不启用。保持现有防火墙不变，手动运行 iptables -S 与 ip6tables -S 核对 INPUT/FORWARD/OUTPUT 默认策略，确认都是 ACCEPT 后再重跑；确需迁移到 UFW，由熟悉防火墙的管理员独立完成，搭子不代做迁移"
     echo "unknown"; return 0
   fi
   DETECT_UFW_POLICY_STATE="ok"; echo "ok"; return 0

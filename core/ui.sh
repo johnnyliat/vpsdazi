@@ -526,7 +526,7 @@ ui_pause() { # 结果看完按回车再返回（仅交互终端）
 }
 
 ui_version() {
-  echo "${VPSDAZI_VERSION:-7.0.4}"
+  echo "${VPSDAZI_VERSION:-7.0.5}"
 }
 
 # yes/no/unknown 转白话；其他值原样输出

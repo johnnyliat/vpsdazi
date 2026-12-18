@@ -136,7 +136,7 @@ echo DROP > "$FAKE_STATE/ipt4-input"
 detect_ufw_foreign_policy_state inactive > "$WORK/out.txt"; out=$(cat "$WORK/out.txt")
 assert_eq "blocked" "$out" "704-1a inactive+v4 INPUT DROP 拦截"
 assert_contains "${DETECT_UFW_POLICY_DETAIL:-}" "iptables INPUT" "704-1a 明说哪条 policy"
-assert_contains "${DETECT_UFW_POLICY_DETAIL:-}" "手动" "704-1a 指路手动迁移"
+assert_contains "${DETECT_UFW_POLICY_DETAIL:-}" "保持现有防火墙不变" "704-1a 保持现有防火墙不变（7.0.5 文案）"
 reset_policies; echo REJECT > "$FAKE_STATE/ipt6-forward"
 detect_ufw_foreign_policy_state inactive > "$WORK/out.txt"; out=$(cat "$WORK/out.txt")
 assert_eq "blocked" "$out" "704-1a inactive+v6 FORWARD REJECT 拦截"
@@ -164,7 +164,7 @@ D_SSH_PORTS=30804; D_SSH_PORTS_CONFIDENCE=confirmed
 _EXEC_UFW_CHOICE=ssh
 out=$(step_ufw 2>&1); rc=$?
 assert_eq "2" "$rc" "704-1b step_ufw policy DROP 返回拦截"
-assert_contains "$out" "手动" "704-1b step_ufw 指路手动迁移"
+assert_contains "$out" "保持现有防火墙不变" "704-1b step_ufw 保持现有防火墙不变（7.0.5 文案）"
 assert_log_not_contains "704-1b 未挂安全网" "systemd-run"
 assert_log_not_contains "704-1b 未启用 UFW" "ufw --force enable"
 assert_log_not_contains "704-1b 未 disable 改 policy" "ufw disable"
@@ -246,7 +246,7 @@ echo inactive > "$FAKE_STATE/ufw-state"
 D_SSH_PORTS=30804
 out=$(_exec_snapshot_ufw_apply "$WORK/snap-yes" "$WORK/pre-no" 2>&1); rc=$?
 assert_eq "1" "$rc" "704-1e 同类快照 want=yes 外来 DROP 不恢复启用"
-assert_contains "$out" "手动" "704-1e 同类快照 want=yes 指路手动迁移"
+assert_contains "$out" "保持现有防火墙不变" "704-1e 同类快照 want=yes 保持现有防火墙不变（7.0.5 文案）"
 assert_log_not_contains "704-1e 同类快照 want=yes 未 enable" "ufw --force enable"
 
 echo "== 1f 快照安全网 pre=no 条件 disable（restore_cmd 文本） =="
@@ -432,7 +432,7 @@ rm -f "$FAKE_STATE/v6-missing"
 reset_policies; echo DROP > "$FAKE_STATE/ipt4-input"
 echo inactive > "$FAKE_STATE/ufw-state"
 out=$(printf '1\n' | vpscmd_fw_ufw_enable 2>&1); rc=$?
-assert_contains "$out" "手动" "704-4/1 命令集 policy DROP 指路手动迁移"
+assert_contains "$out" "保持现有防火墙不变" "704-4/1 命令集 policy DROP 保持现有防火墙不变（7.0.5 文案）"
 assert_log_not_contains "704-4/1 命令集 policy DROP 未启用" "ufw --force enable"
 assert_log_not_contains "704-4/1 命令集 policy DROP 未挂网" "arm"
 
