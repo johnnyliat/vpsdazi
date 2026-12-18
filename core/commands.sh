@@ -1338,6 +1338,11 @@ vpscmd_ufw_ensure_v6() { # <端口> <tcp|udp>
   if [ "$VPSCMD_FW_V6_NEEDED" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 0 ]; then
     return 0
   fi
+  # v6 已有来源限定：保留限制视为满足，绝不补全来源 allow 扩大
+  if [ "${VPSCMD_FW_CLASS_V6:-}" = "restricted-only" ]; then
+    echo "IPv6 SSH 已有受限规则（来源/目标限定），按原样保留，不补全来源放行。"
+    return 0
+  fi
   local verb="${VPSCMD_FW_KIND:-allow}" target
   target=$(vpscmd_ufw_fill_target "$1" "$2")
   ufw "$verb" "$target" >/dev/null 2>&1 </dev/null || return 1
@@ -2401,7 +2406,9 @@ vpscmd_fw_ufw_enable() {
     if vpscmd_ufw_ipv6_cfg_needed_saved "$ipv6_cfg"; then
       for p in "${ports[@]}"; do
         # 裸端口 (v6) 行同样算 IPv6 放行；首匹配 DENY 遮蔽不算
-        vpscmd_ufw_rule_exists "$p" tcp v6only || v6_missing="$v6_missing ${p}/tcp(v6)"
+        if ! vpscmd_ufw_rule_exists "$p" tcp v6only && [ "${VPSCMD_RULE_CLASS:-}" != "restricted-only" ]; then
+          v6_missing="$v6_missing ${p}/tcp(v6)"
+        fi
       done
     fi
     if [ -n "$v6_missing" ]; then
@@ -2430,7 +2437,7 @@ vpscmd_fw_ufw_enable() {
       VPSCMD_UFW_PEERS_BEFORE=$(vpscmd_ssh_peers "$ports_before") || VPSCMD_UFW_PEERS_BEFORE="unknown"
     fi
     if vpscmd_ufw_ipv6_cfg_needed_saved "$ipv6_cfg"; then
-      echo "UFW 已启用，重新查询状态为已启用，SSH 双栈放行行齐全。"
+      echo "UFW 已启用，重新查询状态为已启用，SSH 双栈放行已核对（IPv6 受限规则按原样保留）。"
     else
       echo "UFW 已启用，重新查询状态为已启用，SSH IPv4 放行行齐全（IPv6 未验：$([ "$ipv6_cfg" = "no" ] && echo 'IPV6 开关关着' || echo '本机 IPv6 被内核参数禁用')）。"
     fi

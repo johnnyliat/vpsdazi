@@ -10461,6 +10461,15 @@ _exec_snapshot_ufw_absent_preserve() { # logical
 _exec_snapshot_has_absent_ufw_pkg() { # dir
   [ -r "$1/manifest.tsv" ] && awk -F'\t' '$2=="absent" && ($1=="/etc/ufw/user.rules" || $1=="/etc/ufw/user6.rules" || $1=="/etc/ufw/ufw.conf" || $1=="/etc/default/ufw") { f=1 } END { exit !f }' "$1/manifest.tsv" 2>/dev/null
 }
+# 旧快照确证未安装：ufw_enabled=unknown 且 boot=not-found 且
+# 四个包文件全 absent，三证据齐全才可按未启用恢复；证据不足
+# 保持 unknown 停手，不无条件转换。
+_exec_snapshot_ufw_unknown_uninstalled() { # dir
+  [ "$(_exec_snapshot_meta "$1" ufw_enabled)" = "unknown" ] || return 1
+  [ "$(_exec_snapshot_meta "$1" ufw_boot_enabled)" = "not-found" ] || return 1
+  [ -r "$1/manifest.tsv" ] || return 1
+  awk -F'\t' '$2=="absent" && ($1=="/etc/ufw/user.rules" || $1=="/etc/ufw/user6.rules" || $1=="/etc/ufw/ufw.conf" || $1=="/etc/default/ufw") { c[$1]=1 } END { exit !(c["/etc/ufw/user.rules"] && c["/etc/ufw/user6.rules"] && c["/etc/ufw/ufw.conf"] && c["/etc/default/ufw"]) }' "$1/manifest.tsv" 2>/dev/null
+}
 # boot 值归一化（$1=meta 值 $2=快照目录）：not-found 是 unit
 # 确证不存在，按 disabled；空值只有未装证据（快照 manifest
 # 有 absent 包文件）才按 disabled，无证据是真 unknown（采集
@@ -11081,7 +11090,7 @@ _exec_snapshot_preview() { # dir；只读预览将恢复/删除/不变
         else echo "  恢复 $logical（当前不存在，恢复会新建）"; fi ;;
     esac
   done < "$dir/manifest.tsv"
-  echo "  服务状态一并恢复：UFW $(case "$(_exec_snapshot_meta "$dir" ufw_enabled)" in yes) echo 已启用 ;; no) echo 未启用 ;; *) echo 无法确认 ;; esac)、Fail2ban $(case "$(_exec_snapshot_meta "$dir" fail2ban_active)" in yes) echo 运行中 ;; no) echo 未运行 ;; *) echo 无法确认 ;; esac)/$(case "$(_exec_snapshot_meta "$dir" fail2ban_enabled)" in enabled) echo 开机自启 ;; disabled) echo 未设自启 ;; *) echo 自启无法确认 ;; esac)、自动更新定时器 $(case "$(_exec_snapshot_meta "$dir" apt_daily_timer)" in enabled) echo 启用 ;; disabled) echo 停用 ;; *) echo 无法确认 ;; esac)/$(case "$(_exec_snapshot_meta "$dir" apt_daily_upgrade_timer)" in enabled) echo 启用 ;; disabled) echo 停用 ;; *) echo 无法确认 ;; esac)（无法确认的项不动并明说）。"
+  echo "  服务状态一并恢复：UFW $(case "$(_exec_snapshot_meta "$dir" ufw_enabled)" in yes) echo 已启用 ;; no) echo 未启用 ;; unknown) if _exec_snapshot_ufw_unknown_uninstalled "$dir"; then echo 未启用（旧快照确证未安装）; else echo 无法确认; fi ;; *) echo 无法确认 ;; esac)、Fail2ban $(case "$(_exec_snapshot_meta "$dir" fail2ban_active)" in yes) echo 运行中 ;; no) echo 未运行 ;; *) echo 无法确认 ;; esac)/$(case "$(_exec_snapshot_meta "$dir" fail2ban_enabled)" in enabled) echo 开机自启 ;; disabled) echo 未设自启 ;; *) echo 自启无法确认 ;; esac)、自动更新定时器 $(case "$(_exec_snapshot_meta "$dir" apt_daily_timer)" in enabled) echo 启用 ;; disabled) echo 停用 ;; *) echo 无法确认 ;; esac)/$(case "$(_exec_snapshot_meta "$dir" apt_daily_upgrade_timer)" in enabled) echo 启用 ;; disabled) echo 停用 ;; *) echo 无法确认 ;; esac)（无法确认的项不动并明说）。"
   local _snap_ports _cur_ports
   _snap_ports=$(_exec_snapshot_meta "$dir" ssh_ports); _cur_ports=$(_d D_SSH_PORTS unknown)
   if [ "$_snap_ports" != "$_cur_ports" ]; then
@@ -11195,6 +11204,7 @@ _exec_snapshot_ufw_pre_restore() { # pre_dir ports_list need_v6
 }
 _exec_snapshot_ufw_fail() { # pre_dir pre_want ports_list need_v6 msg
   local pre_dir="$1" pre_want="$2" ports_list="$3" need_v6="$4" msg="$5"
+  if [ "$pre_want" = "unknown" ] && _exec_snapshot_ufw_unknown_uninstalled "$pre_dir"; then pre_want=no; fi
   echo "$msg" >&2
   if [ "$pre_want" = "yes" ]; then
     if _exec_snapshot_ufw_pre_restore "$pre_dir" "$ports_list" "$need_v6"; then
@@ -11227,7 +11237,9 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
   local dir="$1" pre_dir="${2:-}" want pre_want=unknown snap_ports cur_ports p rc fail="" need_v6=no ports_list
   _EXEC_SNAP_UFW_SEVERE_FAIL=""
   [ -n "$pre_dir" ] && pre_want=$(_exec_snapshot_meta "$pre_dir" ufw_enabled)
+  if [ "$pre_want" = "unknown" ] && [ -n "$pre_dir" ] && _exec_snapshot_ufw_unknown_uninstalled "$pre_dir"; then pre_want=no; fi
   want=$(_exec_snapshot_meta "$dir" ufw_enabled)
+  if [ "$want" = "unknown" ] && _exec_snapshot_ufw_unknown_uninstalled "$dir"; then want=no; fi
   case "$want" in
     unknown|'')
       echo "快照里 UFW 启用状态无法确认，这项不动且不算恢复完成。核对法：在当前窗口运行 ufw status，看到 Status: active 是已启用、inactive 是未启用，和你优化前一致就不用管。" >&2
