@@ -54,14 +54,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/inst
 | 步骤 | 优化项目 | 默认推荐 |
 | :---: | --- | --- |
 | 01 | 系统时间与时区 | 上海时区、时间同步 |
-| 02 | 内存与网络优化 | tcpfit 推荐调优、Swap、BBR |
+| 02 | 内存与网络优化 | [tcpfit](https://github.com/Kylin010/tcpfit) 推荐调优、Swap、BBR |
 | 03 | 软件更新与组件 | 新机补齐极简组件并升级；已有业务优先补缺 |
 | 04 | 日志与磁盘保护 | 限制 systemd journal 日志容量 |
 | 05 | 自动安全更新 | 安装安全补丁，不自动重启服务器 |
 | 06 | SSH 密钥登录 | 设置密钥，关闭密码后只验一次新连接 |
 | 07 | SSH 登录端口 | 22 推荐改为随机高位端口，验证后自动关旧端口；已有合适端口则保持 |
 | 08 | 防火墙安全配置 | 四选一放行：SSH 实际端口+80/443、只 SSH、SSH+自定义、跳过；已有规则保留，已有外来默认拒绝策略时停手并保持现有防火墙不变，内核确证不支持 IPv6 时不要求 IPv6 放行 |
-| 09 | SSH 防爆破保护 | Fail2ban：10 分钟内失败 10 次，封禁该 IP 访问本机全部端口 1 小时 |
+| 09 | SSH 防爆破保护 | [Fail2ban](https://github.com/fail2ban/fail2ban)：10 分钟内失败 10 次，封禁该 IP 访问本机全部端口 1 小时 |
 
 支持按需自定义、查看详情和跳过。结束后查看优化结果与服务器交接单；中断后可重新检查并继续未完成的项目。
 
@@ -77,30 +77,30 @@ vpsdazi check --plan
 
 | 编号 | 常用精选 | 用途 |
 | :---: | --- | --- |
-| 01 | 3x-ui | 节点面板安装与管理 |
-| 02 | IPQuality | IP 地区、类型及信誉检测 |
-| 03 | TcpQuality | 电信、联通、移动三网回程检测 |
-| 04 | NodeQuality | VPS 综合性能与网络测评 |
-| 05 | tcpfit | 内存与 TCP 网络调优 |
-| 06 | Cloudflare WARP | WARP 网络出口配置 |
-| 07 | 流媒体解锁检测 | 流媒体及 AI 服务访问情况检测 |
-| 08 | NextTrace | 路由追踪 |
-| 09 | Speedtest CLI | 公网带宽测速 |
-| 10 | acme.sh | HTTPS 证书申请与续期 |
+| 01 | [3x-ui](https://github.com/MHSanaei/3x-ui) | 节点面板安装与管理 |
+| 02 | [IPQuality](https://github.com/xykt/IPQuality) | IP 地区、类型及信誉检测 |
+| 03 | [TcpQuality](https://github.com/ibsgss/TcpQuality) | 电信、联通、移动三网回程检测 |
+| 04 | [NodeQuality](https://github.com/LloydAsp/NodeQuality) | VPS 综合性能与网络测评 |
+| 05 | [tcpfit](https://github.com/Kylin010/tcpfit) | 内存与 TCP 网络调优 |
+| 06 | [Cloudflare WARP](https://gitlab.com/fscarmen/warp) | WARP 网络出口配置 |
+| 07 | [流媒体解锁检测](https://github.com/lmc999/RegionRestrictionCheck) | 流媒体及 AI 服务访问情况检测 |
+| 08 | [NextTrace](https://github.com/nxtrace/NTrace-core) | 路由追踪 |
+| 09 | [Speedtest CLI](https://www.speedtest.net/apps/cli) | 公网带宽测速 |
+| 10 | [acme.sh](https://github.com/acmesh-official/acme.sh) | HTTPS 证书申请与续期 |
 
 <details>
 <summary>更多工具 · 八大分类</summary>
 
 | 分类 | 部分工具与功能 |
 | --- | --- |
-| 11 系统状态与磁盘 | 本机概览、htop、ncdu、监听端口、软件源检查 |
-| 12 网络检测与测速 | NetQuality、MTR、vnStat、iperf3、NAT / IPv6 检查 |
-| 13 整机与硬件测评 | HardwareQuality、YABS、融合怪 ECS |
-| 14 SSH 与安全防护 | SSH 公钥管理、防火墙检查、Fail2ban |
-| 15 面板与应用安装 | s-ui、Docker、Caddy、哪吒监控 Agent |
+| 11 系统状态与磁盘 | 本机概览、[htop](https://github.com/htop-dev/htop)、[ncdu](https://dev.yorhel.nl/ncdu)、监听端口、软件源检查 |
+| 12 网络检测与测速 | [NetQuality](https://github.com/xykt/NetQuality)、[MTR](https://github.com/traviscross/mtr)、[vnStat](https://github.com/vergoh/vnstat)、[iperf3](https://github.com/esnet/iperf)、NAT / IPv6 检查 |
+| 13 整机与硬件测评 | [HardwareQuality](https://github.com/xykt/HardwareQuality)、[YABS](https://github.com/masonr/yet-another-bench-script)、[融合怪 ECS](https://github.com/oneclickvirt/ecs) |
+| 14 SSH 与安全防护 | SSH 公钥管理、防火墙检查、[Fail2ban](https://github.com/fail2ban/fail2ban) |
+| 15 面板与应用安装 | [s-ui](https://github.com/alireza0/s-ui)、[Docker](https://docs.docker.com/engine/install/)、[Caddy](https://caddyserver.com)、[哪吒监控 Agent](https://github.com/nezhahq/nezha) |
 | 16 内存与网络调优 | Swap、BBR |
-| 17 域名与 TLS 证书 | DNS 解析、证书检查、ddns-go |
-| 18 备份与数据迁移 | rsync、restic、rclone、本机配置备份 |
+| 17 域名与 TLS 证书 | DNS 解析、证书检查、[ddns-go](https://github.com/jeessy2/ddns-go) |
+| 18 备份与数据迁移 | [rsync](https://github.com/RsyncProject/rsync)、[restic](https://github.com/restic/restic)、[rclone](https://github.com/rclone/rclone)、本机配置备份 |
 
 </details>
 

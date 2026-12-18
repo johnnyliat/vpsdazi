@@ -377,7 +377,7 @@ usage_line=$(grep -n '^## 三大功能' README.md | head -n1 | cut -d: -f1)
 cmds_line=$(grep -n '^## 常用命令' README.md | head -n1 | cut -d: -f1)
 upd_line=$(grep -n '^## 更新与卸载' README.md | head -n1 | cut -d: -f1)
 if [ -n "$install_line" ] && [ -n "$usage_line" ] && [ -n "$cmds_line" ] && [ -n "$upd_line" ] && [ "$install_line" -lt "$usage_line" ] && [ "$usage_line" -lt "$cmds_line" ] && [ "$cmds_line" -lt "$upd_line" ]; then ok "README 结构快速开始→三大功能→常用命令→更新卸载"; else bad "README 结构顺序（$install_line/$usage_line/$cmds_line/$upd_line）"; fi
-for row in "| 01 | 3x-ui |" "| 10 | acme.sh |" "| 11 系统状态与磁盘 |" "| 12 网络检测与测速 |" "| 18 备份与数据迁移 |" "| 01 | 系统时间与时区 |" "| 09 | SSH 防爆破保护 |"; do
+for row in "| 01 | [3x-ui](https://github.com/MHSanaei/3x-ui) |" "| 10 | [acme.sh](https://github.com/acmesh-official/acme.sh) |" "| 11 系统状态与磁盘 |" "| 12 网络检测与测速 |" "| 18 备份与数据迁移 |" "| 01 | 系统时间与时区 |" "| 09 | SSH 防爆破保护 |"; do
   if grep -qF "$row" README.md; then ok "README编号表含 $row"; else bad "README编号表含 $row"; fi
 done
 for doc in docs/beginner-guide.md docs/recovery-guide.md SECURITY.md CHANGELOG.md LICENSE; do
