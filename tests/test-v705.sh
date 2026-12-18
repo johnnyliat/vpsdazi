@@ -90,19 +90,19 @@ echo "port 30804"
 exit 0
 EOF
 
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
 . core/detect.sh
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
 . core/state.sh
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
 . core/rules.sh
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
 . core/exec.sh
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
 . core/toolbox.sh
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
 . core/ui.sh
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
 . core/commands.sh
 
 echo "== 1 mawk allow/absent/allow-restricted 核验片段 =="
