@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2329 # 桩函数由被测流程间接调用
 # shellcheck disable=SC2015,SC2030,SC2031,SC2034,SC2317
 # 7.0.6 五项小修回归（先红后绿）：
 # 1 快照 UFW 包文件 absent：采集记未启用、boot not-found 按
@@ -148,6 +149,10 @@ for _c in systemctl iptables ip6tables systemd-run sshd ss fail2ban-client; do
 done
 for _c in ufw systemctl iptables ip6tables systemd-run sshd ss; do
   ln -s "$FAKEBIN/$_c" "$WORK/bin-nof2b/$_c"
+done
+# 真机 /usr/bin 有 fail2ban-client：最小 PATH 只链常用工具，确保未安装场景真隔离
+for _c in grep sed awk cat head tail cut tr sort uniq wc ls mkdir rm cp mv chmod touch date id uname hostname env basename dirname readlink stat; do
+  _p=$(command -v "$_c" 2>/dev/null) && ln -s "$_p" "$WORK/bin-nof2b/$_c"
 done
 MAWKBIN="$WORK/mawkbin"; mkdir -p "$MAWKBIN"
 command -v mawk >/dev/null 2>&1 && ln -s "$(command -v mawk)" "$MAWKBIN/awk"
@@ -345,7 +350,7 @@ echo "== 2 Fail2ban 恢复核验采集口径 =="
 reset_case
 echo not-found > "$FAKE_STATE/enabled-fail2ban"; echo inactive > "$FAKE_STATE/active-fail2ban"
 f2b_out=$(
-  PATH="$WORK/bin-nof2b:/usr/bin:/bin"; hash -r
+  PATH="$WORK/bin-nof2b"; hash -r
   if _exec_f2b_restore_service no disabled; then echo ok; else echo fail; fi
   if _exec_f2b_restore_service no enabled; then echo ok-enabled; else echo fail-enabled; fi
 )
