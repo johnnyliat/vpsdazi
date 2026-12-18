@@ -3046,10 +3046,13 @@ tool_svc_wait() {
   while [ "$i" -lt 10 ]; do
     st=$(tool_svc_state "$1")
     if [ "$2" = "active" ] && [ "$st" = "active" ]; then return 0; fi
-    if [ "$2" = "inactive" ] && [ "$st" != "active" ] && [ "$st" != "activating" ]; then return 0; fi
+    # 等停只认 inactive/failed 终态：deactivating/unknown/activating
+    # 都不算已停，继续等到超时判失败，不假成功
+    if [ "$2" = "inactive" ] && { [ "$st" = "inactive" ] || [ "$st" = "failed" ]; }; then return 0; fi
     sleep 1; i=$((i + 1))
   done
-  [ "$(tool_svc_state "$1")" = "$2" ]
+  local _fin; _fin=$(tool_svc_state "$1")
+  [ "$_fin" = "$2" ] || { [ "$2" = "inactive" ] && [ "$_fin" = "failed" ]; }
 }
 tool_svc_restart_verified() { # $1=id $2=svc
   tool_require_fn confirm_danger "重启 $2" || return 1

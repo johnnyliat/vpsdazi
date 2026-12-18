@@ -159,11 +159,13 @@ printf 'ss %s\n' "$*" >> "${FAKE_LOG:?}"
 case "$*" in
   *established*)
     _lp=$(head -n1 "$S/sshd_ports" 2>/dev/null); [ -n "$_lp" ] || _lp=27182
-    if [ -f "$S/peer_seen" ]; then
+    # 新连接在「启用后提示前重拍快照」之后才出现：UFW active 后
+    # 第一次 established 查询是重拍（只有旧连接），之后才有新连接
+    if [ "$(cat "$S/ufw_state" 2>/dev/null)" = "active" ] && [ -f "$S/peer_resnap" ]; then
       echo "ESTAB 0 0 10.0.0.2:$_lp 203.0.113.99:54321"
       echo "ESTAB 0 0 10.0.0.2:$_lp 203.0.113.99:5555"
     else
-      touch "$S/peer_seen"
+      [ "$(cat "$S/ufw_state" 2>/dev/null)" = "active" ] && touch "$S/peer_resnap"
       echo "ESTAB 0 0 10.0.0.2:$_lp 203.0.113.99:54321"
     fi
     exit 0 ;;
@@ -576,13 +578,14 @@ EOF
 cat > "$FAKEBIN/iptables" <<'EOF'
 #!/usr/bin/env bash
 printf 'iptables %s\n' "$*" >> "${FAKE_LOG:?}"
-if [ "$*" = "-S INPUT" ]; then
+if [ "$*" = "-S INPUT" ] || [ "$*" = "-S" ]; then
   if [ "$(cat "${FAKE_STATE:?}/ufw_state" 2>/dev/null)" = "active" ]; then
     echo "-P INPUT DROP"
     [ -f "${FAKE_STATE:?}/ipt_no_jump" ] || echo "-A INPUT -j ufw-before-input"
   else
-    echo "-P INPUT ACCEPT"
+    echo "-P INPUT $(cat "${FAKE_STATE:?}/ipt_input_policy" 2>/dev/null || echo ACCEPT)"
   fi
+  [ "$*" = "-S" ] && echo "-P FORWARD $(cat "${FAKE_STATE:?}/ipt_forward_policy" 2>/dev/null || echo ACCEPT)"
   exit 0
 fi
 exit "$(cat "${FAKE_STATE:?}/iptables_rc" 2>/dev/null || echo 1)"
@@ -590,13 +593,14 @@ EOF
 cat > "$FAKEBIN/ip6tables" <<'EOF'
 #!/usr/bin/env bash
 printf 'ip6tables %s\n' "$*" >> "${FAKE_LOG:?}"
-if [ "$*" = "-S INPUT" ]; then
+if [ "$*" = "-S INPUT" ] || [ "$*" = "-S" ]; then
   if [ "$(cat "${FAKE_STATE:?}/ufw_state" 2>/dev/null)" = "active" ]; then
     echo "-P INPUT DROP"
     [ -f "${FAKE_STATE:?}/ip6_no_jump" ] || echo "-A INPUT -j ufw6-before-input"
   else
-    echo "-P INPUT ACCEPT"
+    echo "-P INPUT $(cat "${FAKE_STATE:?}/ip6_input_policy" 2>/dev/null || echo ACCEPT)"
   fi
+  [ "$*" = "-S" ] && echo "-P FORWARD $(cat "${FAKE_STATE:?}/ip6_forward_policy" 2>/dev/null || echo ACCEPT)"
   exit 0
 fi
 exit 1

@@ -4497,8 +4497,12 @@ _exec_ssh_safety_net_cancel() {
   [ -n "$unit" ] || return 0
   statefile=$(_exec_ssh_state_file "$module")
   # 统一走程序内取消入口：停 timer+验证+删状态+清开机检查。
-  # 状态文件已不在时只停 timer 并验证（无状态可删）。
-  if [ -f "$statefile" ]; then
+  # 状态文件已不在时只停 timer 并验证（无状态可删）；但 fired 标记
+  # 还在说明自动恢复已触发（状态文件可能已被回滚自清），返回 2
+  # 不冒充取消成功，标记保留供 doctor/history 核查。
+  if [ -e "${statefile}.${unit}.fired" ]; then
+    rc=2
+  elif [ -f "$statefile" ]; then
     _exec_safety_cancel_state "$statefile"; rc=$?
   elif _exec_safety_timer_cancelled_verified "$unit"; then
     rc=0
@@ -4522,6 +4526,8 @@ _exec_ssh_safety_net_cancel() {
   else
     echo "警告：取消自动恢复失败或验证未通过，timer 可能还在。$(_exec_safety_cancel_hint ssh)。"
   fi
+  # fired 返回 2 与取消失败 1 分开，调用方不得把已触发当取消成功
+  [ "$rc" -eq 2 ] && return 2
   return 1
 }
 
@@ -6134,6 +6140,15 @@ _exec_ssh_close_old_offer() { # conf socket_mode old_ports new_port
     content="# vpsdazi：SSH 只监听新端口（旧端口已关闭）
 Port $new_port
 "
+  fi
+  # 写配置前最后一刻复查安全网：早期检查后到现在（来源限定/落盘/
+  # 备份/socket 解析）可能已触发或剩余不足，此时写关旧会与自动
+  # 恢复竞态，停手保留双监听。
+  if _exec_safety_fired_or_low "$(_exec_ssh_state_file ssh-port)" 120; then
+    _EXEC_CHAIN_EXTRA_MISSING="旧端口未关闭（写配置前复查安全网已触发或剩余不足）"
+    echo "写关旧配置前复查发现安全网已触发或剩余时间不足，不关闭旧端口以免与自动恢复冲突。双监听保留，确认安全网状态后重跑这步。"
+    _exec_ssh_old_port_guidance "$conf" "$socket_mode" "$old_ports" "$new_port"
+    return 0
   fi
   apply_ok=yes; eff_ok=yes
   _exec_write_file "$conf" "ssh-port-close" 644 "$content" || apply_ok=no
@@ -7980,27 +7995,39 @@ _exec_ufw_rollback_disable() {
     _exec_ufw_ipv6_restore || true
     return 0
   fi
-  # 先真关闭并验证，再恢复启用前规则、取消安全网；没验证前安全网留着兜底
-  ufw disable >/dev/null 2>&1 || true
-  if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
+  # 仅当前确证 active 才 disable：已 inactive 时再 disable 会把
+  # 外来默认策略改回 ACCEPT（拆掉原有防护），跳过只核验；状态
+  # unknown 同样不 disable（读不到不等于 active），标未确认。
+  local _rb_cur=unknown _rb_disabled=no
+  if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then _rb_cur=active
+  elif LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _rb_cur=inactive; fi
+  if [ "$_rb_cur" = "active" ]; then
+    ufw disable >/dev/null 2>&1 || true
+    _rb_disabled=yes
+  fi
+  if [ "$_rb_cur" != "unknown" ] && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
     if _exec_ufw_rules_restore; then
       local _rb_ok=yes
       _exec_ufw_timer_cancel || _rb_ok=no
       _exec_ufw_ipv6_restore || _rb_ok=no
       if [ "$_rb_ok" = "yes" ]; then
         _EXEC_STEP_FAIL_CLASS="restored"
-        echo "UFW 已关闭并验证未启用，规则已恢复到启用前原样并核对。"
+        if [ "$_rb_disabled" = "yes" ]; then
+          echo "UFW 已关闭并验证未启用，规则已恢复到启用前原样并核对。"
+        else
+          echo "UFW 本来就未启用，未执行 disable（避免改动原有默认策略），已验证未启用，规则已恢复到启用前原样并核对。"
+        fi
       else
         _EXEC_STEP_FAIL_CLASS="partial"
-        echo "UFW 已关闭、规则已恢复；但安全网取消或 IPV6 配置恢复未完全确认（部分修改保留），请核对。"
+        echo "UFW 已验证未启用（$([ "$_rb_disabled" = "yes" ] && echo 已关闭 || echo 本来就未启用、未执行 disable)）、规则已恢复；但安全网取消或 IPV6 配置恢复未完全确认（部分修改保留），请核对。"
       fi
     else
       _EXEC_STEP_FAIL_CLASS="partial"
-      echo "UFW 已关闭并验证未启用；但规则恢复未完全确认，本次写入的规则可能还留在配置里（部分修改保留），下次启用前请核对 ufw status。"
+      echo "UFW 已验证未启用（$([ "$_rb_disabled" = "yes" ] && echo 已关闭 || echo 本来就未启用、未执行 disable)）；但规则恢复未完全确认，本次写入的规则可能还留在配置里（部分修改保留），下次启用前请核对 ufw status。"
     fi
   else
     _EXEC_STEP_FAIL_CLASS="unconfirmed"
-    echo "恢复结果未确认：UFW 状态无法确认已关闭，请不要关这个窗口，先确认 SSH 还能登录。"
+    echo "恢复结果未确认：UFW 当前状态无法确认（未执行 disable，避免误改原有默认策略），请不要关这个窗口，先确认 SSH 还能登录并手动 ufw status 核对。"
   fi
 }
 
@@ -8030,7 +8057,9 @@ _exec_ufw_timed_disable() {
   elif [ "$was_active" = "unknown" ]; then
     restore_cmd="touch '$_fired' 2>/dev/null; _v=unverified; printf '%s|ufw|timed-restore-fired|自动回退未执行：UFW 原状态无法确认，不关闭\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" >> '$hist' 2>/dev/null || true"
   else
-    restore_cmd="touch '$_fired' 2>/dev/null; ufw disable; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$(state_dir)/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
+    # 仅触发时确证 active 才 disable：已 inactive 再 disable 会把
+    # 外来默认策略改回 ACCEPT；unknown 不 disable 且核验 unverified。
+    restore_cmd="touch '$_fired' 2>/dev/null; if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then ufw disable; fi; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$(state_dir)/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
   fi
   local deadline=$(( $(date +%s) + 600 ))
   if ! systemd-run --collect --on-active=10min --unit="$unit" /bin/sh -c "$restore_cmd" >/dev/null 2>&1; then
@@ -8074,7 +8103,11 @@ _exec_ufw_timer_cancel() {
   local rc statefile
   [ -n "${_EXEC_UFW_TIMER_UNIT:-}" ] || return 0
   statefile="$(state_dir)/ufw-disable.state"
-  if [ -f "$statefile" ]; then
+  # fired 标记在 = 自动关闭已触发（状态文件可能已自清），返回 2
+  # 不冒充取消成功（同 SSH 安全网取消口径）
+  if [ -e "${statefile}.${_EXEC_UFW_TIMER_UNIT}.fired" ]; then
+    rc=2
+  elif [ -f "$statefile" ]; then
     _exec_safety_cancel_state "$statefile"; rc=$?
   elif _exec_safety_timer_cancelled_verified "$_EXEC_UFW_TIMER_UNIT"; then
     rc=0
@@ -8096,6 +8129,7 @@ _exec_ufw_timer_cancel() {
   else
     echo "警告：取消 UFW 自动回退失败或验证未通过，timer 可能还在。$(_exec_safety_cancel_hint ufw)。"
   fi
+  [ "$rc" -eq 2 ] && return 2
   return 1
 }
 
@@ -8735,6 +8769,20 @@ step_ufw() {
     _exec_hist "ufw" "keep" "已启用只提示，不动规则（目标核对：${_EXEC_TARGET_REASON:-通过}）"
     return 0
   fi
+  # 外来默认策略守卫：UFW 未启用但 iptables/ip6tables INPUT/FORWARD
+  # 已是 DROP/REJECT（或读不到）时停手。回滚/安全网的 ufw disable 会
+  # 把默认策略改回 ACCEPT，拆掉原有防护；不给四选一绕过，指路手动迁移。
+  # ufw 还没装时先不查：全新机可能连 iptables 命令都没有，装 ufw
+  # 会带上它，挂网前复查仍会守卫；已装 ufw 时这里先拦免得白选。
+  if command -v ufw >/dev/null 2>&1; then
+    detect_ufw_foreign_policy_state inactive >/dev/null
+    if [ "$DETECT_UFW_POLICY_STATE" != "ok" ]; then
+      _EXEC_STEP_STATE="blocked"
+      _exec_detail "$DETECT_UFW_POLICY_DETAIL"
+      _exec_hist "ufw" "blocked" "外来默认策略守卫拦截（$DETECT_UFW_POLICY_STATE）"
+      return 2
+    fi
+  fi
   local _ufw_extra _ufw_business=no _ufw_choice="${_EXEC_UFW_CHOICE:-}"
   _ufw_extra=$(_exec_ufw_extra_listeners)
   if _exec_ufw_block_reason >/dev/null; then
@@ -8830,6 +8878,16 @@ step_ufw() {
       echo "已把 UFW 的 IPV6 开关改开（IPV6=yes，旧文件已备份），启用后核对IPv4和IPv6两边规则。"
       _exec_hist "ufw" "ipv6-on" "IPV6=no 改 yes（有全局 IPv6）"
     fi
+  fi
+  # 挂网前复查外来默认策略：选端口/装包/改 IPV6 期间外部可能刚
+  # 把 policy 改成 DROP，此时启用后回滚仍会拆掉它，停手并恢复 IPV6。
+  detect_ufw_foreign_policy_state inactive >/dev/null
+  if [ "$DETECT_UFW_POLICY_STATE" != "ok" ]; then
+    _exec_ufw_ipv6_restore || true
+    _EXEC_STEP_STATE="blocked"
+    _exec_detail "$DETECT_UFW_POLICY_DETAIL"
+    _exec_hist "ufw" "blocked" "挂网前外来默认策略守卫拦截（$DETECT_UFW_POLICY_STATE）"
+    return 2
   fi
   if ! _exec_ufw_rules_snapshot; then
     _exec_ufw_ipv6_restore || true
@@ -8941,7 +8999,7 @@ step_ufw() {
   local _ufw_err=""
   if ! _ufw_err=$(ufw default deny incoming 2>&1 >/dev/null) || ! _ufw_err=$(ufw default allow outgoing 2>&1 >/dev/null); then
     _exec_ufw_rollback_disable
-    _exec_detail "设置默认策略失败，已关闭 UFW 并验证（$_EXEC_STEP_FAIL_CLASS）。UFW 原始报错：${_ufw_err:-无输出}。下一步：先按报错修好再重跑这步"
+    _exec_detail "设置默认策略失败，已回滚并核验（结果 $_EXEC_STEP_FAIL_CLASS，以上面回滚输出为准）。UFW 原始报错：${_ufw_err:-无输出}。下一步：先按报错修好再重跑这步"
     _exec_hist "ufw" "rollback" "默认策略失败，恢复结果：$_EXEC_STEP_FAIL_CLASS，stderr：$_ufw_err"
     return 1
   fi
@@ -8949,7 +9007,7 @@ step_ufw() {
   systemctl enable ufw >/dev/null 2>&1 || _boot_enable_ok=no
   if ! _ufw_err=$(ufw --force enable 2>&1 >/dev/null); then
     _exec_ufw_rollback_disable
-    _exec_detail "启用 UFW 失败，已关闭并验证（$_EXEC_STEP_FAIL_CLASS）。UFW 原始报错：${_ufw_err:-无输出}。下一步：常见是规则文件损坏或内核模块缺失，先按报错修好再重跑这步，不要反复强开"
+    _exec_detail "启用 UFW 失败，已回滚并核验（结果 $_EXEC_STEP_FAIL_CLASS，以上面回滚输出为准）。UFW 原始报错：${_ufw_err:-无输出}。下一步：常见是规则文件损坏或内核模块缺失，先按报错修好再重跑这步，不要反复强开"
     _exec_hist "ufw" "rollback" "enable 失败，恢复结果：$_EXEC_STEP_FAIL_CLASS，stderr：$_ufw_err"
     return 1
   fi
@@ -8957,7 +9015,7 @@ step_ufw() {
   status_out=$(LC_ALL=C ufw status 2>/dev/null)
   if ! printf '%s\n' "$status_out" | grep -q 'Status: active'; then
     _exec_ufw_rollback_disable
-    _exec_detail "验证失败：UFW 没有处于启用状态，已关闭并验证（$_EXEC_STEP_FAIL_CLASS）"
+    _exec_detail "验证失败：UFW 没有处于启用状态，已回滚并核验（结果 $_EXEC_STEP_FAIL_CLASS，以上面回滚输出为准）"
     _exec_hist "ufw" "rollback" "验证未 active，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   fi
@@ -8968,7 +9026,7 @@ step_ufw() {
   local _jump_state; _jump_state=$(_exec_ufw_jump_state "$([ "$_ufw_need_v6" = "yes" ] && echo yes || echo no)")
   if [ "$_jump_state" != "ok" ]; then
     _exec_ufw_rollback_disable
-    _exec_detail "验证失败：UFW 显示已启用，但 INPUT 跳转链核验未通过（$_jump_state，iptables -S INPUT 须有 -j ufw-before-input、ip6tables 须有 -j ufw6-before-input），status 的 ALLOW 行不被遍历，已关闭 UFW 并验证防锁死（$_EXEC_STEP_FAIL_CLASS）。先手动核对 iptables/ip6tables -S INPUT 的跳转再重跑，不要反复强开"
+    _exec_detail "验证失败：UFW 显示已启用，但 INPUT 跳转链核验未通过（$_jump_state，iptables -S INPUT 须有 -j ufw-before-input、ip6tables 须有 -j ufw6-before-input），status 的 ALLOW 行不被遍历，已回滚并核验防锁死（结果 $_EXEC_STEP_FAIL_CLASS，以上面回滚输出为准）。先手动核对 iptables/ip6tables -S INPUT 的跳转再重跑，不要反复强开"
     _exec_hist "ufw" "rollback" "INPUT跳转核验$_jump_state，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   fi
@@ -8982,13 +9040,13 @@ step_ufw() {
       *)
         if ! _exec_ufw_allow_in_anywhere "${p%/*}" "${p#*/}"; then
           _exec_ufw_rollback_disable
-          _exec_detail "验证失败：UFW 规则里没有 $p 的 IPv4 放行，已关闭并验证防锁死（$_EXEC_STEP_FAIL_CLASS）"
+          _exec_detail "验证失败：UFW 规则里没有 $p 的 IPv4 放行，已回滚并核验防锁死（结果 $_EXEC_STEP_FAIL_CLASS，以上面回滚输出为准）"
           _exec_hist "ufw" "rollback" "规则缺 $p IPv4 放行，恢复结果：$_EXEC_STEP_FAIL_CLASS"
           return 1
         fi
         if [ "$_ufw_need_v6" = "yes" ] && ! _exec_ufw_allow_in_anywhere "${p%/*}" "${p#*/}" v6only; then
           _exec_ufw_rollback_disable
-          _exec_detail "验证失败：$p 的 IPv6 放行行缺失/被遮蔽，已关闭 UFW 防 IPv6 失联（$_EXEC_STEP_FAIL_CLASS）"
+          _exec_detail "验证失败：$p 的 IPv6 放行行缺失/被遮蔽，已回滚防 IPv6 失联（结果 $_EXEC_STEP_FAIL_CLASS，以上面回滚输出为准）"
           _exec_hist "ufw" "rollback" "规则缺 $p IPv6 放行，恢复结果：$_EXEC_STEP_FAIL_CLASS"
           return 1
         fi
@@ -9010,7 +9068,7 @@ step_ufw() {
     deny|reject) ;;
     allow)
       _exec_ufw_rollback_disable
-      _exec_detail "验证失败：UFW 入站默认仍是放行，等于没拦，已关闭并验证（$_EXEC_STEP_FAIL_CLASS）"
+      _exec_detail "验证失败：UFW 入站默认仍是放行，等于没拦，已回滚并核验（结果 $_EXEC_STEP_FAIL_CLASS，以上面回滚输出为准）"
       _exec_hist "ufw" "rollback" "入站默认 allow，恢复结果：$_EXEC_STEP_FAIL_CLASS"
       return 1 ;;
     *) _anomalies="${_anomalies:+$_anomalies、}入站默认策略读不到" ;;
@@ -9035,7 +9093,7 @@ step_ufw() {
   _exec_ssh_listen_check "$ports"; _listen_rc=$?
   if [ "$_listen_rc" -eq 2 ]; then
     _exec_ufw_rollback_disable
-    _exec_detail "验证失败：SSH 端口 $ports 实际没在监听，已关闭 UFW 并验证防锁死"
+    _exec_detail "验证失败：SSH 端口 $ports 实际没在监听，已回滚并核验防锁死（结果 $_EXEC_STEP_FAIL_CLASS，以上面回滚输出为准）"
     _exec_hist "ufw" "rollback" "SSH 监听缺失，恢复结果：$_EXEC_STEP_FAIL_CLASS"
     return 1
   elif [ "$_listen_rc" -ne 0 ]; then
@@ -10934,12 +10992,15 @@ _exec_snapshot_ufw_fail() { # pre_dir pre_want ports_list need_v6 msg
       echo "严重：退回恢复前防火墙也未验证通过，保留安全网不取消，不要关当前窗口，手动核对 ufw status 与 SSH 放行。" >&2
     fi
   elif [ "$pre_want" = "no" ]; then
-    # pre 未启用也要恢复 pre 规则文件再 disable，不留目标快照规则沉睡
+    # pre 未启用也要恢复 pre 规则文件，不留目标快照规则沉睡；
+    # 仅当前 active 才 disable，已 inactive 再 disable 会改外来 policy
     local _files_ok=no
     _exec_snapshot_ufw_pre_files_restore "$pre_dir" && _files_ok=yes
-    ufw disable >/dev/null 2>&1
+    if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
+      ufw disable >/dev/null 2>&1
+    fi
     if [ "$_files_ok" = "yes" ] && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
-      echo "恢复前 UFW 为未启用，已恢复 pre 规则文件并维持未启用验证通过。" >&2
+      echo "恢复前 UFW 为未启用，已恢复 pre 规则文件并维持未启用验证通过（仅当前 active 时才执行 disable，未改动原有默认策略）。" >&2
     else
       _EXEC_SNAP_UFW_SEVERE_FAIL=yes
       echo "严重：恢复前 UFW 为未启用，但 pre 规则文件恢复/关闭未完全验证（文件恢复 $_files_ok），保留安全网不取消，不要关当前窗口。" >&2
@@ -10962,7 +11023,13 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
       return 1 ;;
     no)
       if command -v ufw >/dev/null 2>&1; then
-        ufw disable >/dev/null 2>&1
+        # 当前已 inactive 跳过 disable 只核验：disable 会把外来
+        # INPUT/FORWARD 默认策略改回 ACCEPT，拆掉原有防护
+        local _snap_disabled=no
+        if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
+          ufw disable >/dev/null 2>&1
+          _snap_disabled=yes
+        fi
         local _boot_want_no _boot_ok_no=yes
         _boot_want_no=$(_exec_snapshot_meta "$dir" ufw_boot_enabled)
         case "$_boot_want_no" in
@@ -10975,7 +11042,7 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
           _boot_ok_no=no
         fi
         if ! LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
-          echo "UFW 关闭未验证。在当前窗口运行 ufw status 看到 Status: inactive 才算关好；还是 active 就运行 ufw disable 再看一遍。" >&2
+          echo "UFW 未启用未验证（当前状态不是 inactive；状态读不到时未执行 disable，避免误改原有默认策略）。在当前窗口运行 ufw status 看到 Status: inactive 才算关好；还是 active 就运行 ufw disable 再看一遍。" >&2
           _EXEC_SNAP_UFW_SEVERE_FAIL=yes
           return 1
         fi
@@ -10984,7 +11051,11 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
           _EXEC_SNAP_UFW_BOOT_PARTIAL=yes
           return 3
         fi
-        echo "UFW 已恢复为未启用并验证（开机自启 $_boot_want_no）。"
+        if [ "$_snap_disabled" = "yes" ]; then
+          echo "UFW 已恢复为未启用并验证（开机自启 $_boot_want_no）。"
+        else
+          echo "UFW 本来就未启用，未执行 disable（避免改动原有默认策略），已验证未启用（开机自启 $_boot_want_no）。"
+        fi
         return 0
       fi
       echo "UFW 未安装，与快照未启用一致。"
@@ -11007,6 +11078,16 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
       local _ufw_cur=unknown _cls4 _cls6 _acl4 _acl6
       if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then _ufw_cur=active;
       elif LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _ufw_cur=inactive; fi
+      # 当前未启用却要按快照启用：先过外来默认策略守卫，启用后
+      # 失败回滚/安全网 disable 会把外来 DROP/REJECT 改回 ACCEPT
+      if [ "$_ufw_cur" = "inactive" ]; then
+        detect_ufw_foreign_policy_state inactive >/dev/null
+        if [ "$DETECT_UFW_POLICY_STATE" != "ok" ]; then
+          echo "快照 UFW 未恢复启用：$DETECT_UFW_POLICY_DETAIL" >&2
+          _EXEC_SNAP_UFW_SEVERE_FAIL=yes
+          return 1
+        fi
+      fi
       # 双族预判后再决定（与 ensure 同口径）：任一族 restricted、
       # 另一族 none 时绝不 allow 扩大受限族；blocked/unknown 不 allow。
       for p in $ports_list; do
@@ -11201,7 +11282,8 @@ _exec_snapshot_safety_arm() { # pre_dir cur_ports
   if [ "$_pre_ufw" = "yes" ]; then
     restore_cmd="$restore_cmd; ufw --force enable >/dev/null 2>&1; LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active' || _v=unverified"
   elif [ "$_pre_ufw" = "no" ]; then
-    restore_cmd="$restore_cmd; ufw disable >/dev/null 2>&1; LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive' || _v=unverified"
+    # 仅触发时 active 才 disable，已 inactive 不改外来默认策略
+    restore_cmd="$restore_cmd; if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then ufw disable >/dev/null 2>&1; fi; LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive' || _v=unverified"
   else
     restore_cmd="$restore_cmd; _v=unverified"
   fi

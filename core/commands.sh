@@ -1812,7 +1812,9 @@ vpscmd_ufw_safety_arm() {
   unit="vpsdazi-ufw-restore-$(TZ=Asia/Shanghai date '+%Y%m%d%H%M%S')-$$"
   dir=$(state_dir); hist="$dir/history.log"
   deadline=$(( $(date +%s) + 600 ))
-  restore_cmd="ufw disable; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$dir/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
+  # 仅触发时确证 active 才 disable：已 inactive 再 disable 会把
+  # 外来默认策略改回 ACCEPT；unknown 不 disable 且核验 unverified。
+  restore_cmd="if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then ufw disable; fi; if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _v=verified; rm -f '$dir/ufw-disable.state'; else _v=unverified; fi; printf '%s|ufw|timed-restore-fired|自动关闭 UFW 核验：%s\\n' \"\$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')\" \"\$_v\" >> '$hist' 2>/dev/null || true"
   if ! vpscmd_field_no_newline "$unit" || ! vpscmd_field_no_newline "$dir" \
      || ! vpscmd_field_no_newline "$hist" || ! vpscmd_field_no_newline "$restore_cmd" \
      || ! vpscmd_field_no_newline "$deadline"; then
@@ -1916,7 +1918,8 @@ vpscmd_ufw_safety_cancel() {
   fi
   if declare -F _exec_ufw_timer_cancel >/dev/null 2>&1; then
     _EXEC_UFW_TIMER_UNIT="$VPSCMD_UFW_TIMER_UNIT"
-    _exec_ufw_timer_cancel || return 1
+    _exec_ufw_timer_cancel; local _crc=$?
+    [ "$_crc" -eq 0 ] || return "$_crc"
     VPSCMD_UFW_TIMER_UNIT=""
     return 0
   fi
@@ -1928,7 +1931,7 @@ vpscmd_ufw_safety_cancel() {
   if [ "$svc" = "active" ] || [ "$svc" = "activating" ] \
      || { [ -n "$st" ] && [ -e "${st}.${unit}.fired" ] && [ "$timer" != "active" ]; }; then
     echo "警告：自动关闭 UFW 已经触发或正在执行，取消来不及；状态保留，看 vpsdazi doctor / history。" >&2
-    return 1
+    return 2
   fi
   if ! vpscmd_safety_timer_cancelled_verified "$unit"; then
     echo "警告：取消 UFW 自动回退失败或未验证（timer $(vpscmd_safety_unit_state "${unit}.timer")、恢复 service $(vpscmd_safety_unit_state "${unit}.service")），timer 可能还在，状态文件保留。确认能登录后运行 vpsdazi history 选 7 由程序取消，或等自动关闭后核对；不要只停 timer。" >&2
@@ -2091,6 +2094,14 @@ vpscmd_fw_ufw_enable() {
     vpscmd_result skipped "上次启用的 10 分钟安全网仍待恢复（${_leftover_unit:-未知定时器}，$_leftover_deadline），现在叠加启用可能被它自动关闭。确认能登录后运行 vpsdazi history 选 7 由程序取消旧网，或等它自动关闭并核对后再回来启用；不要只停 timer。"
     return 0
   fi
+  # 外来默认策略守卫（与一条龙共用 helper）：UFW 未启用但
+  # iptables/ip6tables INPUT/FORWARD 已是 DROP/REJECT（或读不到）
+  # 时停手，启用后回滚/安全网 disable 会把默认策略改回 ACCEPT。
+  detect_ufw_foreign_policy_state inactive >/dev/null
+  if [ "$DETECT_UFW_POLICY_STATE" != "ok" ]; then
+    vpscmd_result skipped "$DETECT_UFW_POLICY_DETAIL"
+    return 0
+  fi
   # 1) SSH 实际端口：必须多类证据一致
   vpscmd_ssh_evidence
   vpscmd_ssh_port_display
@@ -2243,7 +2254,18 @@ vpscmd_fw_ufw_enable() {
     return 0
   fi
   # 挂网前再复查一次仍未启用、无遗留 state（补 v6 期间外部
-  # 可能已启用；此时挂自动关闭网会关掉别人的 UFW）。
+  # 可能已启用；此时挂自动关闭网会关掉别人的 UFW），并复查外来
+  # 默认策略（确认/补 v6 期间 policy 可能刚被改成 DROP）。
+  detect_ufw_foreign_policy_state inactive >/dev/null
+  if [ "$DETECT_UFW_POLICY_STATE" != "ok" ]; then
+    local _restore_note4=""
+    if [ "$_need_ipv6_fix" -eq 1 ]; then
+      if vpscmd_ufw_ipv6_restore "$ufw_default_file" "$_ipv6_bak"; then _restore_note4="IPV6 配置已恢复原样。"; else _restore_note4="警告：IPV6 配置恢复未验证，备份在 $_ipv6_bak，请手动核对 /etc/default/ufw。"; fi
+    fi
+    state_mutation_unlock
+    vpscmd_result skipped "挂安全网前复查外来默认策略未通过，没有挂网、没有启用。$DETECT_UFW_POLICY_DETAIL。${_restore_note4}"
+    return 0
+  fi
   if [ "$(vpscmd_ufw_state)" != "inactive" ] \
      || { declare -F state_dir >/dev/null 2>&1 && { [ -f "$(state_dir)/ufw-disable.state" ] || [ -L "$(state_dir)/ufw-disable.state" ] || [ -f "$(state_dir)/ufw-ipv6-guard.state" ] || [ -L "$(state_dir)/ufw-ipv6-guard.state" ]; }; }; then
     local _restore_note3=""
@@ -2306,6 +2328,15 @@ vpscmd_fw_ufw_enable() {
       ufw status verbose 2>/dev/null | head -n 20
       return 0
     fi
+    # 启用+本机核验（双栈放行/INPUT 跳转）都过了、提示新连接前
+    # 重拍连接快照：只认提示之后的新登录，启用前/启用期间的连接
+    # 不充数（同 exec 异常路径口径）。
+    VPSCMD_UFW_SNAPSHOT_EPOCH=$(date +%s)
+    if declare -F _exec_ssh_snapshot_peers >/dev/null 2>&1; then
+      _exec_ssh_snapshot_peers "$ports_before"
+    else
+      VPSCMD_UFW_PEERS_BEFORE=$(vpscmd_ssh_peers "$ports_before") || VPSCMD_UFW_PEERS_BEFORE="unknown"
+    fi
     echo "UFW 已启用，重新查询状态为已启用，SSH 双栈放行行齐全。"
     echo "另外开一个终端新建 SSH 连接验证还能登录（现有连接不断不算验证，不要关当前窗口）。"
     echo "注意：配了 ControlMaster 连接复用时请用 ssh -o ControlMaster=no 新开连接，复用旧连接不算新的登录核对。"
@@ -2346,8 +2377,14 @@ vpscmd_fw_ufw_enable() {
     state_mutation_unlock
     vpscmd_result unknown "已执行启用（退出码 $rc），但重新查询不到状态，10 分钟安全网保留（会自动关闭 UFW）${_ipv6_note:+；IPV6 开关已改开且未恢复（状态不明不乱改，备份在 $_ipv6_bak）}；请手动 ufw status verbose 复核，不要关当前 SSH 窗口。${_boot_note}"
   else
-    # 启用没成功：先真关闭并验证，再取消安全网；关不掉留网兜底
-    ufw disable >/dev/null 2>&1 </dev/null || true
+    # 启用没成功：仅当前 active 才 disable（已 inactive 再 disable
+    # 会把外来默认策略改回 ACCEPT），验证未启用后取消安全网；
+    # 状态 unknown 不 disable、留网兜底。
+    local _fail_disabled=no
+    if [ "$(vpscmd_ufw_state)" = "active" ]; then
+      ufw disable >/dev/null 2>&1 </dev/null || true
+      _fail_disabled=yes
+    fi
     if [ "$(vpscmd_ufw_state)" = "inactive" ]; then
       vpscmd_ufw_safety_cancel || true
       local _restore_note2=""
@@ -2355,10 +2392,10 @@ vpscmd_fw_ufw_enable() {
         if vpscmd_ufw_ipv6_restore "$ufw_default_file" "$_ipv6_bak"; then _restore_note2="IPV6 配置已恢复原样（IPV6=no）。"; else _restore_note2="警告：IPV6 配置恢复未验证，备份在 $_ipv6_bak，请手动核对 /etc/default/ufw。"; fi
       fi
       state_mutation_unlock
-      vpscmd_result fail "启用后状态为 $(vpscmd_zh_state "$state")（退出码 $rc），UFW 没有成功启用，已关闭并验证未启用，安全网已取消。$_restore_note2"
+      vpscmd_result fail "启用后状态为 $(vpscmd_zh_state "$state")（退出码 $rc），UFW 没有成功启用，$([ "$_fail_disabled" = "yes" ] && echo 已关闭并验证未启用 || echo 本来就未启用、未执行 disable 并已验证未启用)，安全网已取消。$_restore_note2"
     else
       state_mutation_unlock
-      vpscmd_result unknown "启用后状态为 $(vpscmd_zh_state "$state")（退出码 $rc）且关闭未验证，10 分钟安全网保留（会自动关闭 UFW），不要关当前 SSH 窗口，先手动 ufw status 复核。"
+      vpscmd_result unknown "启用后状态为 $(vpscmd_zh_state "$state")（退出码 $rc）且未启用未验证（状态读不到时未执行 disable，避免误改原有默认策略），10 分钟安全网保留（仅当前 active 时才自动关闭 UFW），不要关当前 SSH 窗口，先手动 ufw status 复核。"
     fi
   fi
 }
