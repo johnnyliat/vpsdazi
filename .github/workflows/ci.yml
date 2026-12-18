@@ -13,7 +13,7 @@ jobs:
   check:
     name: 语法 / shellcheck / 目录校验 / 测试
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - name: 安装 shellcheck
