@@ -146,9 +146,10 @@ fi
 
 echo "== 2/3/4 policy 守卫：OUTPUT + 文案 + ip6 不支持 =="
 set_policies() { # v4三链 v6三链（空格分隔，MISSING=缺行）
-  local _p _i _v _ch _v4="$1" _v6="$2"
+  local _p _i _v _ch _v4="$1" _v6="$2" _arr
   for _p in ipt4 ipt6; do
-    if [ "$_p" = ipt4 ]; then set -- $_v4; else set -- $_v6; fi
+    if [ "$_p" = ipt4 ]; then read -r -a _arr <<< "$_v4"; else read -r -a _arr <<< "$_v6"; fi
+    set -- "${_arr[@]}"
     : > "$FAKE_STATE/$_p-out"
     _i=0
     for _v in "$@"; do
