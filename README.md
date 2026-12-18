@@ -191,7 +191,9 @@ Fork 后请同步调整安装器的仓库地址、固定提交和文件校验清
 
 ## 反馈与开源许可
 
-[更新记录](CHANGELOG.md) · [提交 Issue](https://github.com/johnnyliat/vpsdazi/issues) · [安全问题反馈](SECURITY.md) · [Telegram](https://t.me/JohnnyMsgBot)
+[更新记录](CHANGELOG.md) · [提交 Issue](https://github.com/johnnyliat/vpsdazi/issues) · [安全问题反馈](SECURITY.md) · [Telegram](https://t.me/JohnnyMsgBot) · [LINUX DO](https://linux.do)
+
+本项目链接认可 [LINUX DO](https://linux.do) 社区，并在社区分享与交流。
 
 本项目采用 [MIT License](LICENSE)。收录的第三方工具由各自项目维护，遵循各自许可证。感谢这些上游项目让日常运维变得更简单。
 
