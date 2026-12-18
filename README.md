@@ -199,4 +199,4 @@ Fork 后请同步调整安装器的仓库地址、固定提交和文件校验清
 
 如果这个工具刚好适合你，欢迎 Star、Fork 或分享给同样需要的朋友。
 
-相关项目：[v2ray-rules-dat-enhanced](https://github.com/johnnyliat/v2ray-rules-dat-enhanced) · [shadowrocket-lazy-dns-split](https://github.com/johnnyliat/shadowrocket-lazy-dns-split) · [v2rayN-DNS-Fix](https://github.com/johnnyliat/v2rayN-DNS-Fix)
+相关项目：[v2rayN 增强规则](https://github.com/johnnyliat/v2ray-rules-dat-enhanced) · [Shadowrocket 懒人配置 · DNS 分流](https://github.com/johnnyliat/shadowrocket-lazy-dns-split) · [v2rayN-DNS-Fix](https://github.com/johnnyliat/v2rayN-DNS-Fix)
