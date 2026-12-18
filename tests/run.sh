@@ -39,7 +39,9 @@ SCRIPTS=(bin/vpsdazi core/detect.sh core/state.sh core/rules.sh core/diagnostics
 for f in "${SCRIPTS[@]}"; do
   if bash -n "$f" 2>/dev/null; then ok "bash -n $f"; else bad "bash -n $f"; fi
 done
-if command -v shellcheck >/dev/null 2>&1; then
+if [ -n "${CI:-}" ]; then
+  echo "skip - CI 已有独立 shellcheck 步骤，总入口不重复跑（覆盖不变）"
+elif command -v shellcheck >/dev/null 2>&1; then
   # 静态检查跟随 source 一起查；逐文件跑降低峰值内存（全量一次跑
   # 在小内存机器上会被 OOM 杀掉，覆盖范围不变）
   _sc_ok=1
