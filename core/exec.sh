@@ -2778,10 +2778,19 @@ _exec_has_global_ipv4() {
   out=$(ip -4 -o addr show scope global 2>/dev/null) || return 0
   [ -n "$out" ]
 }
-# IPv6 是否被禁用（ipv6.disable=1 时 /proc/sys/net/ipv6 整个不存在，
-# 或 disable_ipv6=1）：禁用时写 [::] 监听必失败、验 v6 必败，
-# socket 端点与双栈核验都要按此条件化，不无条件写/验 [::]。
-_exec_ipv6_disabled() {
+# IPv6 两种禁用不是一回事，必须分开判：
+# - ipv6.disable=1 内核启动参数：协议栈整个不存在
+#   （/proc/sys/net/ipv6 缺失、ip6tables 地址族不支持），重启
+#   后仍禁用，落盘/重启类判定可跳过 v6 要求。
+# - disable_ipv6=1 运行时 sysctl：协议栈在、只是各接口当前
+#   禁用，可再打开且未必落盘；当前状态类判定可跳过 v6
+#   missing，落盘/重启类判定（已保存规则、already_ok、启用
+#   成功、快照恢复）不得只凭它跳过，只认内核缺失。
+# 读不到（目录在但文件缺失/不可读）不算禁用，不跳过。
+_exec_ipv6_kernel_disabled() {
+  [ ! -d "$(sysroot_path /proc/sys/net/ipv6)" ]
+}
+_exec_ipv6_disabled() { # 当前不可用：内核缺失或 sysctl 禁用
   local base v
   base=$(sysroot_path /proc/sys/net/ipv6)
   [ -d "$base" ] || return 0
@@ -3165,15 +3174,17 @@ _exec_ufw_ssh_allow_state() { # ports
       none|blocked) danger="${danger:+$danger,}$p" ;;
       *) unknown=yes ;;
     esac
-    if [ "$need_v6" = "yes" ]; then
-      cls=$(_exec_ufw_allow_class "$p" tcp v6only)
-      case "$cls" in
-        anywhere) ;;
-        restricted-only) case ",$restricted," in *",$p,"*) ;; *) restricted="${restricted:+$restricted,}$p" ;; esac ;;
-        none|blocked) case ",$danger," in *",$p,"*) ;; *) danger="${danger:+$danger,}$p" ;; esac ;;
-        *) unknown=yes ;;
-      esac
-    fi
+    # 已有 v6 规则恒查：need_v6=no（sysctl 禁用/IPV6=no）只跳过
+    # v6 missing，已有 DENY 遮蔽/受限/读不到仍 fail-closed，
+    # sysctl 恢复后它们会真实生效。
+    cls=$(_exec_ufw_allow_class "$p" tcp v6only)
+    case "$cls" in
+      anywhere) ;;
+      restricted-only) case ",$restricted," in *",$p,"*) ;; *) restricted="${restricted:+$restricted,}$p" ;; esac ;;
+      blocked) case ",$danger," in *",$p,"*) ;; *) danger="${danger:+$danger,}$p" ;; esac ;;
+      none) if [ "$need_v6" = "yes" ]; then case ",$danger," in *",$p,"*) ;; *) danger="${danger:+$danger,}$p" ;; esac; fi ;;
+      *) unknown=yes ;;
+    esac
   done
   _EXEC_UFW_SSH_RESTRICTED="$restricted"
   if [ -n "$danger" ]; then _EXEC_UFW_SSH_DANGER="$danger"; return 1; fi
@@ -3205,15 +3216,17 @@ _exec_ufw_ensure_ssh_allow() { # ports
   for p in "${plist[@]}"; do
     p=$(printf '%s' "$p" | tr -d ' ')
     _exec_is_number "$p" || { fail=yes; continue; }
-    cls4=$(_exec_ufw_allow_class "$p" tcp); cls6=anywhere
-    [ "$need_v6" = "yes" ] && cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
+    # 已有 v6 规则恒查（DENY/受限不因 sysctl 禁用跳过，allow
+    # 会扩大受限族）；need_v6=no 只跳过 v6 missing 的补齐。
+    cls4=$(_exec_ufw_allow_class "$p" tcp)
+    cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
     case "$cls4/$cls6" in
       *blocked*|*unknown*) fail=yes; continue ;;
     esac
     if [ "$cls4" = "restricted-only" ] || [ "$cls6" = "restricted-only" ]; then
       # 来源限定：保留限制，绝不补全来源 allow；另一族确证无规则时
       # ufw allow 会同时扩大受限族，fail-closed 交人工按族处理。
-      if [ "$cls4" = "none" ] || [ "$cls6" = "none" ]; then
+      if [ "$cls4" = "none" ] || { [ "$cls6" = "none" ] && [ "$need_v6" = "yes" ]; }; then
         echo "警告：SSH $p/tcp 一族已有来源限定放行、另一族无放行，自动补放行会扩大受限族来源，已停手不补；请手动按族核对 ufw status numbered。"
         fail=yes; continue
       fi
@@ -3221,6 +3234,7 @@ _exec_ufw_ensure_ssh_allow() { # ports
       continue
     fi
     if [ "$cls4" = "anywhere" ] && [ "$cls6" = "anywhere" ]; then continue; fi
+    if [ "$cls4" = "anywhere" ] && [ "$need_v6" != "yes" ]; then continue; fi
     ufw allow "$p/tcp" >/dev/null 2>&1 || fail=yes
     _exec_ufw_allow_in_anywhere "$p" tcp; rc=$?; [ "$rc" -eq 0 ] || fail=yes
     if [ "$need_v6" = "yes" ]; then
@@ -3640,16 +3654,32 @@ _exec_ufw_verify_cmd() { # port v4|v6 allow|absent|allow-restricted varname [sha
 # 或 restricted+none 不 allow 且核验失败；inactive 只核验失败
 # 绝不 allow。need_v6 运行时判：IPV6=yes 或有全局 IPv6 或已有
 # 相关 v6 规则，任一成立就要核 v6 族。
+# 当前状态类：sysctl 禁用时 v6 当前不可达，missing 可跳过
+# （已有 v6 DENY/受限规则由各入口单独 fail-closed，不靠这里）。
 _exec_ufw_need_v6() {
+  if _exec_ipv6_disabled; then echo no; return 0; fi
   if { declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)")" = "yes" ]; } \
      || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then echo yes; else echo no; fi
 }
+# 落盘/重启类：只认内核缺失才跳过；sysctl 禁用重启后可能恢复，
+# IPV6=yes/unknown 或有全局 IPv6 时已保存 v6 必须齐全，
+# cfg unknown 不当 no（fail-closed）。
+_exec_ufw_need_v6_saved() {
+  if _exec_ipv6_kernel_disabled; then echo no; return 0; fi
+  local _cfg="unknown"
+  if declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1; then
+    _cfg=$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)" 2>/dev/null)
+  fi
+  case "$_cfg" in yes|unknown) echo yes; return 0 ;; esac
+  if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then echo yes; else echo no; fi
+}
 _exec_ufw_safety_allow_cmd() { # port varname failvalue
-  local _port="$1" _var="$2" _fail="${3:-fail}" _ov _awk _v4r _v6r _v4a _v6a _def _inet6
+  local _port="$1" _var="$2" _fail="${3:-fail}" _ov _awk _v4r _v6r _v4a _v6a _def _inet6 _v6dir
   case "$_port" in ''|*[!0-9]*) printf '%s=%s' "$_var" "$_fail"; return 0 ;; esac
   case "$_var" in _fw|_af|_l|_v) ;; *) printf '%s=%s' "$_var" "$_fail"; return 0 ;; esac
   _def=$(sysroot_path /etc/default/ufw)
   _inet6=$(sysroot_path /proc/net/if_inet6)
+  _v6dir=$(sysroot_path /proc/sys/net/ipv6)
   _ov=$(_exec_awk_oneline "$_EXEC_UFW_OVERLAP_AWK")
   # 运行时双族分类 awk：输出 "cls4 cls6 needv6"，cls=anywhere|restricted|none|blocked
   # restricted 须干净（无重叠/无法判定的先行受限 deny）；只有受限 deny 记 none
@@ -3662,7 +3692,7 @@ _exec_ufw_safety_allow_cmd() { # port varname failvalue
   _v6a=$(_exec_ufw_verify_cmd "$_port" v6 allow "$_var")
   # overlap awk 只嵌一份进片段变量，分类与核验共用；双端口双阶段
   # restore_cmd 不再因重复嵌入超过单参数上限 MAX_ARG_STRLEN。
-  printf '%s' "_uv_ov='$_ov'; _uv_o=\$(ufw status numbered 2>/dev/null); _uv_r=\$?; if [ \"\$_uv_r\" -ne 0 ] || [ -z \"\$_uv_o\" ] || ! printf '%s\n' \"\$_uv_o\" | grep -q '^Status: active'; then $_var=fail; else _uv_c=\$(printf '%s\n' \"\$_uv_o\" | awk -v port=$_port '$_awk'); if $(_exec_ufw_ipv6_yes_cmd "$_def") || awk '\$4==\"00\"{f=1} END{exit(f?0:1)}' '$_inet6' 2>/dev/null; then case \"\$_uv_c\" in *' 0') _uv_c=\"\${_uv_c% 0} 1\" ;; esac; fi; case \"\$_uv_c\" in 'anywhere anywhere 1'|'anywhere anywhere 0'|'anywhere restricted 1'|'restricted anywhere 1'|'restricted restricted 1'|'anywhere none 0'|'restricted none 0') $_v4r; case \"\$_uv_c\" in *' 1') $_v6r ;; esac ;; 'none anywhere 1'|'anywhere none 1'|'none none 1'|'none anywhere 0'|'none none 0') ufw allow $_port/tcp >/dev/null 2>&1 || $_var=fail; $_v4a; case \"\$_uv_c\" in *' 1') $_v6a ;; esac ;; *) $_var=fail ;; esac; fi; [ \"\$$_var\" = fail ] && $_var=$_fail; true"
+  printf '%s' "_uv_ov='$_ov'; _uv_o=\$(ufw status numbered 2>/dev/null); _uv_r=\$?; if [ \"\$_uv_r\" -ne 0 ] || [ -z \"\$_uv_o\" ] || ! printf '%s\n' \"\$_uv_o\" | grep -q '^Status: active'; then $_var=fail; else _uv_c=\$(printf '%s\n' \"\$_uv_o\" | awk -v port=$_port '$_awk'); if [ -d '$_v6dir' ] && [ \"\$(tr -d ' \r' 2>/dev/null < '$_v6dir/conf/all/disable_ipv6')\" != 1 ] && { $(_exec_ufw_ipv6_yes_cmd "$_def") || awk '\$4==\"00\"{f=1} END{exit(f?0:1)}' '$_inet6' 2>/dev/null; }; then case \"\$_uv_c\" in *' 0') _uv_c=\"\${_uv_c% 0} 1\" ;; esac; fi; case \"\$_uv_c\" in 'anywhere anywhere 1'|'anywhere anywhere 0'|'anywhere restricted 1'|'restricted anywhere 1'|'restricted restricted 1'|'anywhere none 0'|'restricted none 0') $_v4r; case \"\$_uv_c\" in *' 1') $_v6r ;; esac ;; 'none anywhere 1'|'anywhere none 1'|'none none 1'|'none anywhere 0'|'none none 0') ufw allow $_port/tcp >/dev/null 2>&1 || $_var=fail; $_v4a; case \"\$_uv_c\" in *' 1') $_v6a ;; esac ;; *) $_var=fail ;; esac; fi; [ \"\$$_var\" = fail ] && $_var=$_fail; true"
 }
 # 安全网片段里的 IPV6 开关判定，与 detect_ufw_ipv6_cfg 同口径：
 # 最后赋值胜出，认引号/空格/行尾注释/大小写；只 grep 任一
@@ -4621,14 +4651,34 @@ _exec_sshd_include_ok() {
   # Include must be effective for the global section: an Include inside
   # Match, or relevant first-obtained directives before Include, can make
   # our drop-in ineffective. Block instead of overwriting user config.
+  # 指令名大小写不敏感（sshd 关键字不分大小写），但 mawk 没有
+  # gawk 的 IGNORECASE：只把指令名 tolower 比对，路径保持原样
+  # 大小写敏感比对（/ETC/SSH/... 不是我们的 drop-in 目录）。
+  # 指令与值可空白或单个 = 分隔（sshd_config 语法）。
   awk '
-    BEGIN { IGNORECASE=1; seen=0; bad=0; inmatch=0 }
-    /^[[:space:]]*(#|$)/ { next }
-    /^[[:space:]]*Match([[:space:]]|$)/ { inmatch=1; next }
-    /^[[:space:]]*Include[[:space:]]+(\/etc\/ssh\/)?sshd_config\.d\// {
-      if (inmatch) bad=1; else seen=1; next
+    BEGIN { seen=0; bad=0; inmatch=0 }
+    {
+      line=$0
+      sub(/^[[:space:]]+/, "", line)
+      if (line == "" || substr(line, 1, 1) == "#") next
+      if (!match(line, /^[A-Za-z][A-Za-z0-9]*/)) next
+      kw=tolower(substr(line, RSTART, RLENGTH))
+      rest=substr(line, RLENGTH + 1)
+      sub(/^[[:space:]]+/, "", rest)
+      if (substr(rest, 1, 1) == "=") {
+        rest=substr(rest, 2)
+        sub(/^[[:space:]]+/, "", rest)
+      } else if (rest != "" && substr(line, RLENGTH + 1, 1) !~ /[[:space:]]/) next
+      if (kw == "match") { inmatch=1; next }
+      if (kw == "include") {
+        split(rest, parts, /[[:space:]]+/)
+        if (parts[1] ~ /^(\/etc\/ssh\/)?sshd_config\.d\//) {
+          if (inmatch) bad=1; else seen=1
+        }
+        next
+      }
+      if (!seen && (kw == "passwordauthentication" || kw == "kbdinteractiveauthentication" || kw == "challengeresponseauthentication" || kw == "pubkeyauthentication" || kw == "authenticationmethods" || kw == "authorizedkeysfile" || kw == "permitrootlogin" || kw == "port")) bad=1
     }
-    !seen && /^[[:space:]]*(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PubkeyAuthentication|AuthenticationMethods|AuthorizedKeysFile|PermitRootLogin|Port)[[:space:]]/ { bad=1 }
     END { exit !(seen && !bad) }
   ' "$main" 2>/dev/null
 }
@@ -5357,7 +5407,11 @@ _exec_ssh_restore_verify() {
 # unknown 停手，绝不误判 blocked 后 insert 扩大来源。
 # 输出 allowed|restricted-only|blocked|open|unknown。
 # awk 程序进安全网 restore_cmd 必须单行（状态文件逐行存储、开机
-# 脚本 sed 只取一行），源码多行、加载时压成单行（A1）。
+# 脚本 sed 只取一行），源码多行、加载时压成单行（A1）；程序内
+# 不写 # 注释，压单行后注释会吞掉后面全部代码。--tcp-flags 是
+# 双参 mask comp：非等号先跳 mask（可带 !），等号形式 val 已是
+# mask，两种都还要再跳 comp 一参，漏跳会把 comp 当未知选项判
+# unknown；comp 不是选项，不吞 -j。
 # shellcheck disable=SC2016 # awk 程序字面量，恢复片段里同样单引号嵌入
 _EXEC_IPT_AWK_SRC='function dmatch(v,   n,a,i,r) {
   n=split(v,a,",")
@@ -5397,7 +5451,11 @@ $1=="-A" && $2=="INPUT" {
     else if(t=="-o" || t=="--sport" || t=="--sports" || t=="--tcp-flags" || t=="--limit" || t=="--limit-burst" || t=="--hashlimit" || t=="--hashlimit-burst" || t=="--hashlimit-mode" || t=="--hashlimit-name" || t=="--seconds" || t=="--hitcount" || t=="--name" || t=="--mask" || t=="--tcp-option" || t=="--mss" || t=="--length" || t=="--ttl-eq" || t=="--ttl-gt" || t=="--ttl-lt") {
       if(t=="-o" && (val=="lo" || val=="lo+") && !neg) { skip_rule=1 }
       else { restricted=1 }
-      if(val=="" && t!="-o" && t!="--sport" && t!="--sports") { i++; if($i=="!") { i++ } }
+      if(t=="--tcp-flags") {
+        if(val=="") { i++; if($i=="!") { i++ } }
+        if(i<NF && substr($(i+1),1,1)!="-") { i++ }
+      }
+      else if(val=="" && t!="-o" && t!="--sport" && t!="--sports") { i++; if($i=="!") { i++ } }
     }
     else if(t=="--dport" || t=="--dports") { dport=val; dport_neg=neg }
     else if(t=="-m") {
@@ -5554,9 +5612,9 @@ _exec_ssh_restriction_inherit_check() { # old_ports_csv new_port
   local old_ports="$1" new_port="$2" _op _old _new _fam _cmd _chain
   _EXEC_RESTRICTION_DETAIL=""
   case "$new_port" in ''|*[!0-9]*) _EXEC_RESTRICTION_DETAIL="新端口数据不合法，无法核对来源限定继承"; return 1 ;; esac
-  # UFW 已启用：按族比对（v6 是否要比用 _exec_ufw_need_v6
-  # 判定：IPV6=yes 或有全局 IPv6；只看全局地址会在 IPV6=yes
-  # 无全局地址时漏比 v6 已有来源限定、补 anywhere 扩大来源）
+  # UFW 已启用：按族比对；v6 已有来源限定在 IPV6=yes/unknown
+  # 时恒比（sysctl 禁用也不跳，allow 会写 v6 tuple 扩大来源），
+  # IPV6=no 时 allow 只写 v4、不扩大 v6 受限，合法跳过
   if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
     local _oifs="${IFS-$' \t\n'}"; IFS=','
     # shellcheck disable=SC2206
@@ -5567,7 +5625,6 @@ _exec_ssh_restriction_inherit_check() { # old_ports_csv new_port
       case "$_op" in ''|*[!0-9]*) continue ;; esac
       [ "$_op" = "$new_port" ] && continue
       for _fam in v4 v6; do
-        if [ "$_fam" = "v6" ] && [ "$(_exec_ufw_need_v6)" != "yes" ]; then continue; fi
         if [ "$_fam" = "v6" ]; then
           _old=$(_exec_ufw_allow_class "$_op" tcp v6only)
           _new=$(_exec_ufw_allow_class "$new_port" tcp v6only)
@@ -5577,7 +5634,9 @@ _exec_ssh_restriction_inherit_check() { # old_ports_csv new_port
         fi
         case "$_old" in
           restricted-only)
-            if [ "$_new" != "restricted-only" ]; then
+            if [ "$_fam" = "v6" ] && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)" 2>/dev/null)" = "no" ]; then
+              :
+            elif [ "$_new" != "restricted-only" ]; then
               _EXEC_RESTRICTION_DETAIL="旧端口 $_op/tcp（$_fam）已有来源限定放行，新端口 $new_port/tcp（$_fam）当前是 ${_new}，继续迁移会自动补全来源放行、把来源限定扩大成全网开放。先手动给新端口加与旧端口等效的来源限定规则（如 ufw allow from <来源网段> to any port $new_port proto tcp）再重跑；或明确决定放宽时手动放行新端口并自行验证后再迁移"
               return 1
             fi ;;
@@ -5674,7 +5733,10 @@ _exec_ufw_saved_dual_check() {
     fi
     return 1
   fi
-  if [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)" 2>/dev/null)" = "yes" ]; then
+  # 落盘/重启类：sysctl 禁用不跳 v6（重启后可能恢复），只认
+  # 内核缺失；cfg unknown 不当 no，一并查已保存 v6。
+  local _cfg6; _cfg6=$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)" 2>/dev/null)
+  if { [ "$_cfg6" = "yes" ] || [ "$_cfg6" = "unknown" ]; } && ! _exec_ipv6_kernel_disabled; then
     st=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user6.rules)" "$port" tcp)
     if [ "$st" != "anywhere" ]; then
       if [ "$mode" = "yes" ]; then
@@ -6567,7 +6629,14 @@ step_ssh_port() {
   # 读不到（2）/被 DENY 遮蔽（3）不猜、不改端口，先拦截。
   if [ "$fw_active" = "yes" ]; then
     local _pre_rc
-    ufw_need_v6=$(_exec_ufw_need_v6)
+    # 端口迁移是落盘类：sysctl 禁用不跳 v6，只认内核缺失；
+    # 已有 v6 规则（DENY/受限/放行/读不到）恒查不跳。
+    ufw_need_v6=$(_exec_ufw_need_v6_saved)
+    if [ "$ufw_need_v6" != "yes" ]; then
+      case "$(_exec_ufw_allow_class "$new_port" tcp v6only)" in
+        anywhere|restricted-only|blocked|unknown) ufw_need_v6=yes ;;
+      esac
+    fi
     case "$(_exec_ufw_allow_class "$new_port" tcp)" in
       anywhere) _EXEC_SSH_UFW_V4_PRE=yes ;;
       restricted-only) _EXEC_SSH_UFW_V4_PRE=restricted ;;
@@ -6624,7 +6693,9 @@ step_ssh_port() {
            else _EXEC_STEP_STATE="blocked"; _exec_detail "iptables INPUT 规则读不到，无法确认新端口 $new_port 是否被拦，读不到不等于无拦截，已停止未改配置。先手动 iptables -S INPUT 核对。"; return 2; fi ;;
       esac
     fi
-    if command -v ip6tables >/dev/null 2>&1 && ! _exec_ipv6_disabled; then
+    # ip6tables 恒查（sysctl 禁用时规则仍在、恢复后生效，
+    # DENY 不跳过）；只认内核缺失跳过
+    if command -v ip6tables >/dev/null 2>&1 && ! _exec_ipv6_kernel_disabled; then
       _ipt_st=$(_exec_iptables_state ip6tables "$new_port")
       case "$_ipt_st" in
         blocked) ipt_v6_drop=yes; _EXEC_SSH_IPT_V6_PRE=no ;;
@@ -7489,6 +7560,14 @@ _exec_ufw_ipv6_preview_text() { # [ssh_ports_csv]
   def=$(sysroot_path /etc/default/ufw)
   cfg=$(detect_ufw_ipv6_cfg "$def" 2>/dev/null)
   [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ] && [ "$cfg" = "no" ] || return 0
+  if _exec_ipv6_disabled; then
+    if _exec_ipv6_kernel_disabled; then
+      printf '%s' "本机 IPv6 被内核参数禁用（ipv6.disable），UFW 的 IPV6 开关是关的（IPV6=no）：不自动改开，只按 IPv4 核对；去掉内核禁用后须重新核对 IPv6 放行。"
+    else
+      printf '%s' "本机 IPv6 当前被 disable_ipv6=1 禁用，UFW 的 IPV6 开关是关的（IPV6=no）：不自动改开、不 disable/enable；disable_ipv6 恢复后 IPv6 可能裸奔，须重新运行并改开 IPV6 核对双栈。"
+    fi
+    return 0
+  fi
   boot=$(systemctl is-enabled ufw 2>/dev/null | head -n1)
   printf '%s' "本机有全局 IPv6 但 UFW 的 IPV6 开关是关的（IPV6=no）：将自动改开为 IPV6=yes（先扫描沉睡的 IPv6 规则、备份原文件，再 disable/enable 使其生效并核对 SSH 双栈放行与默认拒绝；disable/enable 窗口短暂无 UFW 防护，任一步失败恢复原样并中止）。"
   case "$boot" in
@@ -7696,6 +7775,12 @@ _exec_ufw_ipv6_enable_active() { # ports_csv
   def=$(sysroot_path /etc/default/ufw)
   cfg=$(detect_ufw_ipv6_cfg "$def" 2>/dev/null)
   if [ "$(_d D_IPV6_GLOBAL unknown)" != "yes" ]; then
+    return 0
+  fi
+  # disabled guard：IPv6 当前禁用时不自动改开、不 disable/enable
+  # （改开后双栈核验必败/回滚）；sysctl 恢复后由 target 复核拦截。
+  if _exec_ipv6_disabled; then
+    _EXEC_UFW_IPV6_ENABLE_DETAIL="本机 IPv6 当前禁用（$(_exec_ipv6_kernel_disabled && echo 内核参数 ipv6.disable || echo disable_ipv6=1)），不自动改开 IPV6"
     return 0
   fi
   if [ "$cfg" = "yes" ]; then return 0; fi
@@ -8418,9 +8503,6 @@ _exec_step7_target_ok() {
   case "$default_in" in deny|reject) ;; allow) _EXEC_TARGET_REASON="入站默认策略是 allow，等于没拦"; return 1 ;;
     *) _EXEC_TARGET_REASON="入站默认策略无法确认"; return 1 ;; esac
   ipv6_cfg=$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)" 2>/dev/null)
-  if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ] && [ "$ipv6_cfg" != "yes" ]; then
-    _EXEC_TARGET_REASON="本机有全局 IPv6 但 UFW IPV6 开关未确认开启"; return 1
-  fi
   _exec_entry_invariant_check "$ports"; rc=$?
   if [ "$rc" -eq 1 ]; then
     _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH ${_EXEC_UFW_SSH_DANGER}/tcp 无有效放行（或被 DENY/REJECT 遮蔽），新连接会被拦，有失联风险${_EXEC_ENTRY_DOCKER_NOTE:+。$_EXEC_ENTRY_DOCKER_NOTE}"
@@ -8431,6 +8513,15 @@ _exec_step7_target_ok() {
   elif [ "$rc" -eq 3 ]; then
     _EXEC_TARGET_REASON="SSH ${_EXEC_UFW_SSH_RESTRICTED}/tcp 已有来源限定放行，保留限制不补全来源；不当 anywhere 已符合，须从被允许来源新连接验证${_EXEC_ENTRY_DOCKER_NOTE:+。$_EXEC_ENTRY_DOCKER_NOTE}"
     return 1
+  fi
+  # already_ok 是重启类判定：sysctl 禁用不跳 v6，只认内核缺失；
+  # cfg unknown 在有/不明全局 IPv6 时不当已符合（无全局 IPv6
+  # 时 v6 不相关，已有 v6 DENY 已由上方恒查覆盖）。
+  if [ "$ipv6_cfg" = "unknown" ] && [ "$(_d D_IPV6_GLOBAL unknown)" != "no" ] && ! _exec_ipv6_kernel_disabled; then
+    _EXEC_TARGET_REASON="UFW IPV6 开关无法确认（/etc/default/ufw 读不到 IPV6 设置），不当已符合"; return 1
+  fi
+  if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ] && [ "$ipv6_cfg" != "yes" ] && ! _exec_ipv6_kernel_disabled; then
+    _EXEC_TARGET_REASON="本机有全局 IPv6 但 UFW IPV6 开关未确认开启"; return 1
   fi
   local old_ifs="${IFS-$' \t\n'}"; IFS=','
   # shellcheck disable=SC2206
@@ -8448,7 +8539,7 @@ _exec_step7_target_ok() {
          fi
          _EXEC_TARGET_REASON="严重警告：UFW 已启用但 SSH $p/tcp 无入站 ALLOW Anywhere，新连接会被拦，有失联风险"; return 1 ;;
     esac
-    if [ "$ipv6_cfg" = "yes" ] || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then
+    if { [ "$ipv6_cfg" = "yes" ] || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; } && ! _exec_ipv6_kernel_disabled; then
       _exec_ufw_allow_in_anywhere "$p" tcp v6only; rc=$?
       case "$rc" in
         0) ;;
@@ -8747,8 +8838,10 @@ step_ufw() {
     # DENY 遮蔽、已保存规则异常、IPv6 开关——任一异常不标已符合。
     if _exec_step7_target_ok; then
       _EXEC_STEP_STATE="already_ok"
-      if [ "$_ipv6" = "yes" ] || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then
-        _exec_detail "UFW 已开、入站默认拒绝，SSH $ports IPv4+IPv6 放行与规则异常已核对，保持现状，只放行实际需要的端口，不擅自扩大已有访问限制"
+      if { [ "$_ipv6" = "yes" ] || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; } && ! _exec_ipv6_kernel_disabled; then
+        _exec_detail "UFW 已开、入站默认拒绝，SSH $ports IPv4+IPv6 放行与规则异常已核对$(_exec_ipv6_disabled && echo '（当前 disable_ipv6=1，已保存 IPv6 规则一并核对，恢复后生效）')，保持现状，只放行实际需要的端口，不擅自扩大已有访问限制"
+      elif _exec_ipv6_kernel_disabled; then
+        _exec_detail "UFW 已开、入站默认拒绝，SSH $ports IPv4 放行与规则异常已核对（本机 IPv6 被内核参数禁用，未验 IPv6），保持现状，只放行实际需要的端口，不擅自扩大已有访问限制"
       else
         _exec_detail "UFW 已开、入站默认拒绝，SSH $ports IPv4 放行与规则异常已核对（本机无全局 IPv6 且 UFW IPV6 未开，未验 IPv6），保持现状，只放行实际需要的端口，不擅自扩大已有访问限制"
       fi
@@ -8857,7 +8950,16 @@ step_ufw() {
   fi
   # IPV6=no + 本机有全局 IPv6：自动改开（备份 /etc/default/ufw），
   # 改失败拦截不启用；启用后下面核对IPv4和IPv6两边规则。
-  if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; then
+  # disabled guard：IPv6 当前禁用时不自动改开；sysctl 禁用时
+  # 恢复后可能裸奔，下面 need_v6 记 unknown 走异常不冒充全过。
+  local _ipv6_fix_skipped=no
+  if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ] && _exec_ipv6_disabled \
+     && ! _exec_ipv6_kernel_disabled \
+     && [ "$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)" 2>/dev/null)" = "no" ]; then
+    _ipv6_fix_skipped=yes
+    echo "本机 IPv6 当前被 disable_ipv6=1 禁用，不自动改开 IPV6 开关；disable_ipv6 恢复后须重新运行改开并核对双栈，本次不标全通过。"
+  fi
+  if [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ] && ! _exec_ipv6_disabled; then
     local _ufw_def; _ufw_def=$(sysroot_path /etc/default/ufw)
     if [ -f "$_ufw_def" ] && [ "$(detect_ufw_ipv6_cfg "$_ufw_def")" = "no" ]; then
       local _dormant; _dormant=$(_exec_ufw_ipv6_dormant_anomaly "$ports")
@@ -8947,12 +9049,16 @@ step_ufw() {
   local -a _filtered_allow=() _orig_allow=("${allow_list[@]}") _acl_states=()
   local _acl_anomalies=""
   _ufw_v6_cfg=$(detect_ufw_ipv6_cfg "$(sysroot_path /etc/default/ufw)" 2>/dev/null)
-  if { [ "$_ufw_v6_cfg" = "yes" ] \
-       || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; } && ! _exec_ipv6_disabled; then
+  # 落盘/启用成功类：只认内核缺失跳 v6，sysctl 禁用不跳；
+  # cfg unknown 与全局不明记 unknown 走异常，不当不需要。
+  if [ "${_ipv6_fix_skipped:-no}" = "yes" ]; then
+    _ufw_need_v6=unknown
+  elif { [ "$_ufw_v6_cfg" = "yes" ] \
+       || [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; } && ! _exec_ipv6_kernel_disabled; then
     _ufw_need_v6=yes
-  elif ! _exec_ipv6_disabled && [ "$(_d D_IPV6_GLOBAL unknown)" != "no" ]; then
-    # 是否需要 IPv6 判不了（全局 IPv6 不明且开关没开）：不能当
-    # 不需要就取消安全网，走异常路径保留安全网新连接验证
+  elif ! _exec_ipv6_kernel_disabled \
+       && { [ "$(_d D_IPV6_GLOBAL unknown)" = "unknown" ] \
+            || { [ "$_ufw_v6_cfg" = "unknown" ] && [ "$(_d D_IPV6_GLOBAL unknown)" = "yes" ]; }; }; then
     _ufw_need_v6=unknown
   fi
   for p in "${allow_list[@]}"; do
@@ -9092,7 +9198,7 @@ step_ufw() {
   # 来源限定/拒绝的已有规则保留不扩大：异常路径保留安全网，
   # 须新连接验证后才取消（分族状态已在启用前逐条记录）。
   [ -n "$_acl_anomalies" ] && _anomalies="${_anomalies:+$_anomalies、}$_acl_anomalies"
-  [ "$_ufw_need_v6" = "unknown" ] && _anomalies="${_anomalies:+$_anomalies、}是否需要 IPv6 放行无法确认（IPV6 开关/全局 IPv6 读不到），未验 IPv6"
+  [ "$_ufw_need_v6" = "unknown" ] && _anomalies="${_anomalies:+$_anomalies、}是否需要 IPv6 放行无法确认（IPV6 开关/全局 IPv6 读不到，或 disable_ipv6=1 时未自动改开 IPV6），未验 IPv6"
   _exec_ssh_listen_check "$ports"; _listen_rc=$?
   if [ "$_listen_rc" -eq 2 ]; then
     _exec_ufw_rollback_disable
@@ -10339,12 +10445,89 @@ _exec_sha256_of() {
   [ -f "$1" ] || { echo none; return 0; }
   sha256sum "$1" 2>/dev/null | awk '{print $1}'
 }
+# 快照 absent 的 UFW 包配置文件：absent 只证明快照时该文件
+# 不存在，不断言当时未安装。恢复时 ufw 命令存在则保留现包
+# 配置不删除（删掉会让已装的包配置残缺），包不卸载，服务
+# 状态按快照恢复。判定只认这四文件 + 当前 ufw 命令存在。
+_exec_snapshot_ufw_pkg_file() {
+  case "$1" in
+    /etc/ufw/user.rules|/etc/ufw/user6.rules|/etc/ufw/ufw.conf|/etc/default/ufw) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+_exec_snapshot_ufw_absent_preserve() { # logical
+  _exec_snapshot_ufw_pkg_file "$1" && command -v ufw >/dev/null 2>&1
+}
+_exec_snapshot_has_absent_ufw_pkg() { # dir
+  [ -r "$1/manifest.tsv" ] && awk -F'\t' '$2=="absent" && ($1=="/etc/ufw/user.rules" || $1=="/etc/ufw/user6.rules" || $1=="/etc/ufw/ufw.conf" || $1=="/etc/default/ufw") { f=1 } END { exit !f }' "$1/manifest.tsv" 2>/dev/null
+}
+# boot 值归一化（$1=meta 值 $2=快照目录）：not-found 是 unit
+# 确证不存在，按 disabled；空值只有未装证据（快照 manifest
+# 有 absent 包文件）才按 disabled，无证据是真 unknown（采集
+# 已装读不到记空），恢复不得当 disabled 真 disable；其余
+# 原样（怪值恢复侧仍报部分不猜）。当前无 ufw 命令不是快照
+# 证据，不在此归一化（核验口径见 _exec_snapshot_boot_verify）。
+_exec_snapshot_boot_normalize() {
+  case "${1:-}" in
+    not-found) echo disabled ;;
+    '')
+      if [ -n "${2:-}" ] && _exec_snapshot_has_absent_ufw_pkg "$2"; then
+        echo disabled
+      else
+        echo unknown
+      fi ;;
+    *) echo "$1" ;;
+  esac
+}
+# boot 核验统一口径（apply/pre/安全网三入口 + 采集同口径）：
+# want=disabled 时 is-enabled 为 disabled/not-found 确证未自启
+# 通过，空值仅无 ufw 命令时通过（采集空+无命令记 disabled）；
+# want=enabled/masked 须 ufw 命令存在且 is-enabled 恰为该值，
+# 无命令不假通过；unknown/怪值永不通过。
+_exec_snapshot_boot_verify() { # want
+  local cur
+  cur=$(systemctl is-enabled ufw 2>/dev/null | head -n1)
+  case "${1:-}" in
+    disabled)
+      case "$cur" in
+        disabled|not-found) return 0 ;;
+        '') ! command -v ufw >/dev/null 2>&1 ;;
+        *) return 1 ;;
+      esac ;;
+    enabled|masked)
+      command -v ufw >/dev/null 2>&1 && [ "$cur" = "$1" ] ;;
+    *) return 1 ;;
+  esac
+}
+# boot 恢复+核验：enabled/disabled 才动，masked 不自动 unmask
+# 只核验，unknown/怪值不动不猜；无命令时 enabled/masked 不
+# 假通过（verify 拦），disabled 不强求 disable 但仍核验。
+_exec_snapshot_boot_apply() { # want
+  case "${1:-}" in
+    enabled)
+      command -v ufw >/dev/null 2>&1 || return 1
+      systemctl enable ufw >/dev/null 2>&1 || true ;;
+    disabled)
+      if command -v ufw >/dev/null 2>&1; then
+        # not-found 时 disable 必失败，成败由下面核验裁决
+        systemctl disable ufw >/dev/null 2>&1 || true
+      fi ;;
+    masked) ;;
+    *) return 1 ;;
+  esac
+  _exec_snapshot_boot_verify "$1"
+}
 _exec_ufw_enabled_state() { # yes/no/unknown：先读持久化配置，再看实际状态
   local conf v
   conf=$(sysroot_path /etc/ufw/ufw.conf)
   if [ -f "$conf" ]; then
     v=$(sed -n 's/^ENABLED=//p' "$conf" | tail -n1 | tr -d ' \r')
     case "$v" in yes|no) echo "$v"; return 0 ;; esac
+  fi
+  # 未安装确证未启用：conf 缺失且 ufw 命令不存在。conf 在但
+  # ENABLED 读不懂仍 unknown，不猜 no。
+  if [ ! -f "$conf" ] && ! command -v ufw >/dev/null 2>&1; then
+    echo no; return 0
   fi
   if command -v ufw >/dev/null 2>&1; then
     if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then echo yes; return 0; fi
@@ -10409,7 +10592,10 @@ _exec_f2b_restore_service() { # was_active(yes/no/unknown) was_enabled(enabled/d
     no) [ "$(_exec_service_active_state fail2ban)" = "no" ] || ok=no ;;
   esac
   case "$want_enabled" in
-    enabled|disabled) [ "$(_exec_service_enabled_state fail2ban)" = "$want_enabled" ] || ok=no ;;
+    # 核验与采集同口径：未安装（无 fail2ban-client 且自启读不到）
+    # 确证未自启，want disabled 通过；want enabled 仍对不上失败，
+    # 已安装 masked/static 读作 unknown 同样失败，不冒充 disabled。
+    enabled|disabled) [ "$(_exec_f2b_enabled_snapshot_state)" = "$want_enabled" ] || ok=no ;;
   esac
   [ "$ok" = "yes" ]
 }
@@ -10474,11 +10660,13 @@ _exec_snapshot_capture() { # label
 $(_exec_snapshot_files)
 EOF
   _ufw_boot=$(systemctl is-enabled ufw 2>/dev/null | head -n1)
-  # ufw 未安装时 is-enabled 为空：记 disabled，不留空值让恢复侧
-  # 误判自启无法确认报部分；ufw 已装却读不到保持空（真 unknown）。
-  if [ -z "$_ufw_boot" ] && ! command -v ufw >/dev/null 2>&1; then
-    _ufw_boot=disabled
-  fi
+  # boot 采集与核验同口径：not-found 是 unit 确证不存在，记
+  # disabled；空值只在无 ufw 命令时记 disabled，已装却读不到
+  # 保持空（真 unknown，恢复侧无 absent 证据不归一化）。
+  case "$_ufw_boot" in
+    not-found) _ufw_boot=disabled ;;
+    '') command -v ufw >/dev/null 2>&1 || _ufw_boot=disabled ;;
+  esac
   {
     printf 'created_at=%s\n' "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')"
     printf 'label=%s\n' "$label"
@@ -10745,14 +10933,21 @@ _exec_snapshot_apply_files() { # dir；逐文件恢复并验证，失败返回 1
     [ -L "$actual" ] && before="symlink:$(readlink "$actual" 2>/dev/null)"
     case "$type" in
       absent)
-        if [ -e "$actual" ] || [ -L "$actual" ]; then
-          rm -f "$actual" || { echo "恢复失败：删不掉 $logical" >&2; return 1; }
-          _EXEC_SNAP_APPLY_CHANGED="${_EXEC_SNAP_APPLY_CHANGED} $logical"
-        fi
-        if [ -e "$actual" ] || [ -L "$actual" ]; then
-          echo "恢复验证失败：$logical 应不存在但还在。" >&2; return 1
-        fi
-        after="none" ;;
+        if { [ -e "$actual" ] || [ -L "$actual" ]; } && _exec_snapshot_ufw_absent_preserve "$logical"; then
+          # 快照时该文件不存在、现 ufw 命令存在：包配置保留
+          # 不删除，包不卸载，服务状态按快照恢复。
+          echo "保留 $logical：快照时该文件不存在、现 ufw 命令存在，包配置保留不删除（包不卸载）。"
+          after="$before"
+        else
+          if [ -e "$actual" ] || [ -L "$actual" ]; then
+            rm -f "$actual" || { echo "恢复失败：删不掉 $logical" >&2; return 1; }
+            _EXEC_SNAP_APPLY_CHANGED="${_EXEC_SNAP_APPLY_CHANGED} $logical"
+          fi
+          if [ -e "$actual" ] || [ -L "$actual" ]; then
+            echo "恢复验证失败：$logical 应不存在但还在。" >&2; return 1
+          fi
+          after="none"
+        fi ;;
       symlink)
         if [ -L "$actual" ] && [ "$(readlink "$actual" 2>/dev/null)" = "$target" ]; then
           :
@@ -10842,6 +11037,8 @@ _exec_snapshot_conflicts() { # dir -> 冲突路径列表（空格分隔）
         else cur="none"; fi ;;
       absent)
         [ -e "$actual" ] || [ -L "$actual" ] || continue
+        # absent UFW 包配置恢复时保留不覆盖，不算冲突
+        _exec_snapshot_ufw_absent_preserve "$logical" && continue
         if [ -L "$actual" ]; then cur="symlink:$(readlink "$actual" 2>/dev/null)"
         elif [ -f "$actual" ]; then cur=$(_exec_sha256_of "$actual")
         else cur="other"; fi ;;
@@ -10866,7 +11063,9 @@ _exec_snapshot_preview() { # dir；只读预览将恢复/删除/不变
     actual=$(sysroot_path "$logical")
     case "$type" in
       absent)
-        if [ -e "$actual" ] || [ -L "$actual" ]; then
+        if { [ -e "$actual" ] || [ -L "$actual" ]; } && _exec_snapshot_ufw_absent_preserve "$logical"; then
+          echo "  保留 $logical（快照时该文件不存在、现 ufw 命令存在：包配置保留不删除，包不卸载，服务状态按快照恢复）"
+        elif [ -e "$actual" ] || [ -L "$actual" ]; then
           echo "  删除 $logical（优化前不存在，恢复后删掉搭子建的这份）"
         else echo "  不变 $logical（本来就不存在）"; fi ;;
       symlink)
@@ -10956,7 +11155,12 @@ _exec_snapshot_ufw_pre_files_restore() { # pre_dir -> 恢复 pre UFW 文件+自�
     esac
     actual=$(sysroot_path "$logical"); mirror="$pre_dir/files$logical"
     case "$type" in
-      absent) rm -f "$actual" 2>/dev/null; [ ! -e "$actual" ] && [ ! -L "$actual" ] || ok=no ;;
+      absent)
+        if { [ -e "$actual" ] || [ -L "$actual" ]; } && _exec_snapshot_ufw_absent_preserve "$logical"; then
+          : # 包配置保留不删除（包不卸载），未启用由 boot/状态恢复保证
+        else
+          rm -f "$actual" 2>/dev/null; [ ! -e "$actual" ] && [ ! -L "$actual" ] || ok=no
+        fi ;;
       symlink)
         mkdir -p "$(dirname "$actual")" 2>/dev/null && rm -f "$actual" && ln -s "$target" "$actual" 2>/dev/null || ok=no
         [ -L "$actual" ] && [ "$(readlink "$actual" 2>/dev/null)" = "$target" ] || ok=no ;;
@@ -10966,13 +11170,9 @@ _exec_snapshot_ufw_pre_files_restore() { # pre_dir -> 恢复 pre UFW 文件+自�
       *) ok=no ;;
     esac
   done < "$pre_dir/manifest.tsv"
-  # 旧快照 boot 空值（拍时 ufw 未装）同按 disabled，不报无法确认
-  case "$(_exec_snapshot_meta "$pre_dir" ufw_boot_enabled)" in
-    enabled) systemctl enable ufw >/dev/null 2>&1; [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "enabled" ] || ok=no ;;
-    disabled|'') systemctl disable ufw >/dev/null 2>&1; [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "disabled" ] || ok=no ;;
-    masked) [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" = "masked" ] || ok=no ;;
-    *) ok=no ;;
-  esac
+  # boot 统一口径：空值无 absent 证据是 unknown 不真 disable，
+  # 无命令 enabled/masked/unknown 不假通过，not-found 确证通过。
+  _exec_snapshot_boot_apply "$(_exec_snapshot_boot_normalize "$(_exec_snapshot_meta "$pre_dir" ufw_boot_enabled)" "$pre_dir")" || ok=no
   [ "$ok" = "yes" ]
 }
 _exec_snapshot_ufw_pre_restore() { # pre_dir ports_list need_v6
@@ -10984,9 +11184,11 @@ _exec_snapshot_ufw_pre_restore() { # pre_dir ports_list need_v6
   for p in $ports_list; do
     cls=$(_exec_ufw_allow_class "$p" tcp)
     case "$cls" in anywhere|restricted-only) ;; *) ok=no ;; esac
+    cls=$(_exec_ufw_allow_class "$p" tcp v6only)
     if [ "$need_v6" = "yes" ]; then
-      cls=$(_exec_ufw_allow_class "$p" tcp v6only)
       case "$cls" in anywhere|restricted-only) ;; *) ok=no ;; esac
+    else
+      case "$cls" in anywhere|restricted-only|none) ;; *) ok=no ;; esac
     fi
   done
   [ "$ok" = "yes" ]
@@ -11040,37 +11242,42 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
           ufw disable >/dev/null 2>&1
           _snap_disabled=yes
         fi
-        local _boot_want_no _boot_ok_no=yes
-        _boot_want_no=$(_exec_snapshot_meta "$dir" ufw_boot_enabled)
-        [ -n "$_boot_want_no" ] || _boot_want_no=disabled
-        case "$_boot_want_no" in
-          disabled) systemctl disable ufw >/dev/null 2>&1 || _boot_ok_no=no ;;
-          enabled) systemctl enable ufw >/dev/null 2>&1 || _boot_ok_no=no ;;
-          masked) ;;
-          *) _boot_ok_no=no ;;
-        esac
-        if [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "$_boot_want_no" ]; then
-          _boot_ok_no=no
+        local _boot_want_no _boot_ok_no=yes _pkg_note=""
+        _boot_want_no=$(_exec_snapshot_boot_normalize "$(_exec_snapshot_meta "$dir" ufw_boot_enabled)" "$dir")
+        # absent 只证明快照时包文件不存在：现包配置保留不删，
+        # 文案如实明说包不卸载，不断言快照时未安装。
+        if _exec_snapshot_has_absent_ufw_pkg "$dir"; then
+          _pkg_note="；快照时 UFW 包文件不存在，包不卸载，现包配置保留不删除，服务状态按快照恢复"
         fi
+        _exec_snapshot_boot_apply "$_boot_want_no" || _boot_ok_no=no
         if ! LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then
           echo "UFW 未启用未验证（当前状态不是 inactive；状态读不到时未执行 disable，避免误改原有默认策略）。在当前窗口运行 ufw status 看到 Status: inactive 才算关好；还是 active 就运行 ufw disable 再看一遍。" >&2
           _EXEC_SNAP_UFW_SEVERE_FAIL=yes
           return 1
         fi
         if [ "$_boot_ok_no" != "yes" ]; then
-          echo "UFW 已恢复为未启用并验证，但开机自启未恢复到快照状态（应 $_boot_want_no，当前 $(systemctl is-enabled ufw 2>/dev/null | head -n1)），标部分完成。" >&2
+          echo "UFW 已恢复为未启用并验证，但开机自启未恢复到快照状态（应 $_boot_want_no，当前 $(systemctl is-enabled ufw 2>/dev/null | head -n1)），标部分完成${_pkg_note}。" >&2
           _EXEC_SNAP_UFW_BOOT_PARTIAL=yes
           return 3
         fi
         if [ "$_snap_disabled" = "yes" ]; then
-          echo "UFW 已恢复为未启用并验证（开机自启 $_boot_want_no）。"
+          echo "UFW 已恢复为未启用并验证（开机自启 $_boot_want_no${_pkg_note}）。"
         else
-          echo "UFW 本来就未启用，未执行 disable（避免改动原有默认策略），已验证未启用（开机自启 $_boot_want_no）。"
+          echo "UFW 本来就未启用，未执行 disable（避免改动原有默认策略），已验证未启用（开机自启 $_boot_want_no${_pkg_note}）。"
         fi
         return 0
       fi
-      echo "UFW 未安装，与快照未启用一致。"
-      return 0 ;;
+      # 无 ufw 命令不假通过：want enabled/masked/unknown 仍
+      # partial，want disabled 须 is-enabled 确证未自启才通过。
+      local _boot_want_nc
+      _boot_want_nc=$(_exec_snapshot_boot_normalize "$(_exec_snapshot_meta "$dir" ufw_boot_enabled)" "$dir")
+      if _exec_snapshot_boot_apply "$_boot_want_nc"; then
+        echo "找不到 ufw 命令且开机自启确证未启用，与快照未启用一致。"
+        return 0
+      fi
+      echo "找不到 ufw 命令，UFW 未启用与快照一致，但开机自启未恢复到快照状态（应 $_boot_want_nc，当前 $(systemctl is-enabled ufw 2>/dev/null | head -n1)），标部分完成。" >&2
+      _EXEC_SNAP_UFW_BOOT_PARTIAL=yes
+      return 3 ;;
     yes)
       if ! command -v ufw >/dev/null 2>&1; then
         echo "快照里 UFW 是启用状态，但现在找不到 ufw 命令，无法恢复启用。" >&2
@@ -11085,7 +11292,8 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
         _EXEC_SNAP_UFW_SEVERE_FAIL=yes
         return 1
       fi
-      need_v6=$(_exec_ufw_need_v6)
+      # 快照恢复是落盘类：sysctl 禁用不跳 v6，只认内核缺失
+      need_v6=$(_exec_ufw_need_v6_saved)
       local _ufw_cur=unknown _cls4 _cls6 _acl4 _acl6
       if LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then _ufw_cur=active;
       elif LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive'; then _ufw_cur=inactive; fi
@@ -11103,8 +11311,10 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
       # 另一族 none 时绝不 allow 扩大受限族；blocked/unknown 不 allow。
       for p in $ports_list; do
         if [ "$_ufw_cur" = "active" ]; then
-          _cls4=$(_exec_ufw_allow_class "$p" tcp); _cls6=anywhere
-          [ "$need_v6" = "yes" ] && _cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
+          _cls4=$(_exec_ufw_allow_class "$p" tcp)
+          _cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
+          # need_v6=no 只跳 v6 missing：已有 DENY/unknown 仍 fail
+          if [ "$need_v6" != "yes" ] && [ "$_cls6" = "none" ]; then _cls6=anywhere; fi
           case "$_cls4/$_cls6" in
             anywhere/anywhere|anywhere/restricted-only|restricted-only/anywhere|restricted-only/restricted-only) ;;
             none/anywhere|anywhere/none|none/none)
@@ -11119,8 +11329,8 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
           esac
         elif [ "$_ufw_cur" = "inactive" ]; then
           _acl4=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user.rules)" "$p" tcp)
-          _acl6=anywhere
-          [ "$need_v6" = "yes" ] && _acl6=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user6.rules)" "$p" tcp)
+          _acl6=$(_exec_ufw_saved_acl_state "$(sysroot_path /etc/ufw/user6.rules)" "$p" tcp)
+          if [ "$need_v6" != "yes" ] && [ "$_acl6" = "none" ]; then _acl6=anywhere; fi
           case "$_acl4/$_acl6" in
             anywhere/anywhere|anywhere/restricted|restricted/anywhere|restricted/restricted) ;;
             none/anywhere|anywhere/none|none/none)
@@ -11145,14 +11355,10 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
         return 1
       fi
       local _boot_want _boot_ok=yes
-      _boot_want=$(_exec_snapshot_meta "$dir" ufw_boot_enabled)
-      [ -n "$_boot_want" ] || _boot_want=disabled
-      case "$_boot_want" in
-        enabled) systemctl enable ufw >/dev/null 2>&1 || _boot_ok=no ;;
-        disabled) systemctl disable ufw >/dev/null 2>&1 || _boot_ok=no ;;
-        masked) _boot_ok=no ;;
-        *) systemctl enable ufw >/dev/null 2>&1 || _boot_ok=no ;;
-      esac
+      _boot_want=$(_exec_snapshot_boot_normalize "$(_exec_snapshot_meta "$dir" ufw_boot_enabled)" "$dir")
+      # masked/unknown 不自动 enable/unmask，只核验标 partial；
+      # want masked 且当前 masked 是忠实恢复，核验通过不 partial
+      _exec_snapshot_boot_apply "$_boot_want" || _boot_ok=no
       ufw --force enable >/dev/null 2>&1
       if ! LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
         _exec_snapshot_ufw_fail "$pre_dir" "$pre_want" "$ports_list" "$need_v6" "UFW 启用未验证，不关整个防火墙冒充恢复。"
@@ -11163,17 +11369,19 @@ _exec_snapshot_ufw_apply() { # dir [pre_dir]；返回 0 完成/1 部分失败/3 
       for p in $ports_list; do
         _cls4=$(_exec_ufw_allow_class "$p" tcp)
         case "$_cls4" in anywhere|restricted-only) ;; *) fail="${fail:+$fail、}$p/tcp IPv4 放行复验 $_cls4" ;; esac
+        _cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
         if [ "$need_v6" = "yes" ]; then
-          _cls6=$(_exec_ufw_allow_class "$p" tcp v6only)
           case "$_cls6" in anywhere|restricted-only) ;; *) fail="${fail:+$fail、}$p/tcp IPv6 放行复验 $_cls6" ;; esac
+        else
+          case "$_cls6" in anywhere|restricted-only|none) ;; *) fail="${fail:+$fail、}$p/tcp IPv6 放行复验 $_cls6" ;; esac
         fi
       done
       if [ -n "$fail" ]; then
         _exec_snapshot_ufw_fail "$pre_dir" "$pre_want" "$ports_list" "$need_v6" "UFW 已启用但 SSH 放行复验失败（$fail）。"
         return 1
       fi
-      if [ "$_boot_ok" != "yes" ] || { [ "$_boot_want" = "enabled" ] && [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "enabled" ]; } || { [ "$_boot_want" = "disabled" ] && [ "$(systemctl is-enabled ufw 2>/dev/null | head -n1)" != "disabled" ]; }; then
-        echo "UFW 已恢复启用并逐条验证 SSH 放行，但开机自启未设上（当前 $(systemctl is-enabled ufw 2>/dev/null | head -n1)，重启后可能不启用；搭子不自动 unmask，如被 mask 请手动 systemctl unmask ufw 后再 systemctl enable ufw）。标部分完成，UFW 保持启用不关闭。" >&2
+      if [ "$_boot_ok" != "yes" ] || ! _exec_snapshot_boot_verify "$_boot_want"; then
+        echo "UFW 已恢复启用并逐条验证 SSH 放行，但开机自启未恢复到快照状态（应 $_boot_want，当前 $(systemctl is-enabled ufw 2>/dev/null | head -n1)；搭子不自动 unmask，如被 mask 请手动 systemctl unmask ufw 后再 systemctl enable ufw）。标部分完成，UFW 保持启用不关闭。" >&2
         _EXEC_SNAP_UFW_BOOT_PARTIAL=yes
         return 3
       fi
@@ -11263,7 +11471,14 @@ _exec_snapshot_safety_arm() { # pre_dir cur_ports
     esac
     actual=$(sysroot_path "$logical"); mirror="$pre_dir/files$logical"
     case "$type" in
-      absent) restore_cmd="$restore_cmd; rm -f $(_exec_sh_sq "$actual") || _v=unverified" ;;
+      absent)
+        if _exec_snapshot_ufw_pkg_file "$logical"; then
+          # 运行时判定：触发时 ufw 已装则保留包配置不删除（包不
+          # 卸载），未启用/未自启由后面的状态片段保证。
+          restore_cmd="$restore_cmd; if command -v ufw >/dev/null 2>&1; then :; else rm -f $(_exec_sh_sq "$actual") || _v=unverified; fi"
+        else
+          restore_cmd="$restore_cmd; rm -f $(_exec_sh_sq "$actual") || _v=unverified"
+        fi ;;
       symlink) restore_cmd="$restore_cmd; mkdir -p $(_exec_sh_sq "$(dirname "$actual")") && rm -f $(_exec_sh_sq "$actual") && ln -s $(_exec_sh_sq "$target") $(_exec_sh_sq "$actual") || _v=unverified" ;;
       # cp 前先 rm：actual 是软链接时 cp -a 会写穿到链接目标
       file) restore_cmd="$restore_cmd; mkdir -p $(_exec_sh_sq "$(dirname "$actual")") && rm -f $(_exec_sh_sq "$actual") && cp -a $(_exec_sh_sq "$mirror") $(_exec_sh_sq "$actual") || _v=unverified" ;;
@@ -11295,19 +11510,21 @@ _exec_snapshot_safety_arm() { # pre_dir cur_ports
     restore_cmd="$restore_cmd; ufw --force enable >/dev/null 2>&1; LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active' || _v=unverified"
   elif [ "$_pre_ufw" = "no" ]; then
     # 仅触发时 active 才 disable，已 inactive 不改外来默认策略
-    restore_cmd="$restore_cmd; if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then ufw disable >/dev/null 2>&1; fi; LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive' || _v=unverified"
+    restore_cmd="$restore_cmd; if command -v ufw >/dev/null 2>&1; then if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then ufw disable >/dev/null 2>&1; fi; LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: inactive' || _v=unverified; fi"
   else
     restore_cmd="$restore_cmd; _v=unverified"
   fi
   # P1-02：UFW 开机自启一并按 pre 恢复并核验（enable/disable 本身
-  # 可能改自启，须排在其后）；masked 不自动 unmask，只核验 masked；
-  # pre 自启无法确认判 unverified，不冒充回滚完成。
+  # 可能改自启，须排在其后）；与 apply/pre 同口径：空值无 absent
+  # 证据是 unknown 不真 disable，无命令 enabled/masked/unknown
+  # 不假通过，want disabled 时 not-found/无命令空值确证通过，
+  # masked 不自动 unmask 只核验。
   local _pre_boot
-  _pre_boot=$(_exec_snapshot_meta "$pre_dir" ufw_boot_enabled)
+  _pre_boot=$(_exec_snapshot_boot_normalize "$(_exec_snapshot_meta "$pre_dir" ufw_boot_enabled)" "$pre_dir")
   case "$_pre_boot" in
-    enabled) restore_cmd="$restore_cmd; systemctl enable ufw >/dev/null 2>&1; [ \"\$(systemctl is-enabled ufw 2>/dev/null | head -n1)\" = enabled ] || _v=unverified" ;;
-    disabled|'') restore_cmd="$restore_cmd; systemctl disable ufw >/dev/null 2>&1; [ \"\$(systemctl is-enabled ufw 2>/dev/null | head -n1)\" = disabled ] || _v=unverified" ;;
-    masked) restore_cmd="$restore_cmd; [ \"\$(systemctl is-enabled ufw 2>/dev/null | head -n1)\" = masked ] || _v=unverified" ;;
+    enabled) restore_cmd="$restore_cmd; if command -v ufw >/dev/null 2>&1; then systemctl enable ufw >/dev/null 2>&1; fi; { command -v ufw >/dev/null 2>&1 && [ \"\$(systemctl is-enabled ufw 2>/dev/null | head -n1)\" = enabled ]; } || _v=unverified" ;;
+    disabled) restore_cmd="$restore_cmd; if command -v ufw >/dev/null 2>&1; then systemctl disable ufw >/dev/null 2>&1; fi; _bb=\$(systemctl is-enabled ufw 2>/dev/null | head -n1); case \"\$_bb\" in disabled|not-found) ;; '') command -v ufw >/dev/null 2>&1 && _v=unverified ;; *) _v=unverified ;; esac" ;;
+    masked) restore_cmd="$restore_cmd; { command -v ufw >/dev/null 2>&1 && [ \"\$(systemctl is-enabled ufw 2>/dev/null | head -n1)\" = masked ]; } || _v=unverified" ;;
     *) restore_cmd="$restore_cmd; _v=unverified" ;;
   esac
   restore_cmd="$restore_cmd; $(_exec_ssh_apply_cmd "${_EXEC_SSH_ENTRY_UNIT:-}"); [ \"\$_a\" = ok ] || _v=unverified"
@@ -11392,7 +11609,12 @@ _exec_snapshot_entry_will_change() { # dir cur_ports
     esac
     actual=$(sysroot_path "$logical")
     case "$type" in
-      absent) [ -e "$actual" ] || [ -L "$actual" ] && return 0 ;;
+      absent)
+        # absent UFW 包配置恢复时保留，本身不算入口变化（启用
+        # 状态变化由下面的 ufw_enabled 比对单独判定）
+        if { [ -e "$actual" ] || [ -L "$actual" ]; } && ! _exec_snapshot_ufw_absent_preserve "$logical"; then
+          return 0
+        fi ;;
       symlink) [ -L "$actual" ] && [ "$(readlink "$actual" 2>/dev/null)" = "$target" ] || return 0 ;;
       file) [ ! -L "$actual" ] && [ -f "$actual" ] && [ "$(_exec_sha256_of "$actual")" = "$sha" ] || return 0 ;;
     esac

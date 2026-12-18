@@ -203,7 +203,7 @@ guard; assert_eq "unknown" "$GUARD_OUT" "705-4 反例 ip6 空输出 unknown 停�
 rm -f "$FAKE_STATE/ipt4-err" "$FAKE_STATE/ipt6-err"
 
 echo "== 5 快照 ufw boot 空值 =="
-# 恢复侧：旧快照 want=no、boot 空、当前 ufw 已装 inactive、boot 现 enabled
+# 恢复侧：旧快照 want=no、boot 空无未装证据=真 unknown，当前 ufw 已装 inactive、boot 现 enabled
 mkdir -p "$WORK/snap-empty" "$WORK/pre-empty"
 printf 'ufw_enabled=no\nufw_boot_enabled=\n' > "$WORK/snap-empty/meta.txt"
 printf 'ufw_enabled=no\nufw_boot_enabled=\n' > "$WORK/pre-empty/meta.txt"
@@ -211,13 +211,12 @@ printf '' > "$WORK/pre-empty/manifest.tsv"
 echo inactive > "$FAKE_STATE/ufw-state"; echo enabled > "$FAKE_STATE/ufw-boot"
 : > "$FAKE_LOG"
 out=$(_exec_snapshot_ufw_apply "$WORK/snap-empty" "$WORK/pre-empty" 2>&1); rc=$?
-assert_eq "0" "$rc" "705-5 旧快照 boot 空按 disabled 恢复不报部分"
-assert_eq "disabled" "$(cat "$FAKE_STATE/ufw-boot")" "705-5 恢复后 boot 真 disabled"
-assert_not_contains "$out" "标部分完成" "705-5 不报部分完成"
+assert_eq "3" "$rc" "705-5 旧快照 boot 空无未装证据保持 unknown 报部分"
+assert_eq "enabled" "$(cat "$FAKE_STATE/ufw-boot")" "705-5 boot 空不当 disabled 真 disable"
 # pre 文件恢复侧空值同口径
 echo enabled > "$FAKE_STATE/ufw-boot"
-if _exec_snapshot_ufw_pre_files_restore "$WORK/pre-empty"; then ok "705-5 pre 恢复 boot 空按 disabled 成功"; else bad "705-5 pre 恢复 boot 空按 disabled 成功"; fi
-assert_eq "disabled" "$(cat "$FAKE_STATE/ufw-boot")" "705-5 pre 恢复后 boot 真 disabled"
+if _exec_snapshot_ufw_pre_files_restore "$WORK/pre-empty"; then bad "705-5 pre 恢复 boot 空无证据不假成功"; else ok "705-5 pre 恢复 boot 空无证据不假成功"; fi
+assert_eq "enabled" "$(cat "$FAKE_STATE/ufw-boot")" "705-5 pre boot 空不当 disabled 真 disable"
 # 合法例外：boot 真无法确认（非空怪值）仍报部分，不猜
 mkdir -p "$WORK/snap-weird"
 printf 'ufw_enabled=no\nufw_boot_enabled=weird\n' > "$WORK/snap-weird/meta.txt"

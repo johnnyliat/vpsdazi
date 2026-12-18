@@ -1156,6 +1156,38 @@ vpscmd_ufw_v6_tuple_state() { # <端口> <tcp|udp>
   esac
 }
 
+# IPv6 两种禁用分开判（与 exec 同口径）：ipv6.disable=1 内核
+# 参数使 /proc/sys/net/ipv6 缺失，重启后仍禁用，落盘/重启类
+# 可跳 v6；disable_ipv6=1 是运行时 sysctl，当前状态类可跳
+# v6 missing，落盘/重启类不得只凭它跳过。读不到不算禁用。
+vpscmd_ipv6_kernel_disabled() {
+  if declare -F _exec_ipv6_kernel_disabled >/dev/null 2>&1; then
+    _exec_ipv6_kernel_disabled; return $?
+  fi
+  [ ! -d "$(vpscmd_sys_path /proc/sys/net/ipv6)" ]
+}
+vpscmd_ipv6_disabled() { # 当前不可用：内核缺失或 sysctl 禁用
+  if declare -F _exec_ipv6_disabled >/dev/null 2>&1; then
+    _exec_ipv6_disabled; return $?
+  fi
+  local _base _v
+  _base=$(vpscmd_sys_path /proc/sys/net/ipv6)
+  [ -d "$_base" ] || return 0
+  _v=$(tr -d ' \r' 2>/dev/null < "$_base/conf/all/disable_ipv6")
+  [ "$_v" = "1" ]
+}
+# 当前状态类：IPV6=yes 且当前未禁用才要求 v6 行齐全（已有 v6
+# 规则本身的 needed 判定在 vpscmd_fw_rule_state 里单独保留）。
+vpscmd_ufw_ipv6_cfg_needed() { # ipv6_cfg
+  [ "${1:-}" = "yes" ] && ! vpscmd_ipv6_disabled
+}
+# 落盘/重启类：只认内核缺失跳过，sysctl 不跳；cfg unknown
+# 不当 no，一并要求已保存 v6（fail-closed）。
+vpscmd_ufw_ipv6_cfg_needed_saved() { # ipv6_cfg
+  case "${1:-}" in yes|unknown) ;; *) return 1 ;; esac
+  ! vpscmd_ipv6_kernel_disabled
+}
+
 # 双栈规则状态：VPSCMD_FW_V4_RC / VPSCMD_FW_V6_RC（口径同
 # vpscmd_ufw_rule_exists：0 放行 1 无 2 无法确认 3 DENY 遮蔽）、
 # VPSCMD_FW_V6_NEEDED（IPV6=yes 或 active 已有 v6 行时须双栈齐全）、
@@ -1199,7 +1231,11 @@ vpscmd_fw_rule_state() { # <端口> <tcp|udp>
     if [ "$VPSCMD_FW_CLASS_V6" = "restricted-only" ]; then
       VPSCMD_FW_RESTRICTED_KIND_V6="$VPSCMD_RULE_KIND"
     fi
-    if [ "$cfg" = "yes" ] || [ "$VPSCMD_FW_V6_RC" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 3 ]; then
+    # active 当前类：cfg yes 当前未禁用、cfg unknown（不当 no）、
+    # 或已有 v6 放行/DENY 行，任一成立须双栈齐全
+    if vpscmd_ufw_ipv6_cfg_needed "$cfg" \
+       || { [ "$cfg" = "unknown" ] && ! vpscmd_ipv6_kernel_disabled; } \
+       || [ "$VPSCMD_FW_V6_RC" -eq 0 ] || [ "$VPSCMD_FW_V6_RC" -eq 3 ]; then
       VPSCMD_FW_V6_NEEDED=1
     fi
     if [ "$VPSCMD_FW_V6_RC" -eq 0 ] && [ -z "$VPSCMD_FW_KIND" ]; then
@@ -1209,7 +1245,13 @@ vpscmd_fw_rule_state() { # <端口> <tcp|udp>
       VPSCMD_FW_FORM="covering"
     fi
   elif [ "$state" = "inactive" ]; then
-    [ "$cfg" = "yes" ] && VPSCMD_FW_V6_NEEDED=1
+    # inactive 是落盘类：sysctl 不跳、cfg unknown 不当 no；
+    # 已保存 v6 放行/DENY 恒 needed（DENY 与 active 同口径
+    # fail-closed，cfg no/kernel 也不跳过沉睡 DENY）
+    if vpscmd_ufw_ipv6_cfg_needed_saved "$cfg" \
+       || [ "$VPSCMD_FW_V6_SAVED_RC" -eq 0 ] || [ "$VPSCMD_FW_V6_SAVED_RC" -eq 3 ]; then
+      VPSCMD_FW_V6_NEEDED=1
+    fi
     VPSCMD_FW_V6_RC="$VPSCMD_FW_V6_SAVED_RC"
     VPSCMD_FW_CLASS_V6="$_tuple_class"
     if [ "$VPSCMD_FW_CLASS_V6" = "restricted-only" ]; then
@@ -1282,6 +1324,10 @@ vpscmd_ufw_fill_target() { # <端口> <tcp|udp>
 # 2=状态无法确认 3=被更靠前 DENY/REJECT 遮蔽。
 vpscmd_ufw_ensure_v6() { # <端口> <tcp|udp>
   vpscmd_fw_rule_state "$1" "$2"
+  # cfg unknown 入口一致：不当 no 假通过（内核禁用除外）
+  if [ "${VPSCMD_FW_IPV6_CFG:-unknown}" = "unknown" ] && ! vpscmd_ipv6_kernel_disabled; then
+    return 2
+  fi
   if [ "$VPSCMD_FW_V4_RC" -eq 3 ] || { [ "$VPSCMD_FW_V6_NEEDED" -eq 1 ] && [ "$VPSCMD_FW_V6_RC" -eq 3 ]; }; then
     return 3
   fi
@@ -1363,6 +1409,14 @@ vpscmd_fw_rule_change() {
   case "$proto" in
     tcp) protos=(tcp) ;; udp) protos=(udp) ;; both) protos=(tcp udp) ;;
   esac
+  # cfg unknown 入口一致：开放时双栈无法核对，与启用入口同
+  # 口径拦截（内核禁用除外）；删除靠已保存 v6 恒查可继续。
+  if [ "$op" = "allow" ] && declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 \
+     && [ "$(detect_ufw_ipv6_cfg "$(vpscmd_sys_path /etc/default/ufw)")" = "unknown" ] \
+     && ! vpscmd_ipv6_kernel_disabled; then
+    vpscmd_result skipped "无法确认 UFW 的 IPv6 开关（/etc/default/ufw 读不到 IPV6 设置），双栈规则无法核对，没有开放。先手动核对 /etc/default/ufw 的 IPV6 设置再开放。"
+    return 0
+  fi
   # 防失联：删 SSH 登录端口放行规则。UFW 启用中直接拒绝；
   # 未启用时红色警告+二次确认（启用后同样会锁死）。
   local pre_confirmed=0
@@ -1513,6 +1567,15 @@ vpscmd_fw_rule_change() {
   if [ "$op" = "allow" ] && declare -F detect_ufw_ipv6_cfg >/dev/null 2>&1 \
      && [ "$(detect_ufw_ipv6_cfg "$(vpscmd_sys_path /etc/default/ufw)")" = "no" ]; then
     ui_notice "UFW 的 IPv6 开关关着（IPV6=no），本次只加 IPv4 规则；以后改开 IPV6 时要再开放一次补 IPv6 放行（启用 UFW 时 SSH 端口会自动补齐）。"
+  fi
+  if [ "$op" = "allow" ] && vpscmd_ipv6_disabled; then
+    if vpscmd_ipv6_kernel_disabled; then
+      ui_notice "本机 IPv6 被内核参数禁用，本次只加/验 IPv4 规则；去掉内核禁用后要再开放一次补 IPv6 放行。"
+    elif [ "$(vpscmd_ufw_state)" = "inactive" ]; then
+      ui_notice "本机 IPv6 当前被 disable_ipv6=1 禁用，UFW 未启用：本次已保存的 IPv6 规则一并补齐落盘，disable_ipv6 恢复并启用 UFW 后生效。"
+    else
+      ui_notice "本机 IPv6 当前被 disable_ipv6=1 禁用，UFW 已启用：本次只加/验 IPv4 当前规则，disable_ipv6 恢复后要再开放一次补 IPv6 放行。"
+    fi
   fi
   vpscmd_require_mutation || { vpscmd_result skipped "权限或终端条件不满足。"; return 0; }
   if [ "$pre_confirmed" -eq 0 ]; then
@@ -2041,7 +2104,7 @@ vpscmd_ufw_boot_state() {
   local v
   v=$(systemctl is-enabled ufw 2>/dev/null | head -n1 | tr -d ' \r')
   case "$v" in
-    enabled|disabled|masked|static|indirect|generated|transient|alias) echo "$v" ;;
+    enabled|disabled|masked|static|indirect|generated|transient|alias|not-found) echo "$v" ;;
     *) echo unknown ;;
   esac
 }
@@ -2063,7 +2126,13 @@ vpscmd_fw_ufw_enable() {
   state=$(vpscmd_ufw_state)
   if [ "$state" = "active" ]; then
     echo "UFW 已经启用（重新查询状态为已启用），不用重复启用。"
-    local _jump0; _jump0=$(detect_ufw_input_jump_state "$([ "$(detect_ufw_ipv6_cfg "$(vpscmd_sys_path /etc/default/ufw)")" = "yes" ] && echo both || echo v4)")
+    local _cfg0; _cfg0=$(detect_ufw_ipv6_cfg "$(vpscmd_sys_path /etc/default/ufw)")
+    if [ "$_cfg0" = "unknown" ] && ! vpscmd_ipv6_kernel_disabled; then
+      ui_notice "警告：无法确认 UFW 的 IPv6 开关（/etc/default/ufw 读不到 IPV6 设置），IPv6 放行无法核对，不当双栈齐全；手动核对 /etc/default/ufw 与 ufw status numbered。"
+    elif [ "$_cfg0" = "yes" ] && vpscmd_ipv6_disabled && ! vpscmd_ipv6_kernel_disabled; then
+      ui_notice "注意：本机 IPv6 当前被 disable_ipv6=1 禁用，本次只核对 IPv4 当前状态；已保存 IPv6 规则须齐全，disable_ipv6 恢复后重新核对双栈。"
+    fi
+    local _jump0; _jump0=$(detect_ufw_input_jump_state "$(vpscmd_ufw_ipv6_cfg_needed "$_cfg0" && echo both || { [ "$_cfg0" = "unknown" ] && ! vpscmd_ipv6_kernel_disabled && echo both || echo v4; })")
     if [ "$_jump0" != "ok" ]; then
       ui_notice "严重警告：UFW 显示已启用，但 INPUT 跳转链核验未通过（$_jump0），status 的放行行可能不被遍历、入站可能全断或不设防。不要关当前窗口，手动核对 iptables -S INPUT（须有 -j ufw-before-input）与 ip6tables -S INPUT（须有 -j ufw6-before-input）。"
     fi
@@ -2157,10 +2226,18 @@ vpscmd_fw_ufw_enable() {
   fi
   # IPV6=no + 有全局 IPv6：确认+加锁之后才改开（取消真不改）；
   # 这里只记待办并在确认文案里明说，启用失败恢复原配置。
-  local _need_ipv6_fix=0 _ipv6_bak=""
+  local _need_ipv6_fix=0 _ipv6_fix_skipped=0 _ipv6_bak=""
   if [ "$ipv6_cfg" = "no" ] && detect_has_global_ipv6; then
-    _need_ipv6_fix=1
-    echo "注意：UFW 的 IPv6 开关现在关着（IPV6=no）但本机有全局 IPv6；确认启用后会先备份再改开、启用前补齐 SSH 的 IPv6 放行并复验，补不齐就不启用并恢复原配置。取消则不改。"
+    if vpscmd_ipv6_kernel_disabled; then
+      echo "注意：本机 IPv6 被内核参数禁用，UFW 的 IPV6 开关关着（IPV6=no）：不改开，只启用并核对 IPv4；去掉内核禁用后须改开 IPV6 并核对双栈。"
+    elif vpscmd_ipv6_disabled; then
+      # disabled guard：sysctl 禁用时不自动改开，结果标 partial
+      _ipv6_fix_skipped=1
+      echo "注意：本机 IPv6 当前被 disable_ipv6=1 禁用，UFW 的 IPV6 开关关着（IPV6=no）：不改开，只启用并核对 IPv4；disable_ipv6 恢复后 IPv6 可能裸奔，须重新运行改开并核对双栈，本次标部分成功。"
+    else
+      _need_ipv6_fix=1
+      echo "注意：UFW 的 IPv6 开关现在关着（IPV6=no）但本机有全局 IPv6；确认启用后会先备份再改开、启用前补齐 SSH 的 IPv6 放行并复验，补不齐就不启用并恢复原配置。取消则不改。"
+    fi
   fi
   echo "SSH 放行已确认：端口 $VPSCMD_SSH_PORTS 的 TCP 规则存在（IPv6 开关：$ipv6_cfg）。"
   # 4) Docker 绕过评估
@@ -2176,8 +2253,16 @@ vpscmd_fw_ufw_enable() {
   local _ipv6_note=""
   if [ "$_need_ipv6_fix" -eq 1 ]; then
     _ipv6_note="；并把 IPV6 开关改开（先备份）、启用前补齐 SSH 的 IPv6 放行并复验，补不齐不启用并恢复原配置"
+  elif [ "$_ipv6_fix_skipped" -eq 1 ]; then
+    _ipv6_note="；本机 disable_ipv6=1，不改开 IPV6 开关，只启用并核对 IPv4，结果标部分成功，disable_ipv6 恢复后须重新改开核对双栈"
+  elif [ "$ipv6_cfg" = "yes" ] && vpscmd_ipv6_kernel_disabled; then
+    _ipv6_note="；本机 IPv6 被内核参数禁用，只启用并核对 IPv4，不补 IPv6 放行"
+  elif [ "$ipv6_cfg" = "yes" ] && vpscmd_ipv6_disabled; then
+    _ipv6_note="；本机 disable_ipv6=1，启用前补齐 SSH 已保存的 IPv6 放行并复验、启用后核对 IPv6 行与跳转，补不齐不启用"
   elif [ "$ipv6_cfg" = "yes" ]; then
     _ipv6_note="；启用前核对 SSH 的 IPv6 放行，缺失先补齐复验，补不齐不启用"
+  elif [ "$ipv6_cfg" = "no" ]; then
+    _ipv6_note="；IPV6 开关关着（IPV6=no），只启用并核对 IPv4"
   fi
   vpscmd_confirm "确认启用 UFW 吗？SSH 端口 $VPSCMD_SSH_PORTS 已放行，其他没放行的入站会被默认策略处理$_ipv6_note；启用前先挂 10 分钟安全网（自动关闭 UFW），新终端验证登录后才保留" \
     || { vpscmd_result skipped "用户取消。"; return 0; }
@@ -2221,7 +2306,13 @@ vpscmd_fw_ufw_enable() {
     vpscmd_result skipped "复查时 SSH 端口或放行规则已变化/无法确认，没有启用。"
     return 0
   fi
-  # 确认+加锁+复查都过了，才改 IPV6 配置（备份后改，失败不启用）
+  # 确认+加锁+复查都过了，才改 IPV6 配置（备份后改，失败不启用）；
+  # 执行时复查 disabled guard，确认期间被禁用则不改开标 partial
+  if [ "$_need_ipv6_fix" -eq 1 ] && vpscmd_ipv6_disabled; then
+    _need_ipv6_fix=0
+    vpscmd_ipv6_kernel_disabled || _ipv6_fix_skipped=1
+    echo "复查发现本机 IPv6 当前禁用，不改开 IPV6 开关，只启用并核对 IPv4。"
+  fi
   if [ "$_need_ipv6_fix" -eq 1 ]; then
     _ipv6_bak="${ufw_default_file}.bak-vpsdazi-$(date +%Y%m%d%H%M%S)"
     if cp -p "$ufw_default_file" "$_ipv6_bak" 2>/dev/null && vpscmd_atomic_sed "$ufw_default_file" -E 's/^[[:space:]]*IPV6[[:space:]]*=.*/IPV6=yes/' && [ "$(detect_ufw_ipv6_cfg "$ufw_default_file")" = "yes" ]; then
@@ -2306,7 +2397,8 @@ vpscmd_fw_ufw_enable() {
   _boot_note=$(vpscmd_ufw_boot_note)
   if [ "$state" = "active" ]; then
     local v6_missing=""
-    if [ "$ipv6_cfg" = "yes" ]; then
+    # 启用成功是重启类：sysctl 不跳 v6 行/跳转，只认内核缺失
+    if vpscmd_ufw_ipv6_cfg_needed_saved "$ipv6_cfg"; then
       for p in "${ports[@]}"; do
         # 裸端口 (v6) 行同样算 IPv6 放行；首匹配 DENY 遮蔽不算
         vpscmd_ufw_rule_exists "$p" tcp v6only || v6_missing="$v6_missing ${p}/tcp(v6)"
@@ -2321,7 +2413,7 @@ vpscmd_fw_ufw_enable() {
     # INPUT 跳转核验：status active+ALLOW 行不证明规则被遍历
     # （手动删跳转后 enable 不补跳转，真机实测）；缺失/读不到保留
     # 安全网标 partial，不靠新连接假验证后取消安全网。
-    local _jump_st; _jump_st=$(detect_ufw_input_jump_state "$([ "$ipv6_cfg" = "yes" ] && echo both || echo v4)")
+    local _jump_st; _jump_st=$(detect_ufw_input_jump_state "$(vpscmd_ufw_ipv6_cfg_needed_saved "$ipv6_cfg" && echo both || echo v4)")
     if [ "$_jump_st" != "ok" ]; then
       state_mutation_unlock
       vpscmd_result partial "UFW 显示已启用，但 INPUT 跳转链核验未通过（$_jump_st），status 的放行行可能不被遍历。不要关当前窗口；10 分钟安全网保留（会自动关闭 UFW），先手动核对 iptables -S INPUT（须有 -j ufw-before-input）与 ip6tables -S INPUT（须有 -j ufw6-before-input），跳转恢复并验证新连接后运行 vpsdazi history 选 7 由程序取消安全网（不要只停 timer）。${_boot_note}"
@@ -2337,7 +2429,11 @@ vpscmd_fw_ufw_enable() {
     else
       VPSCMD_UFW_PEERS_BEFORE=$(vpscmd_ssh_peers "$ports_before") || VPSCMD_UFW_PEERS_BEFORE="unknown"
     fi
-    echo "UFW 已启用，重新查询状态为已启用，SSH 双栈放行行齐全。"
+    if vpscmd_ufw_ipv6_cfg_needed_saved "$ipv6_cfg"; then
+      echo "UFW 已启用，重新查询状态为已启用，SSH 双栈放行行齐全。"
+    else
+      echo "UFW 已启用，重新查询状态为已启用，SSH IPv4 放行行齐全（IPv6 未验：$([ "$ipv6_cfg" = "no" ] && echo 'IPV6 开关关着' || echo '本机 IPv6 被内核参数禁用')）。"
+    fi
     echo "另外开一个终端新建 SSH 连接验证还能登录（现有连接不断不算验证，不要关当前窗口）。"
     echo "注意：配了 ControlMaster 连接复用时请用 ssh -o ControlMaster=no 新开连接，复用旧连接不算新的登录核对。"
     local _ans="" _try=0 _ev=""
@@ -2350,10 +2446,10 @@ vpscmd_fw_ufw_enable() {
         if [ "$_ev" = "yes" ]; then
           if vpscmd_ufw_safety_cancel; then
             state_mutation_unlock
-            if [ -n "$_boot_note" ]; then
-              # 登录已验证、安全网已取消不保留；自启未过只降级
-              # 如实报告，不为自启保留自动关闭网、不自动 unmask。
-              vpscmd_result partial "UFW 已启用且新终端登录验证通过，自动关闭安全网已取消并验证 timer 已停，UFW 正式保留。$_boot_note"
+            if [ -n "$_boot_note" ] || [ "$_ipv6_fix_skipped" -eq 1 ]; then
+              # 登录已验证、安全网已取消不保留；自启未过或
+              # disable_ipv6=1 未改开 IPV6 只降级如实报告。
+              vpscmd_result partial "UFW 已启用且新终端登录验证通过，自动关闭安全网已取消并验证 timer 已停，UFW 正式保留。$([ "$_ipv6_fix_skipped" -eq 1 ] && echo '但 disable_ipv6=1 时未改开 IPV6 开关，只核对了 IPv4，disable_ipv6 恢复后须重新改开并核对双栈。')$_boot_note"
             else
               vpscmd_result ok "UFW 已启用且新终端登录验证通过（程序已核对到新会话），自动关闭安全网已取消并验证 timer 已停，开机自启已验证，UFW 正式保留。"
             fi

@@ -64,6 +64,10 @@ export VPSDAZI_TEST_MODE=1
 export VPSDAZI_TEST_ASSUME_TTY=1
 export VPSDAZI_STATE_DIR="$TMPROOT/state"
 export VPSDAZI_SYSROOT="$SYSROOT"
+# 夹具默认 IPv6 可用：/proc/sys/net/ipv6 缺失在 7.0.6 语义是
+# 内核 ipv6.disable 确证不支持，会跳过 IPV6=yes 的 v6 核验。
+mkdir -p "$SYSROOT/proc/sys/net/ipv6/conf/all"
+printf '0\n' > "$SYSROOT/proc/sys/net/ipv6/conf/all/disable_ipv6"
 export VPSCMD_TRAFFIC_INTERVAL=0.5
 export NO_COLOR=1 TERM=dumb COLUMNS=80
 unset SSH_CONNECTION VPSDAZI_FIXTURE_DIR SUDO_USER
@@ -719,6 +723,7 @@ reset_state() {
   rm -rf "$FAKE_STATE" "$SYSROOT" "$VPSDAZI_STATE_DIR"
   mkdir -p "$FAKE_STATE/svc" "$FAKE_STATE/apt_installed"
   mkdir -p "$SYSROOT/etc/default" "$SYSROOT/etc/ufw" "$SYSROOT/proc/net" "$SYSROOT/var/log" \
+           "$SYSROOT/proc/sys/net/ipv6/conf/all" \
            "$SYSROOT/var/run" "$SYSROOT/var/lib/dpkg" \
            "$SYSROOT/var/cache/apt/archives" \
            "$SYSROOT/usr/share/zoneinfo/Asia" \
@@ -748,6 +753,8 @@ reset_state() {
   put "$FAKE_STATE/ufw_default_in" 'deny\n'
   put "$SYSROOT/etc/default/ufw" 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n'
   put "$SYSROOT/etc/ufw/user6.rules" '### tuple ### allow tcp 27182 ::/0 any ::/0 in\n### tuple ### allow tcp 80 ::/0 any ::/0 in\n'
+  # 夹具默认 IPv6 可用（缺失 /proc/sys/net/ipv6 = 内核禁用语义）
+  printf '0\n' > "$SYSROOT/proc/sys/net/ipv6/conf/all/disable_ipv6"
 
   # APT 默认：vim/openssl 已装，htop 可装未装，openssl/libssl3 可更新，锁空闲
   touch "$FAKE_STATE/apt_installed/vim" "$FAKE_STATE/apt_installed/openssl"

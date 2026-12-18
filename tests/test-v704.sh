@@ -26,7 +26,9 @@ FAKEBIN="$WORK/bin"; FAKE_STATE="$WORK/fake-state"; FAKE_LOG="$WORK/cmd.log"
 export VPSDAZI_TEST_MODE=1 VPSDAZI_TEST_ASSUME_TTY=1
 export VPSDAZI_SYSROOT="$WORK/sysroot" VPSDAZI_STATE_DIR="$WORK/state"
 export FAKE_STATE FAKE_LOG
-mkdir -p "$FAKEBIN" "$FAKE_STATE" "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw" "$VPSDAZI_STATE_DIR"
+mkdir -p "$FAKEBIN" "$FAKE_STATE" "$VPSDAZI_SYSROOT/etc/default" "$VPSDAZI_SYSROOT/etc/ufw" "$VPSDAZI_STATE_DIR" "$VPSDAZI_SYSROOT/proc/sys/net/ipv6/conf/all"
+# 夹具默认 IPv6 可用（缺失 /proc/sys/net/ipv6 = 内核禁用语义）
+printf '0\n' > "$VPSDAZI_SYSROOT/proc/sys/net/ipv6/conf/all/disable_ipv6"
 printf 'IPV6=yes\n' > "$VPSDAZI_SYSROOT/etc/default/ufw"
 PATH="$FAKEBIN:$PATH"; export PATH
 make_fake() { cat > "$FAKEBIN/$1"; chmod +x "$FAKEBIN/$1"; }
