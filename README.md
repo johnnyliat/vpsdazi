@@ -28,7 +28,11 @@
 bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 ```
 
-安装器固定到已发布的版本提交，安装的 28 个文件逐个做 SHA256 校验，校验不过不会安装；每次更新改了什么见 [更新记录](CHANGELOG.md)。
+当前版本 7.0.7 经多轮审阅和双系统实机测试，可正常使用，建议直接使用这一版。项目后续不会大改，作者自己也在用，在意安全。安装器固定版本提交，安装的 28 个文件逐个做 SHA256 校验，校验不过不会安装；更新改了什么见 [更新记录](CHANGELOG.md)。固定使用 7.0.7 可执行：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/d2b360964d88c1eb07f2ea0baf9f7b37130b7f70/install.sh)
+```
 
 安装完成后进入主菜单，以后直接输入 `vpsdazi` 就能打开。
 
