@@ -394,7 +394,7 @@ if grep -q 'sudo -i' core/ui.sh && grep -q 'sudo -i' core/exec.sh && grep -q 'su
 # Ubuntu 22.04/24.04 supported，未测版本仍只读
 if grep -q 'debian|ubuntu) echo "supported"' core/detect.sh; then ok "Debian/Ubuntu全版本supported"; else bad "全版本supported"; fi
 
-# 13b 版本一致性：bin/install/CHANGELOG 顶部一致；README 正式版不写版本号，
+# 13b 版本一致性：bin/install/CHANGELOG 顶部一致；README 固定版版本号须与 bin 一致，
 # 只查无预览旧表述（上段已查）。确需临时跳过用 VPSDAZI_SKIP_VERSION_CHECK=1
 # 并在报告注明，不得长期跳过。
 install_ver=$(sed -n 's/^VPSDAZI_RELEASE_VERSION="\(.*\)"/\1/p' install.sh | head -n1)
@@ -407,7 +407,7 @@ else
   if [ "$bin_ver" = "7.0.7" ]; then ok "版本 7.0.7"; else bad "版本 7.0.7（实际 $bin_ver）"; fi
 fi
 if grep -q 'V0\.1' README.md; then bad "README 无 V0.1 旧文案"; else ok "README 无 V0.1 旧文案"; fi
-if [ -n "$bin_ver" ] && grep -qF "$bin_ver" README.md; then bad "README 不绑定固定版本号 $bin_ver"; else ok "README 不绑定固定版本号"; fi
+if [ -n "$bin_ver" ] && grep -qF "固定版本安装（推荐 $bin_ver）" README.md; then ok "README 固定版版本号=$bin_ver"; else bad "README 固定版版本号与 bin 不一致 $bin_ver"; fi
 
 # UI Logo 宽度降级与无色（参考源码字形）
 for w in 80 60 40; do
