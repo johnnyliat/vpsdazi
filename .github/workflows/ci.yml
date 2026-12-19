@@ -43,5 +43,5 @@ jobs:
           iver=$(sed -n 's/^VPSDAZI_RELEASE_VERSION="\(.*\)"/\1/p' install.sh | head -n1)
           cver=$(sed -n 's/^## \([0-9][0-9.]*\).*/\1/p' CHANGELOG.md | head -n1)
           [ -n "$ver" ] && [ "$iver" = "$ver" ] && [ "$cver" = "$ver" ] || { echo "版本不一致 bin=$ver install=$iver changelog=$cver"; exit 1; }
-          if grep -qF "$ver" README.md; then echo "README 不应绑定固定版本号 $ver"; exit 1; fi
+          grep -qF "固定版本安装（推荐 $ver）" README.md || { echo "README 固定版版本号与 bin 不一致 $ver"; exit 1; }
           for doc in README.md CHANGELOG.md SECURITY.md docs/beginner-guide.md docs/recovery-guide.md; do [ -f "$doc" ] || { echo "缺公开文档 $doc"; exit 1; }; done
