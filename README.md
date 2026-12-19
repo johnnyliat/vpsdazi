@@ -28,6 +28,8 @@
 bash <(curl -fsSL https://raw.githubusercontent.com/johnnyliat/vpsdazi/main/install.sh)
 ```
 
+安装器固定到已发布的版本提交，安装的 28 个文件逐个做 SHA256 校验，校验不过不会安装；每次更新改了什么见 [更新记录](CHANGELOG.md)。
+
 安装完成后进入主菜单，以后直接输入 `vpsdazi` 就能打开。
 
 刚买的 VPS，建议从 `[1]` 开始。普通选择回车即可，不想改的项目可以跳过；SSH 等重要改动会单独确认。
