@@ -29,14 +29,14 @@ set -eu
 # ---- 固定版本与校验清单（发布时由协调人填入，不要手改） ----
 VPSDAZI_RELEASE_VERSION="7.0.7"
 # 协调人推送后把占位符换成发布 commit 的完整 40 位 SHA。
-VPSDAZI_PIN_COMMIT="2e71e7c3c2cdc454e08b063465266ad16001749a"
+VPSDAZI_PIN_COMMIT="215dac2d87d3eeb07ef92751e6082671425680b5"
 # MANIFEST 每行格式：相对路径 空格 sha256。由 scripts/gen-manifest.sh 生成，
 # 填入下面两个标记之间（保留标记行）。为空或仍是占位时安装器拒绝安装，
 # 绝不跳过校验。
 MANIFEST_TEXT=$(cat <<'__VPSDAZI_MANIFEST_EOF__'
 __MANIFEST_BEGIN__
 LICENSE 2fb99e49d877c23706f49c270297f9e3429089c61b93043ef4f4a9cd0cfc7cf7
-README.md 053d95dbb0ba5f8f617721b01de2211c4d26bf87ff81e9f791a0d3871712a196
+README.md 9a4f9a089a86799866c688351d2adf2305c3d8ffcd4033eca469835e78847bad
 bin/vpsdazi 58d27244127abd1f0e7a2f6ed3d8eb02f38001807df1e02d41aac6795ecb347a
 catalog/locks.tsv cf40420c67d4e51fc2222f66eb2c96dd72d6f7e1553b65300deccac600bd223d
 catalog/tools.tsv cb6d26382d9a8f30c3dc9e4d74347a0ee7a1ee7b7729f69aa5070ba5d3b9ecdd
